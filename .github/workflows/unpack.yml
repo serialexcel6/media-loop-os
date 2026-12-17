@@ -1,0 +1,23 @@
+name: Unpack Starter
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack starter archive
+        run: |
+          if [ ! -f media-loop-os-starter.zip ]; then exit 0; fi
+          unzip -o media-loop-os-starter.zip
+          cp -r media-loop-os/. .
+          rm -rf media-loop-os media-loop-os-starter.zip
+          git config user.name "MediaLoop Setup"
+          git config user.email "setup@users.noreply.github.com"
+          git add -A
+          git commit -m "Unpack MediaLoop OS starter repository"
+          git push
