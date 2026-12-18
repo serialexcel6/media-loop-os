@@ -53,16 +53,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     active_open = r"{\c&H0066D1FF&\fscx108\fscy108}"
     active_close = r"{\c&H00FFFFFF&\fscx100\fscy100}"
 
-    events: list[str] = []
+    raw_events: list[tuple[float, float, str, str]] = []
     for chunk_idx, chunk in enumerate(chunks):
         next_chunk_start = chunks[chunk_idx + 1][0].start if chunk_idx + 1 < len(chunks) else total_duration
         for word_idx, word in enumerate(chunk):
-            w_start = word.start
+            w_start = max(0.0, word.start)
             if word_idx + 1 < len(chunk):
-                w_end = max(w_start + 0.08, chunk[word_idx + 1].start)
+                w_end = max(w_start + 0.05, chunk[word_idx + 1].start)
             else:
                 w_end = min(next_chunk_start, max(word.end + 0.15, w_start + 0.12))
-                w_end = max(w_start + 0.08, w_end)
+                w_end = max(w_start + 0.05, w_end)
 
             styled_words: list[str] = []
             for j, item in enumerate(chunk):
@@ -74,9 +74,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             line_text = " ".join(styled_words)
             fade = r"{\fad(80,0)}" if word_idx == 0 else ""
-            events.append(
-                f"Dialogue: 1,{_format_ass_time(w_start)},{_format_ass_time(w_end)},Caption,,0,0,0,,{fade}{line_text}"
-            )
+            raw_events.append((w_start, w_end, fade, line_text))
+
+    # Guarantee strict non-overlapping intervals so libass can never stack captions vertically
+    events: list[str] = []
+    for idx, (w_start, w_end, fade, line_text) in enumerate(raw_events):
+        if idx + 1 < len(raw_events):
+            nxt_start = raw_events[idx + 1][0]
+            if w_end > nxt_start:
+                w_end = nxt_start
+        w_end = min(w_end, total_duration + 0.25)
+        if w_end - w_start < 0.02:
+            continue
+        events.append(
+            f"Dialogue: 1,{_format_ass_time(w_start)},{_format_ass_time(w_end)},Caption,,0,0,0,,{fade}{line_text}"
+        )
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
@@ -152,11 +164,14 @@ def _render_animated_scenes_backdrop(
                 f"[{prev}][s{idx}]xfade=transition={tr}:duration={xfade_dur:.2f}:offset={offset:.3f}[{out_lbl}]"
             )
             prev = out_lbl
+        fade_out_st = max(0.5, total_dur - 0.4)
+        fade_chain = f"fade=t=in:st=0:d=0.3,fade=t=out:st={fade_out_st:.2f}:d=0.4"
         if cinematic_grade:
-            filter_parts.append(f"[{prev}]eq=contrast=1.08:saturation=1.12,vignette=PI/4[graded]")
+            filter_parts.append(f"[{prev}]eq=contrast=1.08:saturation=1.12,vignette=PI/4,{fade_chain}[graded]")
             final_v = "[graded]"
         else:
-            final_v = f"[{prev}]"
+            filter_parts.append(f"[{prev}]{fade_chain}[faded]")
+            final_v = "[faded]"
 
     cmd.extend(
         [
@@ -336,22 +351,25 @@ def mix_background_music(
     output_mp4: Path,
     duration: float,
     music_only: bool = False,
+    music_volume: float | None = None,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with background music: uniform 8% under voiceover, 38% for T1."""
+    """Remuxes video (-c:v copy, <1s) with background music: uniform 8% under voiceover (adjustable), 38% for T1."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.0)
+    vol = music_volume if music_volume is not None else (0.38 if music_only else 0.08)
+    vol = max(0.01, min(0.80, float(vol)))
 
     if music_only:
         filter_complex = (
             f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-            f"volume=0.38,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0,"
+            f"volume={vol:.3f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0,"
             f"alimiter=limit=0.95[aout]"
         )
     else:
         filter_complex = (
             f"[0:a]asplit=2[voice_main][voice_sc];"
             f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-            f"volume=0.08,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
+            f"volume={vol:.3f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
             f"[bg_pre][voice_sc]sidechaincompress=threshold=0.05:ratio=2.4:attack=25:release=350[bg_ducked];"
             f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
             f"alimiter=limit=0.95[aout]"

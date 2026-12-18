@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -15,7 +16,8 @@ CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 STYLE_LOCK_SUFFIX = (
     ", vertical 9:16 cinematic neo-noir editorial photography, moody dark slate blue and subtle warm amber rim light, "
     "atmospheric depth, shallow depth of field, 35mm film aesthetic, ultra clean minimalist composition, "
-    "no text, no letters, no watermark, no logos, no distorted hands, no cluttered crowds"
+    "no text, no letters, no numbers, no clocks, no watches, no stopwatches, no dials, no screens with text, "
+    "no watermark, no logos, no distorted hands, no cluttered crowds"
 )
 
 
@@ -91,17 +93,21 @@ def generate_scene_images(
                 f"scene {idx}, quiet moody urban night interior with soft light beam"
             )
         out_path = scenes_dir / f"scene_{idx:02d}.jpg"
-        try:
-            _generate_cf_flux_image(account_id, api_token, prompt, out_path)
-            print(f"[visuals] Generated scene {idx}/{len(beats)}: {out_path.name}", flush=True)
-            generated.append(out_path)
-        except Exception as exc:
-            print(f"[visuals] Scene {idx} generation warning: {exc}", flush=True)
-            if idx == 1 and ("401" in str(exc) or "403" in str(exc) or "Authentication" in str(exc)):
-                print(
-                    "[visuals] Hint: enable 'Workers AI: Read' permission on CLOUDFLARE_API_TOKEN.",
-                    flush=True,
-                )
-                return []
+        for attempt in range(2):
+            try:
+                _generate_cf_flux_image(account_id, api_token, prompt, out_path)
+                print(f"[visuals] Generated scene {idx}/{len(beats)}: {out_path.name}", flush=True)
+                generated.append(out_path)
+                break
+            except Exception as exc:
+                print(f"[visuals] Scene {idx} attempt {attempt + 1} warning: {exc}", flush=True)
+                if idx == 1 and ("401" in str(exc) or "403" in str(exc) or "Authentication" in str(exc)):
+                    print(
+                        "[visuals] Hint: enable 'Workers AI: Read' permission on CLOUDFLARE_API_TOKEN.",
+                        flush=True,
+                    )
+                    return []
+                if attempt == 0:
+                    time.sleep(2)
 
     return generated

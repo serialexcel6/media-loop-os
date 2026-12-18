@@ -150,7 +150,7 @@ Return ONLY valid JSON with this exact schema:
     {{
       "on_screen_text": "Punchy kinetic caption for screen (max 9 words, {brand.language})",
       "narration": "Natural spoken sentence for TTS voiceover ({brand.language})",
-      "visual_prompt": "Detailed cinematic English image/video prompt for this specific beat (symbolic neo-noir psychology visual, lighting, subject, framing, NO text or letters)"
+      "visual_prompt": "Detailed cinematic English image/video prompt for this specific beat (symbolic neo-noir psychology visual, lighting, subject, framing; STRICTLY NO clocks, watches, stopwatches, dials, numbers, screens, books with text, or letters)"
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
@@ -171,7 +171,7 @@ Return ONLY valid JSON with this exact schema:
 
 STRICT RULES:
 1. {"Create 8 to 10 deep analytical beats total. Total narration length: 95 to 125 words (around 42-55 seconds spoken), diving deeper into the psychological mechanism and real-world example." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 75 words (around 24-35 seconds spoken)."}
-2. Every beat MUST have a unique, vivid English `visual_prompt` matching that exact sentence (never repeat the same scene).
+2. Every beat MUST have a unique, vivid English `visual_prompt` matching that exact sentence (never repeat the same scene; NEVER depict clocks, watches, stopwatches, dials, calendars, signs, or any object with numbers/letters — use hourglasses, light beams, architecture, shadows, chess pieces, nature, or silhouettes instead).
 3. `key_points` MUST have 4 to 5 sharp, self-contained points suitable for an 8-10s T1 editorial card.
 4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
@@ -213,8 +213,15 @@ def generate_script(
                 parts = resp["candidates"][0]["content"]["parts"]
                 raw_text = "".join(p.get("text", "") for p in parts).strip()
                 script = _parse_json_response(raw_text)
-                if not script.get("beats") or not isinstance(script["beats"], list):
+                beats = script.get("beats")
+                if not beats or not isinstance(beats, list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
+                if tier == "t4":
+                    wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
+                    if len(beats) < 8 or wc < 85:
+                        raise ValueError(
+                            f"T4 script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
+                        )
 
                 # Preserve approved pitch fields if present
                 if approved_pitch:
@@ -233,7 +240,7 @@ def generate_script(
             except Exception as exc:
                 print(f"[brain] {model_name} attempt {attempt + 1} failed: {exc}", flush=True)
                 last_error = exc
-                if "HTTP 503" in str(exc) or "HTTP 502" in str(exc):
+                if any(k in str(exc) for k in ("HTTP 503", "HTTP 502", "T4 script too short")):
                     time.sleep(2)
                     continue
                 break

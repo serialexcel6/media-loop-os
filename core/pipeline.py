@@ -129,7 +129,7 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
             {
                 "on_screen_text": "Зменш перший крок до 2 хвилин.",
                 "narration": "Щойно ти зменшуєш перший крок до двох хвилин, опір зникає.",
-                "visual_prompt": "Close-up of a minimalist mechanical watch dial glowing softly in dark blue twilight",
+                "visual_prompt": "Close-up of a minimalist hourglass with falling golden sand glowing softly in dark blue twilight",
             },
         ],
         "music_mood": "dark",
@@ -193,23 +193,35 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
 
     mood = str(script.get("music_mood") or "dark")
     prev_track = str(video_meta.get("music_track") or "")
+    keep_same = bool(video_meta.get("keep_same_track"))
+    is_t1 = str(video_meta.get("tier") or "") == "t1"
+    vol_pct = int(video_meta.get("music_volume_pct") or (38 if is_t1 else 8))
     new_music_path, new_track_name = pick_and_download_drive_music(
         access_token=g_token,
         brand_slug=brand_slug,
         mood=mood,
         dest_dir=out_dir / "bg_music",
-        exclude_name=prev_track,
+        exclude_name="" if keep_same else prev_track,
+        preferred_name=prev_track if keep_same else "",
     )
     if not new_music_path:
         send_alert(tg_token, tg_chat, "⚠️ На Google Диске в MediaLoop-OS/03-SOURCES/music/ не найдено треков.")
         return 1
 
     duration = float(video_meta.get("duration") or 30.0)
-    is_t1 = str(video_meta.get("tier") or "") == "t1"
-    mix_background_music(clean_mp4, new_music_path, music_mp4, duration, music_only=is_t1)
+    mix_background_music(
+        clean_mp4,
+        new_music_path,
+        music_mp4,
+        duration,
+        music_only=is_t1,
+        music_volume=vol_pct / 100.0,
+    )
     qa_info = verify_render_qa(music_mp4, expected_duration=duration)
     video_meta.update(qa_info)
     video_meta["music_track"] = new_track_name
+    video_meta["music_volume_pct"] = vol_pct
+    video_meta["keep_same_track"] = False
 
     up_info = upload_single_master(g_token, brand_slug, str(script.get("title", "")), job_id, music_mp4)
     video_meta["drive_file_id"] = up_info["id"]
@@ -262,7 +274,11 @@ def _ensure_full_script(
             print(f"[pipeline] Loaded existing script/pitch from D1 for job {job_id}", flush=True)
 
     # Check if we already have a complete script with beats (not just a lightweight Worker pitch)
-    has_beats = bool(existing_script and isinstance(existing_script.get("beats"), list) and len(existing_script["beats"]) >= 3)
+    min_beats = 8 if tier == "t4" else 3
+    min_words = 85 if tier == "t4" else 20
+    existing_beats = existing_script.get("beats") if isinstance(existing_script, dict) else None
+    existing_wc = len(" ".join(str(b.get("narration", "")) for b in (existing_beats or [])).split())
+    has_beats = bool(isinstance(existing_beats, list) and len(existing_beats) >= min_beats and existing_wc >= min_words)
     if existing_script and has_beats:
         return existing_script, topic, None, 0.0
 
@@ -410,6 +426,7 @@ def main() -> int:
             bg_music_override=drive_music_path,
         )
         qa_info["readable_filename"] = output_mp4.name
+        qa_info["music_volume_pct"] = 38
         print(f"[pipeline] T1 Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
         if not args.dry_run:
@@ -531,6 +548,7 @@ def main() -> int:
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
     qa_info["scene_count"] = len(scene_media)
+    qa_info["music_volume_pct"] = 8
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:

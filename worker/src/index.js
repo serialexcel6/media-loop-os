@@ -201,7 +201,15 @@ async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, isRep
         chat_id: chatId,
         text: `⏳ Gemini в Worker не ответил быстро (${error}) — переключил питч на резервный GitHub Actions (Job: ${jobId})...`,
       });
-      const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      if (action === "remix_music" && existingJob) {
+      let meta = {};
+      try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+      meta.keep_same_track = false;
+      await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
+        .bind(JSON.stringify(meta), nowIso(), jobId).run();
+    }
+
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
         brand,
         topic,
         voice,
@@ -694,6 +702,63 @@ async function handleCallback(env, ctx, callbackQuery) {
       clearButtons: false,
     },
   };
+
+  if (action === "vol_down" || action === "vol_up") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    const isT1 = String(meta.tier || "").toLowerCase() === "t1";
+    const curVol = Number(meta.music_volume_pct) || (isT1 ? 38 : 8);
+    const delta = action === "vol_up" ? 2 : -2;
+    const minV = isT1 ? 10 : 2;
+    const maxV = isT1 ? 60 : 24;
+    const nextVol = Math.max(minV, Math.min(maxV, curVol + delta));
+
+    if (nextVol === curVol) {
+      await tgApi(token, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: `Громкость музыки уже на пределе (${curVol}%)`,
+      });
+      return;
+    }
+
+    meta.music_volume_pct = nextVol;
+    meta.keep_same_track = true;
+    await env.DB.prepare(
+      `UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), nowIso(), jobId).run();
+
+    const brand = existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
+    const topic = existingJob.topic || "психологія";
+    const voice = existingJob.voice || env.DEFAULT_VOICE || "Charon";
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand,
+      topic,
+      voice,
+      job_id: jobId,
+      mode: "remix_music",
+      tier: String(meta.tier || "t3"),
+    });
+    const icon = action === "vol_up" ? "🔊" : "🔉";
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: `${icon} Музыка: ${curVol}% → ${nextVol}%`,
+    });
+    if (dispatch.ok) {
+      await sendText(
+        token,
+        chatId,
+        `${icon} Меняю громкость фоновой музыки: ${curVol}% → ${nextVol}% (голос и видео без изменений, 0% лимитов, Job: ${jobId})...`
+      );
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить смену громкости: ${dispatch.error}`);
+    }
+    return;
+  }
 
   if (action in tierActions) {
     const cfg = tierActions[action];

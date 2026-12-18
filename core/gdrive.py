@@ -328,6 +328,7 @@ def pick_and_download_drive_music(
     mood: str,
     dest_dir: Path,
     exclude_name: str = "",
+    preferred_name: str = "",
 ) -> tuple[Path | None, str]:
     """Ensures music/{dark,calm,tension} folders exist and downloads a random royalty-free audio file."""
     tree = ensure_project_tree(access_token, brand_slug)
@@ -344,6 +345,7 @@ def pick_and_download_drive_music(
     ]
     seen_ids: set[str] = set()
     candidates: list[dict[str, str]] = []
+    pref_low = preferred_name.strip().lower()
     for fid in search_order:
         if fid in seen_ids:
             continue
@@ -355,9 +357,19 @@ def pick_and_download_drive_music(
             if str(f.get("name", "")).lower().endswith(AUDIO_EXTS)
             or str(f.get("mimeType", "")).startswith("audio/")
         ]
-        if audio_files:
+        if pref_low and audio_files:
+            exact = [
+                f for f in audio_files
+                if Path(str(f.get("name", ""))).stem.lower() == pref_low
+                or str(f.get("name", "")).lower() == pref_low
+            ]
+            if exact:
+                candidates = exact
+                break
+        if audio_files and not candidates:
             candidates = audio_files
-            break
+            if not pref_low:
+                break
 
     if not candidates:
         print("[gdrive] No music tracks found in MediaLoop-OS/03-SOURCES/music/ yet.", flush=True)

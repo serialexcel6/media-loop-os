@@ -181,7 +181,8 @@ def send_video_for_approval(
     tier = str(qa_info.get("tier") or "t3").upper()
     sub_mode = qa_info.get("subtitle_method", "auto")
     drive_tag = " • Drive:OK" if qa_info.get("drive_file_id") else ""
-    music_tag = f" • 🎵 {qa_info['music_track']}" if qa_info.get("music_track") else ""
+    vol_pct = int(qa_info.get("music_volume_pct") or (38 if tier == "T1" else 8))
+    music_tag = f" • 🎵 {qa_info['music_track']} ({vol_pct}%)" if qa_info.get("music_track") else ""
     scenes_n = int(qa_info.get("scene_count") or 0)
     scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
     caption = (
@@ -197,6 +198,10 @@ def send_video_for_approval(
             [
                 {"text": "✅ Approve & Publish", "callback_data": f"approve:{job_id}"},
                 {"text": "🎵 Другая музыка", "callback_data": f"remix_music:{job_id}"},
+            ],
+            [
+                {"text": "🔉 Музыка −2%", "callback_data": f"vol_down:{job_id}"},
+                {"text": "🔊 Музыка +2%", "callback_data": f"vol_up:{job_id}"},
             ],
             [
                 {"text": "🔄 Перегенерировать", "callback_data": f"regen:{job_id}"},
