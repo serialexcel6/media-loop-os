@@ -183,6 +183,95 @@ STRICT RULES:
 """
 
 
+
+def build_t5_cinema_prompt(
+    brand: BrandKnowledge,
+    topic: str,
+    trend_brief: str,
+    approved_pitch: dict[str, Any] | None = None,
+) -> str:
+    """Flagship T5 Mini-Film Studio prompt: Screenwriter + Marketer + Art Director (Visual Bible) + Director/DP Shot List."""
+    trend_section = (
+        f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
+        if trend_brief
+        else "\nLIVE SEARCH BRIEF: unavailable (use established psychological mechanisms; never invent studies).\n"
+    )
+    pitch_lock = ""
+    if approved_pitch:
+        pitch_lock = (
+            "\nAPPROVED PITCH TO EXPAND INTO A MINI-FILM (KEEP THIS EXACT ANGLE, TITLE & CORE INSIGHT):\n"
+            f"{json.dumps(approved_pitch, ensure_ascii=False)}\n"
+        )
+
+    return f"""You are the Lead Showrunner, Screenwriter, Art Director, Director of Photography, and Retention Strategist of MediaLoop OS (T5 Flagship Cinema Studio).
+Create a cohesive 45–58 second vertical mini-film package strictly in content language `{brand.language}` for Google Flow (Veo 3.1 + Nano Banana Pro).
+
+TOPIC: {topic}
+
+BRAND KNOWLEDGE LAYER:
+{brand.as_prompt_context()}
+{trend_section}{pitch_lock}
+OUTPUT REQUIREMENTS:
+Return ONLY valid JSON with this exact schema:
+{{
+  "title": "Short cinematic title in {brand.language} (max 52 chars)",
+  "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core psychological angle",
+  "viewer_value": "1 specific, concrete psychological shift or practical takeaway in {brand.language}",
+  "research_basis": "1-2 sentences in {brand.language} naming the real psychological mechanism, cognitive bias, or study",
+  "visual_bible": {{
+    "world": "One unified visual setting/universe shared across ALL scenes (never random disconnected stock metaphors)",
+    "protagonist_or_motif": "Recurring human silhouette/character or symbolic visual anchor appearing throughout the film",
+    "color_palette": "Strict cohesive 2-3 color film palette (e.g. deep slate blue, wet obsidian, warm tungsten amber)",
+    "lighting_and_lens": "Consistent cinematography look (e.g. 35mm anamorphic, chiaroscuro rim light, shallow DOF, fine film grain)"
+  }},
+  "key_points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"],
+  "carousel_slides": [
+    {{"headline": "Headline", "body": "2 crisp sentences"}}
+  ],
+  "hook": "Opening 2-second pattern-interrupt hook in {brand.language}",
+  "beats": [
+    {{
+      "act": "Act 1: Hook | Act 2: Mechanism | Act 3: Climax | Act 4: Shift",
+      "shot_type": "ECU (Macro) | Close-Up | Medium | Wide | OTS",
+      "camera_move": "Slow push-in | Static locked | Slow pan | Subtle handheld drift | Slow pull-back",
+      "flow_tool": "VEO_3_1 | NANO_BANANA",
+      "on_screen_text": "Punchy caption in {brand.language} (max 8 words)",
+      "narration": "Rhythmic spoken line in {brand.language} (use natural pauses with punctuation for expressive voiceover)",
+      "visual_prompt": "Full self-contained English Google Flow prompt embedding the Visual Bible, exact shot_type, camera_move, lighting, subject, and mood (9:16 vertical; STRICTLY NO clocks, watches, stopwatches, dials, numbers, screens, books with text, or letters)"
+    }}
+  ],
+  "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences + subtle discussion question; NO hashtag spam)",
+  "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences)",
+  "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "music_mood": "dark | calm | tension",
+  "tiktok_music": {{
+    "track": "Exact Artist - Track Title (real ambient/cinematic track)",
+    "mood": "Short mood description in {brand.language}",
+    "volume_pct": "5-8%"
+  }},
+  "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts (max 95 chars)",
+  "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
+  "qa_passed": true,
+  "qa_notes": "Brief verification note in English",
+  "loop_interruption_reason": ""
+}}
+
+STRICT CINEMA RULES:
+1. Build a 4-Act Micro-Film with 8 to 10 beats total (95 to 130 words total narration, ~45–58 seconds spoken):
+   - Act 1 (Beats 1–2): FAST pacing — 2 short, razor-sharp hook lines (6–10 words each) so the first 6 seconds cut dynamically.
+   - Act 2 (Beats 3–5): Hidden psychological mechanism — deeper, measured sentences (12–18 words each).
+   - Act 3 (Beats 6–8): Visceral real-life scene / emotional climax.
+   - Act 4 (Beats 9–10): Paradigm shift + save-worthy closing line.
+2. VISUAL CONTINUITY (CRITICAL): Every single `visual_prompt` MUST belong to the SAME `visual_bible` world, palette, and lighting so all shots feel like one continuous film — NEVER mix unrelated metaphors (no random brain diagram + mountain + chess board collage).
+3. SHOT VARIETY: Alternate `shot_type` across consecutive beats (e.g., Close-Up -> Wide -> ECU Macro -> Medium) to sustain visual tension.
+4. SMART FLOW BUDGET: Assign `"flow_tool": "VEO_3_1"` to EXACTLY 2 or 3 hero shots (Shot 1 Hook + main Climax shot + optional final shot), and `"NANO_BANANA"` to the remaining 5–7 shots.
+5. NO TEXT/CLOCKS: NEVER depict clocks, watches, stopwatches, dials, calendars, signs, phone screens, or any object with numbers or letters.
+6. Proofread every `{brand.language}` sentence for exact orthography and natural rhythm (zero typos).
+7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in `{brand.language}`.
+8. No invented statistics, no fake studies, no fake track names.
+"""
+
+
 def generate_script(
     api_key: str,
     brand: BrandKnowledge,
@@ -195,7 +284,10 @@ def generate_script(
     if models:
         trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
 
-    prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier)
+    if tier == "t5":
+        prompt = build_t5_cinema_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch)
+    else:
+        prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier)
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -217,12 +309,14 @@ def generate_script(
                 beats = script.get("beats")
                 if not beats or not isinstance(beats, list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
-                if tier == "t4":
+                if tier in ("t4", "t5"):
                     wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
                     if len(beats) < 8 or wc < 85:
                         raise ValueError(
-                            f"T4 script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
+                            f"{tier.upper()} script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
                         )
+                if tier == "t5" and not isinstance(script.get("visual_bible"), dict):
+                    raise ValueError("T5 cinema script missing visual_bible")
 
                 # Preserve approved pitch fields if present
                 if approved_pitch:
@@ -241,7 +335,7 @@ def generate_script(
             except Exception as exc:
                 print(f"[brain] {model_name} attempt {attempt + 1} failed: {exc}", flush=True)
                 last_error = exc
-                if any(k in str(exc) for k in ("HTTP 503", "HTTP 502", "T4 script too short")):
+                if any(k in str(exc) for k in ("HTTP 503", "HTTP 502", "script too short", "missing visual_bible")):
                     time.sleep(2)
                     continue
                 break

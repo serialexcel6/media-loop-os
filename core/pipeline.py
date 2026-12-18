@@ -34,6 +34,7 @@ from core.telegram_handoff import (
     send_alert,
     send_carousel_for_approval,
     send_pitch_for_approval,
+    format_t5_director_sheet_text,
     send_t5_flow_kit,
     send_video_for_approval,
 )
@@ -341,7 +342,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         allow_whisper=True,
         bg_music_override=drive_music_path,
         scene_images=scene_media,
-        cinematic_grade=(tier == "t4"),
+        cinematic_grade=(tier in ("t4", "t5")),
         music_volume=vol_pct / 100.0,
     )
     qa_info["readable_filename"] = output_mp4.name
@@ -399,11 +400,17 @@ def _ensure_full_script(
             print(f"[pipeline] Loaded existing script/pitch from D1 for job {job_id}", flush=True)
 
     # Check if we already have a complete script with beats (not just a lightweight Worker pitch)
-    min_beats = 8 if tier == "t4" else 3
-    min_words = 85 if tier == "t4" else 20
+    min_beats = 8 if tier in ("t4", "t5") else 3
+    min_words = 85 if tier in ("t4", "t5") else 20
     existing_beats = existing_script.get("beats") if isinstance(existing_script, dict) else None
     existing_wc = len(" ".join(str(b.get("narration", "")) for b in (existing_beats or [])).split())
-    has_beats = bool(isinstance(existing_beats, list) and len(existing_beats) >= min_beats and existing_wc >= min_words)
+    needs_bible = tier == "t5" and not isinstance((existing_script or {}).get("visual_bible"), dict)
+    has_beats = bool(
+        isinstance(existing_beats, list)
+        and len(existing_beats) >= min_beats
+        and existing_wc >= min_words
+        and not needs_bible
+    )
     if existing_script and has_beats:
         return existing_script, topic, None, 0.0
 
@@ -499,6 +506,12 @@ def main() -> int:
             folder_info = ensure_flow_inbox_folder(g_token, brand.slug, job_id)
             flow_url = folder_info["webViewLink"]
             flow_id = folder_info["id"]
+            try:
+                sheet_path = out_dir / "DIRECTOR_SHOT_LIST.txt"
+                sheet_path.write_text(format_t5_director_sheet_text(script, job_id), encoding="utf-8")
+                upload_file_to_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
+            except Exception as exc:
+                print(f"[pipeline] T5 director sheet upload warning: {exc}", flush=True)
         if not args.dry_run:
             resp = send_t5_flow_kit(tg_token, tg_chat, job_id, brand.slug, script, flow_url)
             msg_id = resp.get("result", {}).get("message_id")
@@ -674,7 +687,7 @@ def main() -> int:
         allow_whisper=not args.dry_run,
         bg_music_override=drive_music_path,
         scene_images=scene_media,
-        cinematic_grade=(tier == "t4"),
+        cinematic_grade=(tier in ("t4", "t5")),
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier

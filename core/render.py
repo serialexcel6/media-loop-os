@@ -93,61 +93,112 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
+
+def _compute_scene_durations(
+    beats: list[dict[str, Any]],
+    words: list[WordTiming],
+    total_dur: float,
+    num_scenes: int,
+) -> list[float] | None:
+    """Computes variable beat-synced scene durations from Whisper word timings for cinematic pacing."""
+    if num_scenes <= 1 or not beats or len(beats) != num_scenes or not words:
+        return None
+
+    beat_word_counts = [
+        max(1, len([w for w in str(b.get("narration", "")).split() if w.strip() and w.strip() not in ("—", "–", "-")]))
+        for b in beats
+    ]
+    total_beat_words = sum(beat_word_counts)
+    raw_durs: list[float] = []
+    if len(words) >= total_beat_words:
+        cursor_idx = 0
+        prev_t = 0.0
+        for idx, cnt in enumerate(beat_word_counts):
+            if idx == num_scenes - 1:
+                end_t = total_dur
+            else:
+                end_idx = min(len(words) - 1, cursor_idx + cnt - 1)
+                nxt_idx = min(len(words) - 1, end_idx + 1)
+                end_t = (words[end_idx].end + words[nxt_idx].start) / 2.0
+                cursor_idx += cnt
+            raw_durs.append(max(1.8, end_t - prev_t))
+            prev_t = end_t
+    else:
+        for cnt in beat_word_counts:
+            raw_durs.append(max(1.8, (cnt / max(1, total_beat_words)) * total_dur))
+
+    scale = total_dur / max(0.1, sum(raw_durs))
+    durs = [max(1.6, d * scale) for d in raw_durs]
+    diff = total_dur - sum(durs)
+    durs[-1] = max(1.6, durs[-1] + diff)
+    return durs
+
 def _render_animated_scenes_backdrop(
     scene_media: list[Path],
     backdrop_mp4: Path,
     total_dur: float,
     cinematic_grade: bool = False,
+    scene_durations: list[float] | None = None,
 ) -> Path:
-    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with 0.45s crossfades."""
+    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with variable beat-synced pacing & 0.45s crossfades."""
     fps = 30
     xfade_dur = 0.45 if len(scene_media) > 1 else 0.0
     n = len(scene_media)
-    clip_dur = (total_dur + xfade_dur * (n - 1)) / n
-    clip_frames = max(30, int(round(clip_dur * fps)))
+    if scene_durations and len(scene_durations) == n:
+        # Each non-final clip gets +xfade_dur overlap so net timeline matches beat durations
+        clip_durs = [
+            max(1.2, d + (xfade_dur if i < n - 1 else 0.0))
+            for i, d in enumerate(scene_durations)
+        ]
+    else:
+        eq = (total_dur + xfade_dur * (n - 1)) / n
+        clip_durs = [eq] * n
 
     cmd: list[str] = ["ffmpeg", "-y"]
     is_video_flags: list[bool] = []
-    for media in scene_media:
+    for idx, media in enumerate(scene_media):
+        cd = clip_durs[idx]
         is_vid = media.suffix.lower() in VIDEO_EXTENSIONS
         is_video_flags.append(is_vid)
         if is_vid:
-            cmd.extend(["-stream_loop", "-1", "-t", f"{clip_dur:.3f}", "-i", str(media)])
+            cmd.extend(["-stream_loop", "-1", "-t", f"{cd:.3f}", "-i", str(media)])
         else:
-            cmd.extend(["-loop", "1", "-t", f"{clip_dur:.3f}", "-i", str(media)])
+            cmd.extend(["-loop", "1", "-t", f"{cd:.3f}", "-i", str(media)])
 
     filter_parts: list[str] = []
     for idx in range(n):
+        cd = clip_durs[idx]
+        cf = max(30, int(round(cd * fps)))
         if is_video_flags[idx]:
             filter_parts.append(
                 f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-                f"crop=1080:1920,setsar=1,fps={fps},trim=duration={clip_dur:.3f},"
+                f"crop=1080:1920,setsar=1,fps={fps},trim=duration={cd:.3f},"
                 f"setpts=PTS-STARTPTS,format=yuv420p[s{idx}]"
             )
             continue
 
         mode = idx % 4
         if mode == 0:
-            z_expr = f"1+0.10*(on/{clip_frames})"
+            z_expr = f"1+0.10*(on/{cf})"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"
         elif mode == 1:
-            z_expr = f"1.10-0.10*(on/{clip_frames})"
+            z_expr = f"1.10-0.10*(on/{cf})"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"
         elif mode == 2:
             z_expr = "1.08"
-            x_expr = f"(iw-iw/zoom)*(on/{clip_frames})"
+            x_expr = f"(iw-iw/zoom)*(on/{cf})"
             y_expr = "ih/2-(ih/zoom/2)"
         else:
             z_expr = "1.08"
-            x_expr = f"(iw-iw/zoom)*(1-on/{clip_frames})"
+            x_expr = f"(iw-iw/zoom)*(1-on/{cf})"
             y_expr = "ih/2-(ih/zoom/2)"
 
         filter_parts.append(
             f"[{idx}:v]scale=2160:3840:force_original_aspect_ratio=increase,"
             f"crop=2160:3840,setsar=1,"
-            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={clip_frames}:s=1080x1920:fps={fps},"
+            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={cf}:s=1080x1920:fps={fps},"
             f"format=yuv420p[s{idx}]"
         )
 
@@ -156,12 +207,13 @@ def _render_animated_scenes_backdrop(
     else:
         transitions = ("fade", "smoothleft", "dissolve", "smoothright") if cinematic_grade else ("fade",)
         prev = "s0"
+        cum_offset = 0.0
         for idx in range(1, n):
-            offset = max(0.1, idx * (clip_dur - xfade_dur))
+            cum_offset += max(0.5, clip_durs[idx - 1] - xfade_dur)
             out_lbl = f"x{idx}"
             tr = transitions[(idx - 1) % len(transitions)]
             filter_parts.append(
-                f"[{prev}][s{idx}]xfade=transition={tr}:duration={xfade_dur:.2f}:offset={offset:.3f}[{out_lbl}]"
+                f"[{prev}][s{idx}]xfade=transition={tr}:duration={xfade_dur:.2f}:offset={cum_offset:.3f}[{out_lbl}]"
             )
             prev = out_lbl
         fade_out_st = max(0.5, total_dur - 0.4)
@@ -230,7 +282,8 @@ def render_vertical_video(
     valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
     if valid_scenes:
         backdrop_mp4 = output_mp4.parent / "_animated_scenes_backdrop.mp4"
-        _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur, cinematic_grade=cinematic_grade)
+        beat_durs = _compute_scene_durations(list(script.get("beats") or []), words, total_dur, len(valid_scenes))
+        _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur, cinematic_grade=cinematic_grade, scene_durations=beat_durs)
         video_input_args = ["-i", str(backdrop_mp4)]
         scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.24:t=fill,"
     else:

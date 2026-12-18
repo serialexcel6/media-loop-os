@@ -297,6 +297,39 @@ def send_carousel_for_approval(
     )
 
 
+def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
+    """Formats a plain-text Director's Shot List saved into flow-inbox/<job_id>/DIRECTOR_SHOT_LIST.txt."""
+    title = str(script.get("title") or "T5 Cinema Studio").strip()
+    vb = script.get("visual_bible") or {}
+    lines = [
+        f"T5 CINEMA STUDIO — DIRECTOR SHOT LIST (Job: {job_id})",
+        f"TITLE: {title}",
+        "",
+        "=== VISUAL BIBLE (UNIFIED WORLD) ===",
+        f"World: {vb.get('world', 'N/A')}",
+        f"Anchor/Hero: {vb.get('protagonist_or_motif', 'N/A')}",
+        f"Palette: {vb.get('color_palette', 'N/A')}",
+        f"Lens/Light: {vb.get('lighting_and_lens', 'N/A')}",
+        "",
+        "=== SHOT LIST ===",
+    ]
+    for idx, b in enumerate(script.get("beats") or [], start=1):
+        tool = str(b.get("flow_tool") or "NANO_BANANA").upper()
+        act = str(b.get("act") or "").strip()
+        shot = str(b.get("shot_type") or "").strip()
+        cam = str(b.get("camera_move") or "").strip()
+        narr = str(b.get("narration") or "").strip()
+        vp = str(b.get("visual_prompt") or "").strip()
+        meta_str = " | ".join(x for x in (tool, act, shot, cam) if x)
+        lines.extend([
+            f"--- SHOT {idx:02d} [{meta_str}] ---",
+            f"Voiceover: {narr}",
+            f"Flow Prompt: {vp}",
+            "",
+        ])
+    return "\n".join(lines)
+
+
 def send_t5_flow_kit(
     bot_token: str,
     chat_id: str,
@@ -305,31 +338,54 @@ def send_t5_flow_kit(
     script: dict[str, Any],
     flow_folder_url: str,
 ) -> dict[str, Any]:
-    """Sends T5 Google Flow Shot List + 1-tap copy prompts + Drive inbox link + Assemble button."""
+    """Sends full T5 Cinema Director Shot List (Visual Bible + Veo/Nano Banana tags + 1-tap copy prompts + Drive link)."""
     title = str(script.get("title") or "T5 Studio").strip()
     beats = list(script.get("beats") or [])
+    vb = script.get("visual_bible") or {}
+
+    veo_cnt = sum(1 for b in beats if str(b.get("flow_tool") or "").upper() == "VEO_3_1")
+    img_cnt = max(0, len(beats) - veo_cnt)
+
+    vb_block = ""
+    if vb:
+        vb_lines = [
+            f"• <b>Мир:</b> {html.escape(str(vb.get('world') or ''))}",
+            f"• <b>Свет/камера:</b> {html.escape(str(vb.get('lighting_and_lens') or ''))}",
+            f"• <b>Палитра:</b> {html.escape(str(vb.get('color_palette') or ''))}",
+        ]
+        vb_block = "🎬 <b>Visual Bible (единый стиль фильма):</b>\n" + "\n".join(vb_lines) + "\n\n"
+
     prompt_blocks: list[str] = []
     for idx, b in enumerate(beats, start=1):
         vp = str(b.get("visual_prompt") or "").strip()
         narr = str(b.get("narration") or "").strip()
+        tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
+        tool_badge = "🎬 VEO 3.1 (видео)" if tool_raw == "VEO_3_1" else "🖼 NANO BANANA (фото)"
+        shot = str(b.get("shot_type") or "").strip()
+        cam = str(b.get("camera_move") or "").strip()
+        extras = " • ".join(x for x in (shot, cam) if x)
+        extra_tag = f" • {html.escape(extras)}" if extras else ""
         prompt_blocks.append(
-            f"<b>Сцена {idx:02d}</b> <i>({html.escape(narr[:75])})</i>\n"
+            f"<b>Кадр {idx:02d}</b> [{tool_badge}{extra_tag}]\n"
+            f"<i>«{html.escape(narr[:110])}»</i>\n"
             f"<pre>{html.escape(vp)}</pre>"
         )
 
-    shots_text = "\n\n".join(prompt_blocks[:6])
-    msg = (
-        f"🔥 <b>T5 Google Flow — Shot List</b>\n"
+    header = (
+        f"🔥 <b>T5 Cinema Studio — Режиссёрская раскадровка</b>\n"
         f"<b>{html.escape(title)}</b>\n\n"
-        f"1. Сгенерируй кадры/клипы в <a href=\"https://labs.google/flow\">Google Flow</a> (Nano Banana Pro / Veo 3.1).\n"
-        f"2. Загрузи их (имена <code>01.png</code>, <code>02.mp4</code>...) в папку:\n"
+        f"{vb_block}"
+        f"📊 <b>Бюджет Google Flow:</b> {len(beats)} сцен ({veo_cnt} видео Veo 3.1 + {img_cnt} фото Nano Banana Pro)\n"
+        f"1. Открой <a href=\"https://labs.google/flow\">labs.google/flow</a> (формат <code>9:16</code>).\n"
+        f"2. Загрузи кадры (<code>01.mp4</code>, <code>02.png</code>...) в папку Drive.\n"
+        f"3. Нажми <b>⚡ Собрать T5 из Drive</b> (ритм склеек подстроится под голос автоматически)."
+    )
+
+    footer = (
         f"📁 <a href=\"{html.escape(flow_folder_url)}\">Открыть flow-inbox/{html.escape(job_id)} на Google Drive</a>\n"
-        f"3. Нажми кнопку <b>⚡ Собрать T5 из Drive</b> ниже — система сама добавит голос, субтитры и музыку.\n\n"
-        f"{shots_text}\n\n"
+        f"<i>(В папке также лежит файл DIRECTOR_SHOT_LIST.txt со всеми промптами)</i>\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
-    if len(msg) > 4000:
-        msg = msg[:3950] + "\n..."
 
     reply_markup = {
         "inline_keyboard": [
@@ -337,14 +393,36 @@ def send_t5_flow_kit(
             [{"text": "❌ Отмена", "callback_data": f"skip:{job_id}"}],
         ]
     }
-    return send_alert(
-        bot_token,
-        chat_id,
-        msg,
-        parse_mode="HTML",
-        reply_markup=reply_markup,
-        disable_web_page_preview=True,
-    )
+
+    # Split cleanly into chunks under Telegram 3900-char limit so ZERO shots are truncated
+    chunks: list[str] = []
+    cur = header
+    for blk in prompt_blocks:
+        candidate = f"{cur}\n\n{blk}"
+        if len(candidate) > 3600 and cur:
+            chunks.append(cur)
+            cur = blk
+        else:
+            cur = candidate
+    if cur:
+        if len(cur) + len(footer) + 2 > 3950:
+            chunks.append(cur)
+            chunks.append(footer)
+        else:
+            chunks.append(f"{cur}\n\n{footer}")
+
+    last_resp: dict[str, Any] = {}
+    for idx, text_part in enumerate(chunks):
+        is_last = idx == len(chunks) - 1
+        last_resp = send_alert(
+            bot_token,
+            chat_id,
+            text_part,
+            parse_mode="HTML",
+            reply_markup=reply_markup if is_last else None,
+            disable_web_page_preview=True,
+        )
+    return last_resp
 
 
 def publish_video_to_channel(
