@@ -38,13 +38,13 @@ def build_interactive_ass(
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: BrandTag,DejaVu Sans,26,&H009AA8C7,&H000000FF,&H00000000,&H64000000,1,0,0,0,100,100,3,0,1,2,0,8,100,100,150,1
-Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,90,90,260,1
+Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -56,7 +56,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events: list[str] = []
     end_all = _format_ass_time(total_duration)
     safe_brand = _escape_ass_text(brand_label.upper()[:24])
-    events.append(f"Dialogue: 0,0:00:00.00,{end_all},BrandTag,,0,0,0,,{{\\fad(250,250)}}{safe_brand}")
 
     for chunk_idx, chunk in enumerate(chunks):
         next_chunk_start = chunks[chunk_idx + 1][0].start if chunk_idx + 1 < len(chunks) else total_duration
@@ -85,6 +84,91 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
+def _render_animated_scenes_backdrop(
+    scene_images: list[Path],
+    backdrop_mp4: Path,
+    total_dur: float,
+) -> Path:
+    """Animates 9:16 images with smooth subpixel 2.5D Ken Burns + 0.45s crossfade transitions."""
+    fps = 30
+    xfade_dur = 0.45 if len(scene_images) > 1 else 0.0
+    n = len(scene_images)
+    # Each clip duration adjusted so total length after (n-1) overlaps equals total_dur
+    clip_dur = (total_dur + xfade_dur * (n - 1)) / n
+    clip_frames = max(30, int(round(clip_dur * fps)))
+
+    cmd: list[str] = ["ffmpeg", "-y"]
+    for img in scene_images:
+        cmd.extend(["-loop", "1", "-t", f"{clip_dur:.3f}", "-i", str(img)])
+
+    filter_parts: list[str] = []
+    for idx in range(n):
+        mode = idx % 4
+        if mode == 0:
+            # Smooth slow zoom-in centered
+            z_expr = f"1+0.10*(on/{clip_frames})"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
+        elif mode == 1:
+            # Smooth slow zoom-out centered
+            z_expr = f"1.10-0.10*(on/{clip_frames})"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
+        elif mode == 2:
+            # Subtle pan left-to-right at 1.08x zoom
+            z_expr = "1.08"
+            x_expr = f"(iw-iw/zoom)*(on/{clip_frames})"
+            y_expr = "ih/2-(ih/zoom/2)"
+        else:
+            # Subtle pan right-to-left at 1.08x zoom
+            z_expr = "1.08"
+            x_expr = f"(iw-iw/zoom)*(1-on/{clip_frames})"
+            y_expr = "ih/2-(ih/zoom/2)"
+
+        # Upscale 2x before zoompan for buttery smooth subpixel motion (zero pixel jitter)
+        filter_parts.append(
+            f"[{idx}:v]scale=2160:3840:force_original_aspect_ratio=increase,"
+            f"crop=2160:3840,setsar=1,"
+            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={clip_frames}:s=1080x1920:fps={fps},"
+            f"format=yuv420p[s{idx}]"
+        )
+
+    if n == 1:
+        final_v = "[s0]"
+    else:
+        prev = "s0"
+        for idx in range(1, n):
+            offset = max(0.1, idx * (clip_dur - xfade_dur))
+            out_lbl = f"x{idx}"
+            filter_parts.append(
+                f"[{prev}][s{idx}]xfade=transition=fade:duration={xfade_dur:.2f}:offset={offset:.3f}[{out_lbl}]"
+            )
+            prev = out_lbl
+        final_v = f"[{prev}]"
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            final_v,
+            "-t",
+            f"{total_dur:.2f}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            str(backdrop_mp4),
+        ]
+    )
+    subprocess.run(cmd, check=True)
+    return backdrop_mp4
+
+
 def render_vertical_video(
     audio_wav: Path,
     output_mp4: Path,
@@ -93,6 +177,7 @@ def render_vertical_video(
     script: dict[str, Any],
     duration: float,
     allow_whisper: bool = True,
+    scene_images: list[Path] | None = None,
 ) -> dict[str, Any]:
     """Renders 1080x1920 H.264/AAC MP4 with word-highlighted ASS captions & Render QA."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -106,26 +191,29 @@ def render_vertical_video(
         total_duration=duration,
         allow_whisper=allow_whisper,
     )
-    chunks = group_word_chunks(words, max_words=3, max_chars=20)
+    chunks = group_word_chunks(words, max_words=3, max_chars=22)
     build_interactive_ass(ass_path, brand_label, chunks, duration)
 
     ass_filter_path = str(ass_path).replace("\\", "/").replace(":", r"\:")
     total_dur = duration + 0.4
 
-    # Clean dark editorial canvas + centered animated progress bar + interactive word-highlighted captions
-    vf = (
-        f"drawbox=x=100:y=205:w=880:h=4:color=0x1E293B@0.95:t=fill,"
-        f"drawbox=x=100:y=205:w='min(880,880*t/{total_dur:.2f})':h=4:color=0xFFD166@0.95:t=fill,"
-        f"ass='{ass_filter_path}'"
-    )
+    valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
+    if valid_scenes:
+        backdrop_mp4 = output_mp4.parent / "_animated_scenes_backdrop.mp4"
+        _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur)
+        video_input_args = ["-i", str(backdrop_mp4)]
+        # Dark cinematic scrim for crisp subtitle legibility over any generated scene
+        scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.38:t=fill,"
+    else:
+        video_input_args = ["-f", "lavfi", "-i", f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}"]
+        scrim = ""
+
+    vf = f"{scrim}ass='{ass_filter_path}'"
 
     cmd = [
         "ffmpeg",
         "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}",
+        *video_input_args,
         "-i",
         str(audio_wav),
         "-vf",
@@ -240,8 +328,8 @@ def mix_background_music(
     filter_complex = (
         f"[0:a]asplit=2[voice_main][voice_sc];"
         f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-        f"volume=0.18,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
-        f"[bg_pre][voice_sc]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=350[bg_ducked];"
+        f"volume=0.28,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
+        f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=3.2:attack=25:release=350[bg_ducked];"
         f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
         f"alimiter=limit=0.95[aout]"
     )
@@ -290,6 +378,7 @@ def render_hybrid_videos(
     repo_root: Path,
     allow_whisper: bool = True,
     bg_music_override: Path | None = None,
+    scene_images: list[Path] | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -300,6 +389,7 @@ def render_hybrid_videos(
         script=script,
         duration=duration,
         allow_whisper=allow_whisper,
+        scene_images=scene_images,
     )
 
     mood = str(script.get("music_mood") or "dark")

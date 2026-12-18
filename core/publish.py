@@ -130,8 +130,6 @@ def main() -> int:
     report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
     if published_targets:
         report_lines.append("\n".join(published_targets))
-    if drive_url:
-        report_lines.append(f"📁 Google Drive (оригинал): {drive_url}")
     if errors:
         report_lines.append("⚠️ Ошибки:\n" + "\n".join(f"• {msg}" for _, msg in errors))
 

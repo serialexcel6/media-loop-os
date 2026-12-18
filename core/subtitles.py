@@ -80,7 +80,7 @@ def align_words(
     return _proportional_word_timings(narration_text, total_duration), "proportional"
 
 
-def group_word_chunks(words: list[WordTiming], max_words: int = 3, max_chars: int = 20) -> list[list[WordTiming]]:
+def group_word_chunks(words: list[WordTiming], max_words: int = 3, max_chars: int = 22) -> list[list[WordTiming]]:
     """Groups word timings into punchy 2-3 word chunks for modern vertical shorts."""
     chunks: list[list[WordTiming]] = []
     current: list[WordTiming] = []
@@ -92,7 +92,7 @@ def group_word_chunks(words: list[WordTiming], max_words: int = 3, max_chars: in
             current
             and (
                 len(current) >= max_words
-                or (current_chars + 1 + token_len > max_chars and len(current) >= 2)
+                or (current_chars + 1 + token_len > max_chars)
                 or current[-1].text.endswith((".", "!", "?"))
             )
         )

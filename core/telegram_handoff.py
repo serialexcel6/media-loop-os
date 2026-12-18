@@ -91,6 +91,40 @@ def send_alert(
     return _post_with_retry(url, payload, "application/json", timeout=30, label="sendMessage")
 
 
+def send_pitch_for_approval(
+    bot_token: str,
+    chat_id: str,
+    job_id: str,
+    brand_slug: str,
+    script: dict[str, Any],
+) -> dict[str, Any]:
+    """Sends a compact pre-render pitch card (about + viewer value + hook) before spending TTS/render."""
+    title = str(script.get("title") or "Untitled").strip()
+    summary = str(script.get("pitch_summary") or script.get("telegram_caption") or "").strip()
+    value = str(script.get("viewer_value") or "Практический инсайт и чёткий вывод для зрителя.").strip()
+    hook = str(script.get("hook") or "").strip()
+
+    msg = (
+        f"🎯 <b>{html.escape(title)}</b>\n\n"
+        f"📌 <b>О чём видео:</b> {html.escape(summary)}\n\n"
+        f"💡 <b>Ценность:</b> {html.escape(value)}\n\n"
+        f"🎣 <b>Хук:</b> <i>{html.escape(hook)}</i>\n\n"
+        f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
+    )
+    reply_markup = {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Запустить рендер", "callback_data": f"render_job:{job_id}"},
+                {"text": "❌ Отмена", "callback_data": f"skip:{job_id}"},
+            ],
+            [
+                {"text": "🔄 Другой угол", "callback_data": f"repitch:{job_id}"},
+            ],
+        ]
+    }
+    return send_alert(bot_token, chat_id, msg, parse_mode="HTML", reply_markup=reply_markup)
+
+
 def send_video_for_approval(
     bot_token: str,
     chat_id: str,
@@ -103,10 +137,11 @@ def send_video_for_approval(
     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
     sub_mode = qa_info.get("subtitle_method", "auto")
     drive_tag = " • Drive:OK" if qa_info.get("drive_file_id") else ""
+    music_tag = f" • 🎵 {qa_info['music_track']}" if qa_info.get("music_track") else ""
     caption = (
         f"🎬 [{brand_slug}] {script.get('title', 'Untitled')}\n\n"
         f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • {qa_info['width']}x{qa_info['height']} • subs:{sub_mode}{drive_tag} • Job: {job_id}"
+        f"⚙️ Preview • {qa_info['duration']}s • subs:{sub_mode}{music_tag}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
         caption = caption[:997] + "..."
@@ -115,10 +150,11 @@ def send_video_for_approval(
         "inline_keyboard": [
             [
                 {"text": "✅ Approve & Publish", "callback_data": f"approve:{job_id}"},
-                {"text": "❌ Skip", "callback_data": f"skip:{job_id}"},
+                {"text": "🎵 Другая музыка", "callback_data": f"remix_music:{job_id}"},
             ],
             [
-                {"text": "🔄 Regenerate", "callback_data": f"regen:{job_id}"},
+                {"text": "🔄 Перегенерировать", "callback_data": f"regen:{job_id}"},
+                {"text": "❌ Skip", "callback_data": f"skip:{job_id}"},
             ],
         ]
     }

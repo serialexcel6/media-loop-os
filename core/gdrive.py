@@ -252,6 +252,7 @@ def pick_and_download_drive_music(
     brand_slug: str,
     mood: str,
     dest_dir: Path,
+    exclude_name: str = "",
 ) -> tuple[Path | None, str]:
     """Ensures music/{dark,calm,tension} folders exist and downloads a random royalty-free audio file."""
     tree = ensure_project_tree(access_token, brand_slug)
@@ -286,7 +287,8 @@ def pick_and_download_drive_music(
         print("[gdrive] No music tracks found in MediaLoop-OS/03-SOURCES/music/ yet.", flush=True)
         return None, ""
 
-    chosen = random.choice(candidates)
+    filtered = [c for c in candidates if Path(str(c["name"])).stem != exclude_name] if exclude_name else candidates
+    chosen = random.choice(filtered or candidates)
     name = str(chosen["name"])
     dest_path = dest_dir / sanitize_filename(name, fallback="bg_music.mp3")
     if not dest_path.suffix:
@@ -294,3 +296,22 @@ def pick_and_download_drive_music(
     download_file(access_token, str(chosen["id"]), dest_path)
     print(f"[gdrive] Selected Drive music track ({clean_mood}): {name}", flush=True)
     return dest_path, Path(name).stem
+
+
+def upload_single_master(
+    access_token: str,
+    brand_slug: str,
+    title: str,
+    job_id: str,
+    master_mp4: Path,
+) -> dict[str, str]:
+    """Uploads an updated music master MP4 to 02-MEDIA-MASTERS/<brand>/<YYYY-MM>/."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    base = make_readable_basename(title, job_id)
+    return upload_file_to_folder(
+        access_token,
+        master_mp4,
+        folder_id=tree["masters_month"],
+        remote_name=f"{base}.mp4",
+        mime_type="video/mp4",
+    )

@@ -103,6 +103,13 @@ const BOT_MENU_COMMANDS = [
  * Whenever a new platform, API, storage, or render module is added to MediaLoop OS,
  * add its quota/limits and live D1 counters here so "📊 Лимиты" stays 100% up to date.
  */
+function makeBar(remaining, total, slots = 6) {
+  const ratio = total > 0 ? Math.max(0, Math.min(1, remaining / total)) : 1;
+  const filled = Math.round(ratio * slots);
+  const color = ratio >= 0.5 ? "🟩" : ratio >= 0.2 ? "🟨" : "🟥";
+  return color.repeat(filled) + "⬜".repeat(slots - filled);
+}
+
 async function buildLimitsReport(env) {
   const todayJobsRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE date(created_at) = date('now')`
@@ -110,53 +117,32 @@ async function buildLimitsReport(env) {
   const todayPubRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE date(updated_at) = date('now') AND status = 'published'`
   ).first();
-  const monthJobsRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now')`
-  ).first();
-  const totalJobsRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs`
-  ).first();
 
   const todayJobs = Number(todayJobsRow?.cnt || 0);
   const todayPub = Number(todayPubRow?.cnt || 0);
-  const monthJobs = Number(monthJobsRow?.cnt || 0);
-  const totalJobs = Number(totalJobsRow?.cnt || 0);
-  const ytUnitsUsed = todayPub * 1600;
-  const ytLeft = Math.max(0, 6 - todayPub);
+
+  const ytTotal = 6;
+  const ytLeft = Math.max(0, ytTotal - todayPub);
+  const ytPct = Math.round((ytLeft / ytTotal) * 100);
+
+  const ttsTotal = 100;
+  const ttsLeft = Math.max(0, ttsTotal - todayJobs);
+  const ttsPct = Math.round((ttsLeft / ttsTotal) * 100);
+
+  const brainTotal = 1000;
+  const brainLeft = Math.max(0, brainTotal - todayJobs * 2);
+  const brainPct = Math.round((brainLeft / brainTotal) * 100);
 
   return [
-    "📊 <b>MediaLoop OS — Лимиты и квоты ($0 стек)</b>",
+    "📊 <b>Лимиты на сегодня (остаток)</b>",
     "",
-    "<b>1. GitHub Actions (public repo)</b>",
-    "• Минуты: <b>∞ безлимит</b> (бесплатно для public)",
-    "• Лимиты раннера: до 6 ч/задача, до 20 параллельно, 500 МБ артефактов",
-    "",
-    "<b>2. Cloudflare Workers + D1</b>",
-    "• Workers: <b>100 000</b> запросов / сутки (Free)",
-    "• D1: <b>5 000 000</b> чтений и <b>100 000</b> записей / сутки, 5 ГБ диск",
-    `• Задач в D1: сегодня <b>${todayJobs}</b> | месяц <b>${monthJobs}</b> | всего <b>${totalJobs}</b>`,
-    "",
-    "<b>3. Google Gemini API (Free Tier)</b>",
-    "• Мозг + Search (3.8-flash / 3.5-flash-lite): ~15 RPM / ~1 000–1 500 RPD",
-    "• Озвучка TTS (3.8-flash-lite-tts): ~10–15 RPM / ~100 RPD",
-    `• Расход сегодня (оценка): <b>${todayJobs}</b> рол. (~${todayJobs * 2} текст, ~${todayJobs} TTS)`,
-    "",
-    "<b>4. YouTube Data API v3</b>",
-    "• Квота: <b>10 000 units / сутки</b> (сброс ~10:00 по Киеву)",
-    "• 1 загрузка Short = 1 600 units → макс. <b>6 Shorts / сутки</b>",
-    `• Сегодня: <b>${todayPub} / 6</b> (~${ytUnitsUsed} / 10 000 units, осталось ~${ytLeft})`,
-    "• ⚠️ OAuth в статусе Testing: refresh-токен живёт 7 дней",
-    "",
-    "<b>5. Google Drive (Google AI Pro)</b>",
-    "• Диск: <b>2 ТБ</b> | Загрузка API: <b>750 ГБ / сутки</b>",
-    "• Наши Shorts (~1–5 МБ): практически безлимит",
-    "",
-    "<b>6. Монтажёр (FFmpeg + HyperFrames + Subtitles)</b>",
-    "• Работает локально на раннере → <b>$0</b>, без внешних API-лимитов",
-    "• Формат: 1080×1920 (9:16) | FFmpeg ~2–5 сек, HyperFrames ~18 сек",
-    "",
-    "<b>7. Telegram Bot API</b>",
-    "• До 30 сообщ./сек | до 20 постов/мин в канал | файлы до <b>50 МБ</b>",
+    `YouTube:    ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b> шт (${ytPct}%)`,
+    `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b> шт (${ttsPct}%)`,
+    `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
+    `Cloudflare: 🟩🟩🟩🟩🟩🟩 <b>99%</b>`,
+    `Drive:      🟩🟩🟩🟩🟩🟩 <b>2 ТБ</b>`,
+    `GitHub:     🟩🟩🟩🟩🟩🟩 <b>∞</b>`,
+    `FFmpeg:     🟩🟩🟩🟩🟩🟩 <b>∞ ($0)</b>`,
   ].join("\n");
 }
 
@@ -315,6 +301,7 @@ async function handleCommand(env, chatId, text) {
       topic,
       voice,
       job_id: jobId,
+      mode: "pitch",
     });
     if (!dispatch.ok) {
       await env.DB.prepare(`UPDATE jobs SET status = 'failed', updated_at = datetime('now') WHERE job_id = ?`)
@@ -329,7 +316,7 @@ async function handleCommand(env, chatId, text) {
 
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `🚀 Запустил пайплайн (${brand})\nТема: ${topic}\nJob: ${jobId}\n\nПревью прилетит сюда примерно через 50–70 секунд.`,
+      text: `🧠 Готовлю короткий питч (${brand})\nТема: ${topic}\nJob: ${jobId}\n\nПришлю суть и ценность ролика через ~15 секунд.`,
     });
     return;
   }
@@ -378,6 +365,45 @@ async function handleCallback(env, callbackQuery) {
       reply_markup: {
         inline_keyboard: [[{ text: "🔄 Обновить лимиты", callback_data: "show_limits:refresh" }]],
       },
+    });
+    return;
+  }
+
+  if (action === "render_job" || action === "repitch" || action === "remix_music") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
+    const topic = existingJob?.topic || "психологія";
+    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Charon";
+    const modeMap = { render_job: "render", repitch: "pitch", remix_music: "remix_music" };
+    const nextMode = modeMap[action];
+
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand,
+      topic,
+      voice,
+      job_id: jobId,
+      mode: nextMode,
+    });
+    const labels = {
+      render_job: ["🎬 Запускаю рендер!", `🎬 Питч утверждён! Делаю озвучку, музыку и рендер (Job: ${jobId}) — превью будет через ~50–70 сек.`],
+      repitch: ["🔄 Ищу другой угол...", `🔄 Готовлю другой заход по теме «${topic}» (~15 сек)...`],
+      remix_music: ["🎵 Меняю музыку...", `🎵 Пересобираю ролик с другим треком с Google Диска без пересчёта голоса (Job: ${jobId}, ~25 сек)...`],
+    };
+    const [toast, msgText] = labels[action];
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: callbackQuery.id,
+      text: dispatch.ok ? toast : "⚠️ Ошибка запуска",
+    });
+    if (dispatch.ok && action === "render_job") {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+        chat_id: chatId,
+        message_id: callbackQuery.message.message_id,
+        reply_markup: { inline_keyboard: [] },
+      });
+    }
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: dispatch.ok ? msgText : `⚠️ Не удалось запустить: ${dispatch.error}`,
     });
     return;
   }
@@ -446,7 +472,7 @@ async function handleCallback(env, callbackQuery) {
       });
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: `🚀 Запустил публикацию оригинала (Job: ${jobId}) → Telegram-канал, YouTube Shorts и TikTok Publish Kit (файлом без сжатия)...`,
+        text: `🚀 Запустил публикацию оригинала (Job: ${jobId}) → Telegram-канал, YouTube Shorts и TikTok Publish Kit (ссылка на Drive + SEO/музыка)...`,
       });
       return;
     }
