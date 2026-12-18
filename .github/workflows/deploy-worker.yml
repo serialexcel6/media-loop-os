@@ -20,7 +20,7 @@ jobs:
             git config user.name "media-loop-os[bot]"
             git config user.email "bot@media-loop-os.local"
             git add core worker STATE.md
-            git commit -m "feat(stage2.2): unified TG/YT/TikTok SEO publisher and Drive masters" || true
+            git commit -m "feat(stage2.4): fast research pitch and T1-T5 production ladder" || true
             git push
           fi
 
@@ -87,7 +87,7 @@ jobs:
               "TELEGRAM_WEBHOOK_SECRET": webhook_secret,
               "GH_DISPATCH_TOKEN": os.environ["GH_DISPATCH_TOKEN"].strip(),
           }
-                    for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY"):
+          for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY"):
               val = os.environ.get(opt, "").strip()
               if val:
                   secret_values[opt] = val
