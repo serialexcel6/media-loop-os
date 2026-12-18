@@ -1,0 +1,48 @@
+name: Stage 0 — Render Benchmark
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Cyrillic fonts
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+
+      - name: Test 1 — Pure FFmpeg (1080x1920 Ukrainian test)
+        run: |
+          mkdir -p out
+          START=$(date +%s)
+          ffmpeg -y -f lavfi -i color=c=#0f172a:s=1080x1920:d=5 \
+            -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='MediaLoop OS — Тест 0.1':fontcolor=white:fontsize=64:x=(w-text_w)/2:y=700,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='Українська кирилиця та субтитри':fontcolor=#38bdf8:fontsize=44:x=(w-text_w)/2:y=820" \
+            -c:v libx264 -pix_fmt yuv420p -r 30 out/ffmpeg-test.mp4
+          END=$(date +%s)
+          echo "FFmpeg render time: $((END - START))s"
+
+      - name: Test 2 — HyperFrames CLI probe & render
+        continue-on-error: true
+        run: |
+          mkdir -p hf-test
+          cd hf-test
+          npx --yes hyperframes --help || true
+          npx --yes hyperframes init demo || true
+          if [ -d demo ]; then
+            cd demo
+            START=$(date +%s)
+            npx --yes hyperframes render || true
+            END=$(date +%s)
+            echo "HyperFrames render time: $((END - START))s"
+            find . -name "*.mp4" -exec cp {} ../../out/hyperframes-test.mp4 \;
+          fi
+
+      - name: Upload rendered MP4s
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage0-videos
+          path: out/*.mp4
+          if-no-files-found: warn
