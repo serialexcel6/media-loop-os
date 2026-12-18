@@ -1,3 +1,7 @@
+function nowIso() {
+  return new Date().toISOString();
+}
+
 /**
  * MediaLoop OS Mobile Hub — Cloudflare Worker (Stage 2.4)
  * Fast Research-Backed Pitch (Gemini + Google Search) + T1–T5 Selector + D1 API + Morning Page
@@ -6,6 +10,10 @@
 const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
 const PUBLISH_WORKFLOW = "stage2-publish.yml";
 const GEMINI_PITCH_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"];
+
+async function sendText(token, chatId, text) {
+  return tgApi(token, "sendMessage", { chat_id: chatId, text });
+}
 
 async function tgApi(token, method, body) {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
@@ -276,9 +284,10 @@ function formatTikTokKitHtml(jobId, script) {
 
 const MAIN_REPLY_KEYBOARD = {
   keyboard: [
-    [{ text: "🎬 Новый ролик" }, { text: "📋 Статус" }],
-    [{ text: "📊 Лимиты" }, { text: "☀️ Morning Page" }],
-    [{ text: "📁 Папки и музыка" }, { text: "🙈 Скрыть меню" }],
+    [{ text: "🎬 Новый ролик" }, { text: "📦 Хранилище" }],
+    [{ text: "🗑 Мусорка" }, { text: "📋 Статус" }],
+    [{ text: "📊 Лимиты" }, { text: "📁 Папки и музыка" }],
+    [{ text: "☀️ Morning Page" }, { text: "🙈 Скрыть меню" }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -287,6 +296,8 @@ const MAIN_REPLY_KEYBOARD = {
 const BOT_MENU_COMMANDS = [
   { command: "menu", description: "Открыть панель кнопок" },
   { command: "new", description: "Создать контент: /new <тема>" },
+  { command: "vault", description: "📦 Хранилище отложенных роликов" },
+  { command: "trash", description: "🗑 Мусорка (восстановить или удалить)" },
   { command: "status", description: "Статус очереди и последние задачи" },
   { command: "limits", description: "Лимиты и квоты всех сервисов" },
   { command: "morning", description: "Показать Morning Page сейчас" },
@@ -402,7 +413,129 @@ async function buildMorningPage(env) {
   return lines.join("\n");
 }
 
+
+function formatKyivFromIso(isoStr) {
+  try {
+    const d = new Date(isoStr);
+    const kyiv = new Date(d.getTime() + 2 * 3600 * 1000);
+    return kyiv.toISOString().slice(0, 16).replace("T", " ") + " (Киев)";
+  } catch {
+    return isoStr || "";
+  }
+}
+
+async function sendVaultList(env, chatId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const rows = await env.DB.prepare(
+    `SELECT * FROM jobs WHERE status IN ('vaulted', 'scheduled') ORDER BY updated_at DESC LIMIT 8`
+  ).all();
+  const list = rows?.results || [];
+  if (!list.length) {
+    await sendText(
+      token,
+      chatId,
+      "📦 Хранилище пока пустое.
+
+Чтобы отложить готовый ролик на потом — нажми «📦 В хранилище» под любым превью."
+    );
+    return;
+  }
+  await sendText(token, chatId, `📦 Хранилище готовых роликов (${list.length}):`);
+  for (const j of list) {
+    let script = {};
+    let meta = {};
+    try { script = JSON.parse(j.script_json || "{}"); } catch {}
+    try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+    const title = script.title || j.topic || j.job_id;
+    const tier = String(meta.tier || "t4").toUpperCase();
+    const schedLine =
+      j.status === "scheduled" && meta.scheduled_utc
+        ? `\n⏰ Запланировано: ${formatKyivFromIso(meta.scheduled_utc)}`
+        : "";
+    const driveLine = meta.drive_url ? `\n🔗 ${meta.drive_url}` : "";
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `🎬 [${tier}] ${title}\nJob: ${j.job_id}${schedLine}${driveLine}`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
+            { text: "⏰ Запланировать", callback_data: `vault_sched_menu:${j.job_id}` },
+          ],
+          [
+            { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
+          ],
+        ],
+      },
+    });
+  }
+}
+
+async function sendTrashList(env, chatId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const rows = await env.DB.prepare(
+    `SELECT * FROM jobs WHERE status = 'skipped' ORDER BY updated_at DESC LIMIT 8`
+  ).all();
+  const list = rows?.results || [];
+  if (!list.length) {
+    await sendText(token, chatId, "🗑 Мусорка пуста.");
+    return;
+  }
+  await sendText(token, chatId, `🗑 Мусорка — последние пропущенные ролики (${list.length}):`);
+  for (const j of list) {
+    let script = {};
+    let meta = {};
+    try { script = JSON.parse(j.script_json || "{}"); } catch {}
+    try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+    const title = script.title || j.topic || j.job_id;
+    const tier = String(meta.tier || "t4").toUpperCase();
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `🗑 [${tier}] ${title}\nJob: ${j.job_id}`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "♻️ В хранилище", callback_data: `trash_restore:${j.job_id}` },
+            { text: "🔥 Убрать из списка", callback_data: `trash_purge:${j.job_id}` },
+          ],
+        ],
+      },
+    });
+  }
+}
+
+async function runScheduledPublications(env) {
+  const rows = await env.DB.prepare(
+    `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC LIMIT 10`
+  ).all();
+  const list = rows?.results || [];
+  const nowMs = Date.now();
+  for (const j of list) {
+    let meta = {};
+    try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+    if (!meta.scheduled_utc) continue;
+    const targetMs = Date.parse(meta.scheduled_utc);
+    if (Number.isNaN(targetMs) || targetMs > nowMs) continue;
+
+    const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+      job_id: j.job_id,
+      brand: j.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+    });
+    if (dispatch.ok) {
+      await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
+        .bind(j.job_id)
+        .run();
+      await sendText(
+        env.TELEGRAM_BOT_TOKEN,
+        String(env.TELEGRAM_CHAT_ID),
+        `⏰ Авто-публикация по расписанию запущена (Job: ${j.job_id})!`
+      );
+    }
+  }
+}
+
 async function handleCommand(env, ctx, chatId, text) {
+  const token = env.TELEGRAM_BOT_TOKEN;
   const trimmed = text.trim();
 
   if (trimmed === "🙈 Скрыть меню") {
@@ -492,6 +625,52 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed === "/vault" || trimmed === "📦 Хранилище") {
+    await sendVaultList(env, chatId);
+    return;
+  }
+
+  if (trimmed === "/trash" || trimmed === "🗑 Мусорка") {
+    await sendTrashList(env, chatId);
+    return;
+  }
+
+  if (trimmed.startsWith("/schedule")) {
+    const rest = trimmed.replace(/^\/schedule(@\S+)?\s*/i, "").trim();
+    const m = rest.match(/^(\S+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})$/);
+    if (!m) {
+      await sendText(
+        token,
+        chatId,
+        "Формат планирования (по Киеву):\n/schedule <job_id> YYYY-MM-DD HH:MM\nПример: /schedule 20261218184828 2026-12-20 19:00"
+      );
+      return;
+    }
+    const [, targetJobId, dateStr, timeStr] = m;
+    const job = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
+    if (!job) {
+      await sendText(token, chatId, `Задача ${targetJobId} не найдена.`);
+      return;
+    }
+    const utcMs = Date.parse(`${dateStr}T${timeStr}:00+02:00`);
+    if (Number.isNaN(utcMs)) {
+      await sendText(token, chatId, "Неверный формат даты/времени.");
+      return;
+    }
+    let meta = {};
+    try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
+    meta.scheduled_utc = new Date(utcMs).toISOString();
+    await env.DB.prepare(
+      `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), targetJobId).run();
+    await sendText(
+      token,
+      chatId,
+      `⏰ Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев) и сохранён в Хранилище.`
+    );
+    return;
+  }
+
   if (trimmed === "/status" || trimmed === "/morning" || trimmed === "📋 Статус" || trimmed === "☀️ Morning Page") {
     const summary = await buildMorningPage(env);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -553,13 +732,17 @@ async function handleCommand(env, ctx, chatId, text) {
       chatId,
       `🎙 Переозвучиваю ролик голосом «${voiceArg}»${styleNote} на тех же сценах из Drive (0% кредитов Flow/FLUX)...`
     );
-    await triggerGithubWorkflow(env, {
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       mode: "repair",
       tier: String(meta.tier || "t4"),
       job_id: job.job_id,
       topic: job.topic || "",
       brand: job.brand_slug || "channel-01-uk",
+      voice: voiceArg,
     });
+    if (!dispatch.ok) {
+      await sendText(token, chatId, `⚠️ Не удалось запустить переозвучку: ${dispatch.error}`);
+    }
     return;
   }
 
@@ -759,6 +942,8 @@ async function handleCommand(env, ctx, chatId, text) {
 }
 
 async function handleCallback(env, ctx, callbackQuery) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const cb = callbackQuery;
   const chatId = String(callbackQuery.message?.chat?.id || "");
   if (chatId !== String(env.TELEGRAM_CHAT_ID)) {
     return;
@@ -893,6 +1078,142 @@ async function handleCallback(env, ctx, callbackQuery) {
       clearButtons: false,
     },
   };
+
+  if (action === "vault") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return;
+    }
+    await env.DB.prepare(`UPDATE jobs SET status = 'vaulted', updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📦 Сохранено в Хранилище" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await sendText(
+      token,
+      chatId,
+      `📦 Ролик сохранён в Хранилище (Job: ${jobId}).\nЧтобы опубликовать или запланировать позже — нажми «📦 Хранилище» в меню.`
+    );
+    return;
+  }
+
+  if (action === "vault_publish") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return;
+    }
+    const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+      job_id: jobId,
+      brand: existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+    });
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: dispatch.ok ? "🚀 Публикую из Хранилища!" : "⚠️ Ошибка запуска",
+    });
+    if (dispatch.ok) {
+      await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
+        .bind(jobId)
+        .run();
+      await tgApi(token, "editMessageReplyMarkup", {
+        chat_id: chatId,
+        message_id: cb.message.message_id,
+        reply_markup: { inline_keyboard: [] },
+      });
+      await sendText(token, chatId, `🚀 Публикую ролик из Хранилища (Job: ${jobId}) во все каналы...`);
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить публикацию: ${dispatch.error}`);
+    }
+    return;
+  }
+
+  if (action === "vault_sched_menu") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Выбери время" });
+    const nowKyiv = new Date(Date.now() + 2 * 3600 * 1000);
+    const todayStr = nowKyiv.toISOString().slice(0, 10);
+    const tomorrowStr = new Date(nowKyiv.getTime() + 86400 * 1000).toISOString().slice(0, 10);
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `⏰ Выбери время публикации по Киеву для Job ${jobId}\n(или отправь вручную: /schedule ${jobId} ${tomorrowStr} 19:00):`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: `Сегодня 19:00`, callback_data: `vault_sched_set:${jobId}|${todayStr}|19:00` },
+            { text: `Завтра 09:00`, callback_data: `vault_sched_set:${jobId}|${tomorrowStr}|09:00` },
+          ],
+          [
+            { text: `Завтра 19:00`, callback_data: `vault_sched_set:${jobId}|${tomorrowStr}|19:00` },
+          ],
+        ],
+      },
+    });
+    return;
+  }
+
+  if (action === "vault_sched_set") {
+    const [targetJobId, dateStr, timeStr] = String(jobId || "").split("|");
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
+    if (!existingJob || !dateStr || !timeStr) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Ошибка времени" });
+      return;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    meta.scheduled_utc = new Date(`${dateStr}T${timeStr}:00+02:00`).toISOString();
+    await env.DB.prepare(
+      `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), targetJobId).run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `⏰ ${dateStr} ${timeStr}` });
+    await sendText(token, chatId, `⏰ Готово! Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев).`);
+    return;
+  }
+
+  if (action === "vault_trash") {
+    await env.DB.prepare(`UPDATE jobs SET status = 'skipped', updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🗑 Перенесено в Мусорку" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await sendText(token, chatId, `🗑 Ролик ${jobId} перенесён в Мусорку (можно вернуть через «🗑 Мусорка»).`);
+    return;
+  }
+
+  if (action === "trash_restore") {
+    await env.DB.prepare(`UPDATE jobs SET status = 'vaulted', updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "♻️ Восстановлено в Хранилище" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await sendText(token, chatId, `♻️ Ролик ${jobId} восстановлен в Хранилище!`);
+    return;
+  }
+
+  if (action === "trash_purge") {
+    await env.DB.prepare(`UPDATE jobs SET status = 'deleted', updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🔥 Убрано из списка" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await sendText(token, chatId, `🔥 Ролик ${jobId} убран из Мусорки.`);
+    return;
+  }
 
   if (action === "repair_help") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Команды правки" });
@@ -1231,7 +1552,7 @@ async function handleCallback(env, ctx, callbackQuery) {
       topic,
       voice,
       job_id: newJobId,
-      mode: "full",
+      mode: tier === "t5" ? "t5_kit" : "full",
       tier,
     });
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
@@ -1332,6 +1653,7 @@ export default {
   },
 
   async scheduled(_event, env) {
+    await runScheduledPublications(env);
     const summary = await buildMorningPage(env);
     const today = new Date().toISOString().slice(0, 10);
     await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)

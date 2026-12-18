@@ -197,12 +197,13 @@ def send_video_for_approval(
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ Approve & Publish", "callback_data": f"approve:{job_id}"},
-                {"text": "🎵 Другая музыка", "callback_data": f"remix_music:{job_id}"},
+                {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
+                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
             ],
             [
-                {"text": "🔉 Музыка −2%", "callback_data": f"vol_down:{job_id}"},
-                {"text": "🔊 Музыка +2%", "callback_data": f"vol_up:{job_id}"},
+                {"text": "🎵 Музыка", "callback_data": f"remix_music:{job_id}"},
+                {"text": "🔉 −2%", "callback_data": f"vol_down:{job_id}"},
+                {"text": "🔊 +2%", "callback_data": f"vol_up:{job_id}"},
             ],
             [
                 {"text": "🛠 Пересобрать монтаж", "callback_data": f"repair:{job_id}"},

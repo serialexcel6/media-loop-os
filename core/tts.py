@@ -213,16 +213,87 @@ def probe_duration(media_path: Path) -> float:
     return float(result.stdout.strip())
 
 
+
+def _trim_trailing_tts_static(wav_path: Path) -> None:
+    """Detects and removes Gemini TTS end-of-stream 0dBFS digital static/hiss burst and applies a clean 40ms fade-out."""
+    import math
+    import struct
+
+    with wave.open(str(wav_path), "rb") as wf:
+        params = wf.getparams()
+        if params.nchannels != 1 or params.sampwidth != 2:
+            return
+        sr = params.framerate
+        raw = wf.readframes(params.nframes)
+
+    samples = list(struct.unpack(f"<{len(raw) // 2}h", raw))
+    n = len(samples)
+    if n < sr:
+        return
+
+    # Scan the last 0.8s in 20ms windows for a trailing static/clipping burst (high peak + high zero-crossing rate)
+    win = max(1, int(0.02 * sr))
+    scan_start = max(0, n - int(0.80 * sr))
+    windows = []
+    for pos in range(scan_start, n, win):
+        chunk = samples[pos : min(n, pos + win)]
+        if not chunk:
+            continue
+        peak = max(abs(s) for s in chunk)
+        rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
+        zcr = sum(1 for a, b in zip(chunk, chunk[1:]) if (a >= 0) != (b >= 0)) / max(1, len(chunk) - 1)
+        windows.append((pos, peak, rms, zcr))
+
+    # Check if the final 0.35s contains a loud noise/clipping burst (peak >= 24000 or high-ZCR static)
+    tail_windows = [w for w in windows if w[0] >= n - int(0.35 * sr)]
+    has_burst = any((w[1] >= 24000 and w[2] >= 5000) or (w[3] >= 0.30 and w[2] >= 1500) for w in tail_windows)
+
+    cut_pos = n
+    if has_burst:
+        # Walk backwards from the burst to find the quiet gap just before the static started
+        first_burst_idx = next(
+            i for i, w in enumerate(windows)
+            if w[0] >= n - int(0.45 * sr) and ((w[1] >= 24000 and w[2] >= 5000) or (w[3] >= 0.30 and w[2] >= 1500))
+        )
+        cut_pos = windows[first_burst_idx][0]
+        # Back up slightly if the immediately preceding 20ms window is already rising into the burst
+        if first_burst_idx > 0 and windows[first_burst_idx - 1][2] < 600:
+            cut_pos = windows[first_burst_idx][0]
+        print(
+            f"[tts] Trimmed Gemini TTS trailing static burst: {n / sr:.2f}s -> {cut_pos / sr:.2f}s "
+            f"(-{(n - cut_pos) / sr * 1000:.0f}ms)",
+            flush=True,
+        )
+
+    trimmed = samples[:cut_pos]
+    # Apply smooth 40ms linear fade-out + 120ms clean silence pad so audio never pops/clips at EOF
+    fade_len = min(len(trimmed), int(0.04 * sr))
+    for i in range(fade_len):
+        factor = (fade_len - 1 - i) / max(1, fade_len)
+        idx = len(trimmed) - fade_len + i
+        trimmed[idx] = int(trimmed[idx] * factor)
+    trimmed.extend([0] * int(0.12 * sr))
+
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setparams(params)
+        wf.setnframes(len(trimmed))
+        wf.writeframes(struct.pack(f"<{len(trimmed)}h", *trimmed))
+
+
 def _write_audio_bytes_as_wav(raw_bytes: bytes, output_wav: Path) -> None:
-    """Writes RIFF WAV directly if header is present, otherwise wraps raw 24kHz mono 16-bit PCM."""
+    """Writes RIFF WAV directly if header is present, otherwise wraps raw 24kHz mono 16-bit PCM, then trims any trailing static burst."""
     if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WAVE":
         output_wav.write_bytes(raw_bytes)
-        return
-    with wave.open(str(output_wav), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(24000)
-        wf.writeframes(raw_bytes)
+    else:
+        with wave.open(str(output_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(raw_bytes)
+    try:
+        _trim_trailing_tts_static(output_wav)
+    except Exception as exc:
+        print(f"[tts] Trailing static trim warning: {exc}", flush=True)
 
 
 def _extract_interactions_audio(resp: dict[str, Any]) -> bytes | None:

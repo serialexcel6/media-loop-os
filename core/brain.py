@@ -295,7 +295,7 @@ def generate_script(
     if models:
         trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
 
-    if tier == "t5":
+    if tier in ("t4", "t5"):
         prompt = build_t5_cinema_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch)
     else:
         prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier)
@@ -326,7 +326,7 @@ def generate_script(
                         raise ValueError(
                             f"{tier.upper()} script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
                         )
-                if tier == "t5" and not isinstance(script.get("visual_bible"), dict):
+                if tier in ("t4", "t5") and not isinstance(script.get("visual_bible"), dict):
                     raise ValueError("T5 cinema script missing visual_bible")
 
                 # Preserve approved pitch fields if present
