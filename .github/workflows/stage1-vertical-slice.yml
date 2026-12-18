@@ -1,0 +1,66 @@
+name: Stage 1 — Vertical Slice
+
+on:
+  workflow_dispatch:
+    inputs:
+      brand:
+        description: "Brand folder under brands/"
+        required: true
+        default: "channel-01-uk"
+      topic:
+        description: "Video topic"
+        required: true
+        default: "Чому мозок уникає важливих рішень і як це зламати за 2 хвилини"
+      voice:
+        description: "Gemini TTS voice"
+        required: true
+        type: choice
+        default: "Charon"
+        options:
+          - Charon
+          - Kore
+
+permissions:
+  contents: write
+
+jobs:
+  vertical-slice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack stage1-bundle.zip if present
+        run: |
+          if [ -f "stage1-bundle.zip" ]; then
+            unzip -o stage1-bundle.zip
+            git rm -f stage1-bundle.zip
+            git config user.name "media-loop-os[bot]"
+            git config user.email "bot@media-loop-os.local"
+            git add core STATE.md brands/channel-01-uk/voice.md
+            git commit -m "feat(stage1): unpack core vertical slice pipeline" || true
+            git push
+          fi
+
+      - name: Install FFmpeg and Cyrillic fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+
+      - name: Run MediaLoop OS Vertical Slice
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          INPUT_BRAND: ${{ inputs.brand }}
+          INPUT_TOPIC: ${{ inputs.topic }}
+          INPUT_VOICE: ${{ inputs.voice }}
+        run: |
+          python3 -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE"
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1-vertical-slice
+          path: build/
+          if-no-files-found: ignore
