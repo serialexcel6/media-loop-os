@@ -1,10 +1,11 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker (Stage 2.2 Complete)
- * Telegram Webhook + D1 API + GitHub Dispatch + Selective Platform Retry + 07:00 Morning Page
+ * MediaLoop OS Mobile Hub — Cloudflare Worker (Stage 2.4)
+ * Fast Research-Backed Pitch (Gemini + Google Search) + T1/T2/T3/T5 Selector + D1 API + Morning Page
  */
 
 const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
 const PUBLISH_WORKFLOW = "stage2-publish.yml";
+const GEMINI_PITCH_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"];
 
 async function tgApi(token, method, body) {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
@@ -59,6 +60,165 @@ function cleanPublicCaption(rawCaption) {
   return cleaned;
 }
 
+function parseJsonBlock(rawText) {
+  let text = String(rawText || "").trim();
+  if (text.startsWith("```")) {
+    text = text.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  }
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    text = text.slice(start, end + 1);
+  }
+  return JSON.parse(text);
+}
+
+function formatPitchCardHtml(jobId, brand, pitch) {
+  const title = String(pitch.title || "Untitled").trim();
+  const summary = String(pitch.pitch_summary || "").trim();
+  const value = String(pitch.viewer_value || "").trim();
+  const research = String(pitch.research_basis || "").trim();
+  const hook = String(pitch.hook || "").trim();
+  const points = Array.isArray(pitch.key_points)
+    ? pitch.key_points.map((p) => String(p || "").trim()).filter(Boolean).slice(0, 5)
+    : [];
+
+  const parts = [`🎯 <b>${escapeHtml(title)}</b>`];
+  if (summary) parts.push(`📌 <b>О чём:</b> ${escapeHtml(summary)}`);
+  if (value) parts.push(`💡 <b>Ценность:</b> ${escapeHtml(value)}`);
+  if (research) parts.push(`🔬 <b>Опора:</b> ${escapeHtml(research)}`);
+  if (points.length) {
+    parts.push(`📋 <b>Тезисы:</b>\n${points.map((p) => `• ${escapeHtml(p)}`).join("\n")}`);
+  }
+  if (hook) parts.push(`🎣 <b>Хук:</b> <i>${escapeHtml(hook)}</i>`);
+  parts.push(`<code>[${escapeHtml(brand)} • Job: ${escapeHtml(jobId)}]</code>\nВыбери формат производства:`);
+  return parts.join("\n\n");
+}
+
+function buildPitchKeyboard(jobId) {
+  return {
+    inline_keyboard: [
+      [
+        { text: "🖼 T1 Карточка (8–10с)", callback_data: `tier_t1:${jobId}` },
+        { text: "🎠 T2 Карусель", callback_data: `tier_t2:${jobId}` },
+      ],
+      [
+        { text: "🎬 T3 Авто-видео", callback_data: `tier_t3:${jobId}` },
+        { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${jobId}` },
+      ],
+      [
+        { text: "🔄 Другой угол", callback_data: `repitch:${jobId}` },
+        { text: "❌ Отмена", callback_data: `skip:${jobId}` },
+      ],
+    ],
+  };
+}
+
+async function callGeminiPitch(apiKey, brand, topic, isRepitch = false) {
+  const lang = brand.endsWith("-uk") ? "Ukrainian (uk)" : "English (en)";
+  const angleNote = isRepitch
+    ? "IMPORTANT: Propose a FRESH, non-obvious, contrarian psychological angle DIFFERENT from generic advice."
+    : "Propose a sharp, intellectual, non-clickbait psychological angle.";
+
+  const prompt = [
+    `You are the Research & Editorial Brain of MediaLoop OS for an intellectual psychology brand (${brand}).`,
+    `Content language: ${lang}.`,
+    `Topic: "${topic}"`,
+    angleNote,
+    "",
+    "Use Google Search to ground the pitch in a REAL psychological mechanism, cognitive effect, or peer-reviewed concept (NEVER invent studies or fake numbers).",
+    "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
+    "{",
+    `  "title": "Compelling short title in ${lang} (max 52 chars)",`,
+    `  "pitch_summary": "1-2 crisp sentences in ${lang} explaining the exact angle of this piece",`,
+    `  "viewer_value": "1 specific, concrete takeaway or practical tool the viewer gets in ${lang} (never generic fluff)",`,
+    `  "research_basis": "1-2 sentences in ${lang} naming the real psychological mechanism, cognitive effect, or study backing this topic",`,
+    `  "key_points": ["Short point 1 (max 9 words)", "Point 2", "Point 3", "Point 4", "Point 5"],`,
+    `  "hook": "Opening 2-second tension/paradox hook in ${lang}",`,
+    `  "music_mood": "dark | calm | tension"`,
+    "}",
+  ].join("\n");
+
+  for (const model of GEMINI_PITCH_MODELS) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    for (const useSearch of [true, false]) {
+      const payload = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: isRepitch ? 0.85 : 0.6 },
+      };
+      if (useSearch) {
+        payload.tools = [{ google_search: {} }];
+      } else {
+        payload.generationConfig.responseMimeType = "application/json";
+      }
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const rawText = parts.map((p) => p.text || "").join("").trim();
+        if (!rawText) continue;
+        const parsed = parseJsonBlock(rawText);
+        if (parsed && parsed.title && parsed.viewer_value) {
+          parsed._worker_pitch = true;
+          parsed._model = model;
+          parsed._has_live_research = useSearch;
+          return parsed;
+        }
+      } catch (err) {
+        console.error(`[pitch:${model}] search=${useSearch} error:`, String(err));
+      }
+    }
+  }
+  return null;
+}
+
+async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, isRepitch = false) {
+  const pitch = await callGeminiPitch(env.GEMINI_API_KEY, brand, topic, isRepitch);
+  if (!pitch) {
+    // Seamless fallback to GitHub Actions pitch if Gemini call fails
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand,
+      topic,
+      voice,
+      job_id: jobId,
+      mode: "pitch",
+      tier: "t3",
+    });
+    if (!dispatch.ok) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: `⚠️ Не удалось подготовить питч: ${dispatch.error}`,
+      });
+    }
+    return;
+  }
+
+  const tgResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: formatPitchCardHtml(jobId, brand, pitch),
+    parse_mode: "HTML",
+    reply_markup: buildPitchKeyboard(jobId),
+  });
+  const msgId = tgResp?.result?.message_id || null;
+
+  await env.DB.prepare(
+    `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
+     VALUES (?, ?, ?, ?, 'pending_pitch', ?, ?, '{}', datetime('now'))
+     ON CONFLICT(job_id) DO UPDATE SET
+       status = 'pending_pitch',
+       telegram_message_id = excluded.telegram_message_id,
+       script_json = excluded.script_json,
+       updated_at = datetime('now')`
+  )
+    .bind(jobId, brand, topic, voice, msgId, JSON.stringify(pitch))
+    .run();
+}
+
 function formatTikTokKitHtml(jobId, script) {
   const seo = (script.tiktok_seo_caption || script.caption || "").trim();
   const hashtags = (script.tiktok_hashtags || script.hashtags || []).join(" ").trim();
@@ -79,7 +239,6 @@ function formatTikTokKitHtml(jobId, script) {
   );
 }
 
-
 const MAIN_REPLY_KEYBOARD = {
   keyboard: [
     [{ text: "🎬 Новый ролик" }, { text: "📋 Статус" }],
@@ -91,7 +250,7 @@ const MAIN_REPLY_KEYBOARD = {
 };
 
 const BOT_MENU_COMMANDS = [
-  { command: "new", description: "Создать ролик: /new <тема>" },
+  { command: "new", description: "Создать контент: /new <тема>" },
   { command: "status", description: "Статус очереди и последние задачи" },
   { command: "limits", description: "Лимиты и квоты всех сервисов" },
   { command: "morning", description: "Показать Morning Page сейчас" },
@@ -100,7 +259,7 @@ const BOT_MENU_COMMANDS = [
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
- * Whenever a new platform, API, storage, or render module is added to MediaLoop OS,
+ * Whenever a new platform, API, storage, or render tier is added to MediaLoop OS,
  * add its quota/limits and live D1 counters here so "📊 Лимиты" stays 100% up to date.
  */
 function makeBar(remaining, total, slots = 6) {
@@ -133,16 +292,21 @@ async function buildLimitsReport(env) {
   const brainLeft = Math.max(0, brainTotal - todayJobs * 2);
   const brainPct = Math.round((brainLeft / brainTotal) * 100);
 
+  // Cloudflare Workers AI Free Tier: 10,000 Neurons/day (~300 Neurons per T3 video with 5 FLUX scenes)
+  const cfAiTotal = 10000;
+  const cfAiLeft = Math.max(0, cfAiTotal - todayJobs * 300);
+  const cfAiPct = Math.round((cfAiLeft / cfAiTotal) * 100);
+
   return [
     "📊 <b>Лимиты на сегодня (остаток)</b>",
     "",
     `YouTube:    ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b> шт (${ytPct}%)`,
     `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b> шт (${ttsPct}%)`,
     `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
-    `Cloudflare: 🟩🟩🟩🟩🟩🟩 <b>99%</b>`,
+    `CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,
+    `Flow (T5):  🟩🟩🟩🟩🟩🟩 <b>50/д + 1000/м</b>`,
     `Drive:      🟩🟩🟩🟩🟩🟩 <b>2 ТБ</b>`,
-    `GitHub:     🟩🟩🟩🟩🟩🟩 <b>∞</b>`,
-    `FFmpeg:     🟩🟩🟩🟩🟩🟩 <b>∞ ($0)</b>`,
+    `GitHub/FF:  🟩🟩🟩🟩🟩🟩 <b>∞ ($0)</b>`,
   ].join("\n");
 }
 
@@ -152,7 +316,7 @@ async function buildMorningPage(env) {
   ).all();
 
   const pending = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'pending_approval')`
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'pending_pitch', 'pending_approval', 'waiting_flow_assets')`
   ).first();
 
   const openAlerts = await env.DB.prepare(
@@ -185,7 +349,7 @@ async function buildMorningPage(env) {
   return lines.join("\n");
 }
 
-async function handleCommand(env, chatId, text) {
+async function handleCommand(env, ctx, chatId, text) {
   const trimmed = text.trim();
 
   if (trimmed === "/start" || trimmed === "/help" || trimmed === "❓ Помощь") {
@@ -194,7 +358,7 @@ async function handleCommand(env, chatId, text) {
       "🎛 <b>MediaLoop OS — Пульт управления</b>",
       "",
       "Используй кнопки меню внизу или команды:",
-      "• <code>/new тема</code> — сгенерировать ролик (озвучка + музыка + субтитры + Drive)",
+      "• <code>/new тема</code> — исследование + питч + выбор формата (T1/T2/T3/T5)",
       "• <code>/status</code> — очередь и последние задачи",
       "• <code>/limits</code> — квоты и лимиты всех сервисов",
       "• <code>/morning</code> — сводка Morning Page",
@@ -210,12 +374,12 @@ async function handleCommand(env, chatId, text) {
 
   if (trimmed === "🎬 Новый ролик") {
     const msg = [
-      "🎬 <b>Запуск нового ролика</b>",
+      "🎬 <b>Запуск нового контента</b>",
       "",
       "Напиши команду с темой, например:",
       "<code>/new Чому мозок саботує нові звички</code>",
       "",
-      "Или выбери быстрый тест кнопкой ниже:",
+      "После питча выберешь формат: T1 Карточка, T2 Карусель, T3 Авто-видео или T5 Google Flow.",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -236,9 +400,10 @@ async function handleCommand(env, chatId, text) {
     const msg = [
       "📁 <b>Быстрые ссылки и папки проекта</b>",
       "",
-      `• <a href="https://drive.google.com/drive/my-drive">🎵 Музыка и медиа (Google Drive → MediaLoop-OS/03-SOURCES/music/)</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">🎵 Музыка (Drive → MediaLoop-OS/03-SOURCES/music/)</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox (Drive → MediaLoop-OS/03-SOURCES/flow-inbox/)</a>`,
+      `• <a href="https://labs.google/flow">🎬 Google Flow Studio (Nano Banana / Veo 3.1)</a>`,
       `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (логи и запуски)</a>`,
-      `• <a href="https://drive.google.com/drive/my-drive">☁️ Google Drive (MediaLoop-OS/)</a>`,
       "",
       "<i>Структура на Диске: 01-BACKUPS, 02-MEDIA-MASTERS, 03-SOURCES, 04-DOCUMENTS, 05-ARCHIVE.</i>",
     ].join("\n");
@@ -296,12 +461,24 @@ async function handleCommand(env, chatId, text) {
       .bind(jobId, brand, topic, voice)
       .run();
 
+    // Fast path: Research-backed pitch directly in Cloudflare Worker (~10-15s, no GitHub boot wait)
+    if (env.GEMINI_API_KEY) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: `🧠 Анализирую тему и ищу опору в исследованиях (${brand})...\nТема: ${topic}\nJob: ${jobId}\n\nПитч с выбором формата (T1/T2/T3/T5) придёт через ~10–15 секунд.`,
+      });
+      ctx.waitUntil(runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, false));
+      return;
+    }
+
+    // Fallback path: GitHub Actions pitch if GEMINI_API_KEY is not synced to Worker yet
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand,
       topic,
       voice,
       job_id: jobId,
       mode: "pitch",
+      tier: "t3",
     });
     if (!dispatch.ok) {
       await env.DB.prepare(`UPDATE jobs SET status = 'failed', updated_at = datetime('now') WHERE job_id = ?`)
@@ -316,7 +493,7 @@ async function handleCommand(env, chatId, text) {
 
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `🧠 Готовлю короткий питч (${brand})\nТема: ${topic}\nJob: ${jobId}\n\nПришлю суть и ценность ролика через ~15 секунд.`,
+      text: `🧠 Готовлю питч через Actions (${brand})\nТема: ${topic}\nJob: ${jobId}`,
     });
     return;
   }
@@ -327,7 +504,7 @@ async function handleCommand(env, chatId, text) {
   });
 }
 
-async function handleCallback(env, callbackQuery) {
+async function handleCallback(env, ctx, callbackQuery) {
   const chatId = String(callbackQuery.message?.chat?.id || "");
   if (chatId !== String(env.TELEGRAM_CHAT_ID)) {
     return;
@@ -346,9 +523,9 @@ async function handleCallback(env, callbackQuery) {
   if (action === "quick_new") {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
-      text: "🚀 Запускаю тестовый ролик...",
+      text: "🧠 Запускаю анализ темы...",
     });
-    await handleCommand(env, chatId, "/new Чому мозок уникає важливих рішень і як це зламати за 2 хвилини");
+    await handleCommand(env, ctx, chatId, "/new Чому мозок уникає важливих рішень і як це зламати за 2 хвилини");
     return;
   }
 
@@ -369,32 +546,113 @@ async function handleCallback(env, callbackQuery) {
     return;
   }
 
-  if (action === "render_job" || action === "repitch" || action === "remix_music") {
+  // Repitch: fast in Worker if GEMINI_API_KEY exists
+  if (action === "repitch") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
     const topic = existingJob?.topic || "психологія";
     const voice = existingJob?.voice || env.DEFAULT_VOICE || "Charon";
-    const modeMap = { render_job: "render", repitch: "pitch", remix_music: "remix_music" };
-    const nextMode = modeMap[action];
+
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: callbackQuery.id,
+      text: "🔄 Ищу другой угол...",
+    });
+    if (env.GEMINI_API_KEY) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: `🔄 Ищу другой ракурс и исследование по теме «${topic}» (~10–15 сек)...`,
+      });
+      ctx.waitUntil(runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, true));
+      return;
+    }
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand,
+      topic,
+      voice,
+      job_id: jobId,
+      mode: "pitch",
+      tier: "t3",
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: dispatch.ok ? `🔄 Готовлю другой заход по теме «${topic}»...` : `⚠️ Ошибка: ${dispatch.error}`,
+    });
+    return;
+  }
+
+  // Tier selection & render triggers
+  const tierActions = {
+    tier_t1: {
+      mode: "render",
+      tier: "t1",
+      toast: "🖼 Запускаю T1 Карточку!",
+      msg: `🖼 Питч утверждён (T1 Карточка 8–10с + музыка, Job: ${jobId}) — собираю превью...`,
+      clearButtons: true,
+    },
+    tier_t2: {
+      mode: "render",
+      tier: "t2",
+      toast: "🎠 Запускаю T2 Карусель!",
+      msg: `🎠 Питч утверждён (T2 Карусель 5–7 слайдов, Job: ${jobId}) — рисую слайды...`,
+      clearButtons: true,
+    },
+    tier_t3: {
+      mode: "render",
+      tier: "t3",
+      toast: "🎬 Запускаю T3 Авто-видео!",
+      msg: `🎬 Питч утверждён (T3 Авто-видео: голос + 76px субтитры + сцены + музыка, Job: ${jobId}) — превью скоро придёт.`,
+      clearButtons: true,
+    },
+    render_job: {
+      mode: "render",
+      tier: "t3",
+      toast: "🎬 Запускаю рендер!",
+      msg: `🎬 Питч утверждён (T3 Авто-видео, Job: ${jobId}) — собираю ролик...`,
+      clearButtons: true,
+    },
+    tier_t5: {
+      mode: "t5_kit",
+      tier: "t5",
+      toast: "🔥 Готовлю T5 Flow Kit!",
+      msg: `🔥 Готовлю T5 Google Flow Shot List + папку flow-inbox/${jobId} на Google Диске...`,
+      clearButtons: true,
+    },
+    t5_assemble: {
+      mode: "t5_assemble",
+      tier: "t5",
+      toast: "⚡ Собираю T5 из Drive!",
+      msg: `⚡ Забираю твои кадры/клипы из flow-inbox/${jobId} и собираю T5 (голос + субтитры + музыка)...`,
+      clearButtons: false,
+    },
+    remix_music: {
+      mode: "remix_music",
+      tier: "t3",
+      toast: "🎵 Меняю музыку...",
+      msg: `🎵 Пересобираю ролик с другим треком с Google Диска без пересчёта голоса (Job: ${jobId})...`,
+      clearButtons: false,
+    },
+  };
+
+  if (action in tierActions) {
+    const cfg = tierActions[action];
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
+    const topic = existingJob?.topic || "психологія";
+    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Charon";
 
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand,
       topic,
       voice,
       job_id: jobId,
-      mode: nextMode,
+      mode: cfg.mode,
+      tier: cfg.tier,
     });
-    const labels = {
-      render_job: ["🎬 Запускаю рендер!", `🎬 Питч утверждён! Делаю озвучку, музыку и рендер (Job: ${jobId}) — превью будет через ~50–70 сек.`],
-      repitch: ["🔄 Ищу другой угол...", `🔄 Готовлю другой заход по теме «${topic}» (~15 сек)...`],
-      remix_music: ["🎵 Меняю музыку...", `🎵 Пересобираю ролик с другим треком с Google Диска без пересчёта голоса (Job: ${jobId}, ~25 сек)...`],
-    };
-    const [toast, msgText] = labels[action];
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
-      text: dispatch.ok ? toast : "⚠️ Ошибка запуска",
+      text: dispatch.ok ? cfg.toast : "⚠️ Ошибка запуска",
     });
-    if (dispatch.ok && action === "render_job") {
+    if (dispatch.ok && cfg.clearButtons) {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
         chat_id: chatId,
         message_id: callbackQuery.message.message_id,
@@ -403,7 +661,7 @@ async function handleCallback(env, callbackQuery) {
     }
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: dispatch.ok ? msgText : `⚠️ Не удалось запустить: ${dispatch.error}`,
+      text: dispatch.ok ? cfg.msg : `⚠️ Не удалось запустить: ${dispatch.error}`,
     });
     return;
   }
@@ -423,7 +681,7 @@ async function handleCallback(env, callbackQuery) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: dispatch.ok
-        ? `🔁 Запустил повторную публикацию только для **${onlyTarget}** (Job: ${jobId})...`
+        ? `🔁 Запустил повторную публикацию только для ${onlyTarget} (Job: ${jobId})...`
         : `⚠️ Не удалось запустить повтор для ${onlyTarget}: ${dispatch.error}`,
     });
     return;
@@ -434,13 +692,13 @@ async function handleCallback(env, callbackQuery) {
   if (action === "approve") {
     const script = existing?.script_json ? JSON.parse(existing.script_json) : {};
     const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
-    const hasDriveMaster = Boolean(videoMeta.drive_file_id);
+    const hasDriveMaster = Boolean(videoMeta.drive_file_id || videoMeta.carousel_folder_id);
+    const tier = String(videoMeta.tier || "t3").toLowerCase();
 
     await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'approve', ?)`)
       .bind(jobId, chatId)
       .run();
 
-    // Path A: Uncompressed Google Drive master exists -> dispatch Stage 2.2 Publisher
     if (hasDriveMaster) {
       const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
         job_id: jobId,
@@ -463,21 +721,25 @@ async function handleCallback(env, callbackQuery) {
         .run();
       await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
         callback_query_id: callbackQuery.id,
-        text: "🚀 Публикую оригинал!",
+        text: "🚀 Публикую!",
       });
       await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
         chat_id: chatId,
         message_id: callbackQuery.message.message_id,
         reply_markup: { inline_keyboard: [] },
       });
+      const destText =
+        tier === "t2"
+          ? "Telegram-канал (альбом) + TikTok/IG Carousel Kit (YouTube пропущен)"
+          : "Telegram-канал, YouTube Shorts и TikTok Publish Kit";
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: `🚀 Запустил публикацию оригинала (Job: ${jobId}) → Telegram-канал, YouTube Shorts и TikTok Publish Kit (ссылка на Drive + SEO/музыка)...`,
+        text: `🚀 Запустил публикацию (Job: ${jobId}) → ${destText}...`,
       });
       return;
     }
 
-    // Path B: Fallback if no Drive master metadata found in D1
+    // Fallback if no Drive master metadata found in D1
     const channelId = (env.TG_CHANNEL_ID || "").trim();
     const videoFileId = callbackQuery.message?.video?.file_id || "";
     const tgCaption = (script.telegram_caption || cleanPublicCaption(callbackQuery.message?.caption || "")).trim();
@@ -569,6 +831,8 @@ async function handleCallback(env, callbackQuery) {
     const topic = existing?.topic || "Чому мозок уникає важливих рішень і як це зламати за 2 хвилини";
     const brand = existing?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
     const voice = existing?.voice || env.DEFAULT_VOICE || "Charon";
+    const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
+    const tier = String(videoMeta.tier || "t3").toLowerCase();
     const newJobId = makeJobId();
 
     await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'regen', ?)`)
@@ -585,6 +849,8 @@ async function handleCallback(env, callbackQuery) {
       topic,
       voice,
       job_id: newJobId,
+      mode: "full",
+      tier,
     });
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
@@ -593,7 +859,7 @@ async function handleCallback(env, callbackQuery) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: dispatch.ok
-        ? `🔄 Перезапустил ролик по теме:\n${topic}\nJob: ${newJobId}`
+        ? `🔄 Перезапустил ${tier.toUpperCase()} по теме:\n${topic}\nJob: ${newJobId}`
         : `⚠️ Не удалось перезапустить: ${dispatch.error}`,
     });
   }
@@ -605,11 +871,11 @@ function isAuthorizedInternal(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "2.4" });
     }
 
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {
@@ -667,14 +933,14 @@ export default {
       if (!update) return Response.json({ ok: true });
 
       if (update.callback_query) {
-        await handleCallback(env, update.callback_query);
+        await handleCallback(env, ctx, update.callback_query);
         return Response.json({ ok: true });
       }
 
       if (update.message?.text) {
         const chatId = String(update.message.chat?.id || "");
         if (chatId === String(env.TELEGRAM_CHAT_ID)) {
-          await handleCommand(env, chatId, update.message.text);
+          await handleCommand(env, ctx, chatId, update.message.text);
         }
       }
       return Response.json({ ok: true });

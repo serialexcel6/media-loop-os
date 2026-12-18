@@ -1,4 +1,4 @@
-"""Stage 2.2 Publisher: executes on Approve or Selective Retry (--only all|telegram|youtube|tiktok)."""
+"""Stage 2.4 Publisher: executes on Approve or Selective Retry (--only all|telegram|youtube|tiktok) for T1/T2/T3/T5."""
 
 from __future__ import annotations
 
@@ -11,7 +11,12 @@ import urllib.error
 import urllib.request
 
 from core.gdrive import download_file, get_google_access_token, make_readable_basename
-from core.telegram_handoff import publish_video_to_channel, send_alert, send_tiktok_publish_kit
+from core.telegram_handoff import (
+    publish_video_to_channel,
+    send_alert,
+    send_media_group,
+    send_tiktok_publish_kit,
+)
 from core.youtube_pub import upload_youtube_short
 
 
@@ -24,7 +29,7 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     headers = {
         "X-Worker-Secret": worker_secret,
-        "User-Agent": "MediaLoopOS/2.2",
+        "User-Agent": "MediaLoopOS/2.4",
     }
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -58,75 +63,114 @@ def main() -> int:
     job = _worker_request("GET", f"/api/jobs/{job_id}")
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
+    tier = str(video_meta.get("tier") or "t3").lower()
 
     out_dir = Path("build_publish").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    drive_file_id = video_meta.get("drive_file_id", "")
-    drive_url = video_meta.get("drive_url", "")
-    tiktok_drive_url = video_meta.get("tiktok_drive_url") or drive_url
-    readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
-
-    master_mp4: Path | None = None
     g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
     yt_token = get_google_access_token("YOUTUBE_REFRESH_TOKEN") or g_token
-    if g_token and drive_file_id:
-        master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
 
     published_targets: list[str] = []
-    errors: list[tuple[str, str]] = []  # (platform_key, error_message)
+    errors: list[tuple[str, str]] = []
 
-    # 1. Telegram Channel
-    if only in ("all", "telegram"):
-        if tg_channel and master_mp4:
-            try:
-                tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
-                pub_resp = publish_video_to_channel(tg_token, tg_channel, master_mp4, tg_caption)
-                if pub_resp.get("ok"):
-                    published_targets.append(f"✅ Telegram-канал ({tg_channel})")
-                else:
-                    errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
-            except Exception as exc:
-                errors.append(("tg", f"Telegram-канал: {exc}"))
-        elif not tg_channel:
-            errors.append(("tg", "Telegram-канал: не задан секрет TG_CHANNEL_ID"))
+    # --- CAROUSEL PATH (T2): Telegram Album + TikTok/IG Drive Folder Kit (Skip YouTube) ---
+    if tier == "t2":
+        carousel_file_ids = list(video_meta.get("carousel_file_ids") or [])
+        carousel_drive_url = str(video_meta.get("carousel_drive_url") or video_meta.get("drive_url") or "")
 
-    # 2. YouTube Shorts
-    if only in ("all", "youtube"):
-        if yt_token and master_mp4:
+        if only in ("all", "telegram"):
+            if tg_channel and g_token and carousel_file_ids:
+                try:
+                    slide_paths: list[Path] = []
+                    for idx, fid in enumerate(carousel_file_ids, start=1):
+                        slide_paths.append(download_file(g_token, str(fid), out_dir / f"slide_{idx:02d}.png"))
+                    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+                    pub_resp = send_media_group(tg_token, tg_channel, slide_paths, caption=tg_caption)
+                    if pub_resp.get("ok"):
+                        published_targets.append(f"✅ Telegram-канал ({tg_channel}): альбом ({len(slide_paths)} сл.)")
+                    else:
+                        errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+                except Exception as exc:
+                    errors.append(("tg", f"Telegram-канал: {exc}"))
+            else:
+                errors.append(("tg", "Telegram-канал: нет TG_CHANNEL_ID или слайдов на Drive"))
+
+        if only == "all":
+            published_targets.append("⏭ YouTube: пропущен (карусель T2)")
+
+        if only in ("all", "tiktok"):
             try:
-                yt_title = script.get("youtube_title") or script.get("title") or "Video"
-                yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
-                yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
-                yt_info = upload_youtube_short(
-                    access_token=yt_token,
-                    video_path=master_mp4,
-                    title=yt_title,
-                    description=yt_desc,
-                    tags=yt_tags,
-                    privacy_status=yt_privacy,
+                send_tiktok_publish_kit(
+                    bot_token=tg_token,
+                    chat_id=tg_chat,
+                    script=script,
+                    job_id=job_id,
+                    drive_url=carousel_drive_url,
+                    is_carousel=True,
                 )
-                published_targets.append(f"✅ YouTube Shorts ({yt_privacy}): {yt_info['url']}")
+                published_targets.append("✅ TikTok / IG Carousel Kit (папка на Drive + SEO/музыка)")
             except Exception as exc:
-                errors.append(("yt", f"YouTube Shorts: {exc}"))
-        else:
-            errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
+                errors.append(("tt", f"TikTok Kit: {exc}"))
+    else:
+        # --- VIDEO PATH (T1, T3, T5) ---
+        drive_file_id = video_meta.get("drive_file_id", "")
+        drive_url = video_meta.get("drive_url", "")
+        tiktok_drive_url = video_meta.get("tiktok_drive_url") or drive_url
+        readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
 
-    # 3. TikTok Publish Kit (uncompressed sendDocument + 1-tap copy SEO + 5 hashtags + music)
-    if only in ("all", "tiktok"):
-        try:
-            send_tiktok_publish_kit(
-                bot_token=tg_token,
-                chat_id=tg_chat,
-                script=script,
-                job_id=job_id,
-                drive_url=tiktok_drive_url,
-            )
-            published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
-        except Exception as exc:
-            errors.append(("tt", f"TikTok Kit: {exc}"))
+        master_mp4: Path | None = None
+        if g_token and drive_file_id:
+            master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
 
-    # Build final report with Drive link & selective retry buttons if any platform failed
+        if only in ("all", "telegram"):
+            if tg_channel and master_mp4:
+                try:
+                    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+                    pub_resp = publish_video_to_channel(tg_token, tg_channel, master_mp4, tg_caption)
+                    if pub_resp.get("ok"):
+                        published_targets.append(f"✅ Telegram-канал ({tg_channel})")
+                    else:
+                        errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+                except Exception as exc:
+                    errors.append(("tg", f"Telegram-канал: {exc}"))
+            elif not tg_channel:
+                errors.append(("tg", "Telegram-канал: не задан секрет TG_CHANNEL_ID"))
+
+        if only in ("all", "youtube"):
+            if yt_token and master_mp4:
+                try:
+                    yt_title = script.get("youtube_title") or script.get("title") or "Video"
+                    yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
+                    yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
+                    yt_info = upload_youtube_short(
+                        access_token=yt_token,
+                        video_path=master_mp4,
+                        title=yt_title,
+                        description=yt_desc,
+                        tags=yt_tags,
+                        privacy_status=yt_privacy,
+                    )
+                    published_targets.append(f"✅ YouTube Shorts ({yt_privacy}): {yt_info['url']}")
+                except Exception as exc:
+                    errors.append(("yt", f"YouTube Shorts: {exc}"))
+            else:
+                errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
+
+        if only in ("all", "tiktok"):
+            try:
+                send_tiktok_publish_kit(
+                    bot_token=tg_token,
+                    chat_id=tg_chat,
+                    script=script,
+                    job_id=job_id,
+                    drive_url=tiktok_drive_url,
+                    is_carousel=False,
+                )
+                published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
+            except Exception as exc:
+                errors.append(("tt", f"TikTok Kit: {exc}"))
+
     report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
     if published_targets:
         report_lines.append("\n".join(published_targets))

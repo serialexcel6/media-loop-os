@@ -57,7 +57,7 @@ def get_google_access_token(refresh_token_env: str = "GOOGLE_REFRESH_TOKEN") -> 
         data=body,
         headers={
             "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "MediaLoopOS/2.2",
+            "User-Agent": "MediaLoopOS/2.4",
         },
     )
     try:
@@ -73,7 +73,7 @@ def _drive_json(access_token: str, url: str, payload: dict[str, Any] | None = No
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {
         "Authorization": f"Bearer {access_token}",
-        "User-Agent": "MediaLoopOS/2.2",
+        "User-Agent": "MediaLoopOS/2.4",
     }
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -148,7 +148,7 @@ def upload_file_to_folder(
         headers={
             "Authorization": f"Bearer {access_token}",
             "Content-Type": f"multipart/related; boundary={boundary}",
-            "User-Agent": "MediaLoopOS/2.2",
+            "User-Agent": "MediaLoopOS/2.4",
         },
     )
     try:
@@ -217,13 +217,45 @@ def upload_job_bundle(
     return master_info
 
 
+def upload_carousel_folder(
+    access_token: str,
+    brand_slug: str,
+    title: str,
+    job_id: str,
+    slide_paths: list[Path],
+    script_json: Path | None = None,
+) -> dict[str, Any]:
+    """Creates a dedicated Carousel folder in 02-MEDIA-MASTERS and uploads all slide PNGs."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    base = make_readable_basename(title, job_id)
+    folder_id = ensure_folder(access_token, f"{base} [Carousel]", parent_id=tree["masters_month"])
+    folder_url = f"https://drive.google.com/drive/folders/{folder_id}"
+
+    file_ids: list[str] = []
+    for slide in slide_paths:
+        info = upload_file_to_folder(access_token, slide, folder_id, slide.name, "image/png")
+        file_ids.append(info["id"])
+
+    if script_json and script_json.is_file():
+        try:
+            upload_file_to_folder(access_token, script_json, tree["sources_month"], f"{base}.json", "application/json")
+        except Exception as exc:
+            print(f"[gdrive] Carousel script upload warning: {exc}", flush=True)
+
+    return {
+        "folder_id": folder_id,
+        "folder_url": folder_url,
+        "file_ids": file_ids,
+    }
+
+
 def download_file(access_token: str, file_id: str, dest_path: Path) -> Path:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(
         f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media",
         headers={
             "Authorization": f"Bearer {access_token}",
-            "User-Agent": "MediaLoopOS/2.2",
+            "User-Agent": "MediaLoopOS/2.4",
         },
     )
     try:
@@ -237,6 +269,7 @@ def download_file(access_token: str, file_id: str, dest_path: Path) -> Path:
 
 
 AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
+MEDIA_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm", ".m4v")
 
 
 def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, str]]:
@@ -245,6 +278,48 @@ def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, st
     params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType)", "pageSize": "100"})
     res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{params}")
     return list(res.get("files", []))
+
+
+def ensure_flow_inbox_folder(access_token: str, brand_slug: str, job_id: str) -> dict[str, str]:
+    """Ensures MediaLoop-OS/03-SOURCES/flow-inbox/<job_id>/ exists for T5 Google Flow uploads."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    job_folder_id = ensure_folder(access_token, job_id, parent_id=tree["flow_inbox"])
+    return {
+        "id": job_folder_id,
+        "webViewLink": f"https://drive.google.com/drive/folders/{job_folder_id}",
+    }
+
+
+def download_flow_inbox_media(
+    access_token: str,
+    brand_slug: str,
+    job_id: str,
+    dest_dir: Path,
+) -> list[Path]:
+    """Downloads all user-uploaded Nano Banana PNGs / Veo MP4s from flow-inbox/<job_id>/ sorted by name."""
+    info = ensure_flow_inbox_folder(access_token, brand_slug, job_id)
+    files = list_files_in_folder(access_token, info["id"])
+    media_files = [
+        f
+        for f in files
+        if str(f.get("name", "")).lower().endswith(MEDIA_EXTS)
+        or str(f.get("mimeType", "")).startswith(("image/", "video/"))
+    ]
+    media_files.sort(key=lambda x: str(x.get("name", "")).lower())
+
+    downloaded: list[Path] = []
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for idx, f in enumerate(media_files, start=1):
+        orig_name = str(f.get("name") or f"asset_{idx:02d}.png")
+        ext = Path(orig_name).suffix.lower()
+        if not ext:
+            ext = ".mp4" if str(f.get("mimeType", "")).startswith("video/") else ".png"
+        safe = sanitize_filename(Path(orig_name).stem, fallback=f"asset_{idx:02d}")
+        out_path = dest_dir / f"{idx:02d}_{safe}{ext}"
+        download_file(access_token, str(f["id"]), out_path)
+        downloaded.append(out_path)
+
+    return downloaded
 
 
 def pick_and_download_drive_music(
@@ -275,7 +350,8 @@ def pick_and_download_drive_music(
         seen_ids.add(fid)
         files = list_files_in_folder(access_token, fid)
         audio_files = [
-            f for f in files
+            f
+            for f in files
             if str(f.get("name", "")).lower().endswith(AUDIO_EXTS)
             or str(f.get("mimeType", "")).startswith("audio/")
         ]

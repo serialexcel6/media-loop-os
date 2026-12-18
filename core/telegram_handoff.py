@@ -1,4 +1,4 @@
-"""Telegram Human Handoff & Publisher (Stage 2.2): Preview, Channel Publish, Uncompressed Master + TikTok SEO Kit."""
+"""Telegram Human Handoff & Publisher (Stage 2.4): Pitch + T1/T2/T3/T5 Selector, Video/Album Preview, Channel & TikTok Kit."""
 
 from __future__ import annotations
 
@@ -40,6 +40,31 @@ def _encode_multipart(
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
+def _encode_multipart_multi(
+    fields: dict[str, str],
+    files: list[tuple[str, Path, str]],
+) -> tuple[bytes, str]:
+    boundary = f"----MediaLoopOS{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+
+    for key, val in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(f'Content-Disposition: form-data; name="{key}"\r\n\r\n'.encode("utf-8"))
+        chunks.append(f"{val}\r\n".encode("utf-8"))
+
+    for field_name, file_path, mime_type in files:
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{file_path.name}"\r\n'.encode("utf-8")
+        )
+        chunks.append(f"Content-Type: {mime_type}\r\n\r\n".encode("utf-8"))
+        chunks.append(file_path.read_bytes())
+        chunks.append(b"\r\n")
+
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
 def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, label: str) -> dict[str, Any]:
     backoffs = (2, 5, 10)
     last_err: Exception | None = None
@@ -48,7 +73,7 @@ def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, lab
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.2"},
+            headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.4"},
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -80,6 +105,7 @@ def send_alert(
     text: str,
     parse_mode: str | None = None,
     reply_markup: dict[str, Any] | None = None,
+    disable_web_page_preview: bool = False,
 ) -> dict[str, Any]:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     body: dict[str, Any] = {"chat_id": str(chat_id), "text": text}
@@ -87,6 +113,8 @@ def send_alert(
         body["parse_mode"] = parse_mode
     if reply_markup:
         body["reply_markup"] = reply_markup
+    if disable_web_page_preview:
+        body["disable_web_page_preview"] = True
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     return _post_with_retry(url, payload, "application/json", timeout=30, label="sendMessage")
 
@@ -98,31 +126,45 @@ def send_pitch_for_approval(
     brand_slug: str,
     script: dict[str, Any],
 ) -> dict[str, Any]:
-    """Sends a compact pre-render pitch card (about + viewer value + hook) before spending TTS/render."""
+    """Sends a research-backed pitch card with T1 / T2 / T3 / T5 tier selector buttons."""
     title = str(script.get("title") or "Untitled").strip()
     summary = str(script.get("pitch_summary") or script.get("telegram_caption") or "").strip()
-    value = str(script.get("viewer_value") or "Практический инсайт и чёткий вывод для зрителя.").strip()
+    value = str(script.get("viewer_value") or "").strip()
+    research = str(script.get("research_basis") or "").strip()
     hook = str(script.get("hook") or "").strip()
+    points = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()][:5]
 
-    msg = (
-        f"🎯 <b>{html.escape(title)}</b>\n\n"
-        f"📌 <b>О чём видео:</b> {html.escape(summary)}\n\n"
-        f"💡 <b>Ценность:</b> {html.escape(value)}\n\n"
-        f"🎣 <b>Хук:</b> <i>{html.escape(hook)}</i>\n\n"
-        f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
-    )
+    parts = [f"🎯 <b>{html.escape(title)}</b>"]
+    if summary:
+        parts.append(f"📌 <b>О чём:</b> {html.escape(summary)}")
+    if value:
+        parts.append(f"💡 <b>Ценность:</b> {html.escape(value)}")
+    if research:
+        parts.append(f"🔬 <b>Опора:</b> {html.escape(research)}")
+    if points:
+        pts_lines = "\n".join(f"• {html.escape(p)}" for p in points)
+        parts.append(f"📋 <b>Тезисы:</b>\n{pts_lines}")
+    if hook:
+        parts.append(f"🎣 <b>Хук:</b> <i>{html.escape(hook)}</i>")
+    parts.append(f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>\nВыбери формат производства:")
+
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ Запустить рендер", "callback_data": f"render_job:{job_id}"},
-                {"text": "❌ Отмена", "callback_data": f"skip:{job_id}"},
+                {"text": "🖼 T1 Карточка (8–10с)", "callback_data": f"tier_t1:{job_id}"},
+                {"text": "🎠 T2 Карусель", "callback_data": f"tier_t2:{job_id}"},
+            ],
+            [
+                {"text": "🎬 T3 Авто-видео", "callback_data": f"tier_t3:{job_id}"},
+                {"text": "🔥 T5 Google Flow", "callback_data": f"tier_t5:{job_id}"},
             ],
             [
                 {"text": "🔄 Другой угол", "callback_data": f"repitch:{job_id}"},
+                {"text": "❌ Отмена", "callback_data": f"skip:{job_id}"},
             ],
         ]
     }
-    return send_alert(bot_token, chat_id, msg, parse_mode="HTML", reply_markup=reply_markup)
+    return send_alert(bot_token, chat_id, "\n\n".join(parts), parse_mode="HTML", reply_markup=reply_markup)
 
 
 def send_video_for_approval(
@@ -135,13 +177,14 @@ def send_video_for_approval(
     qa_info: dict[str, Any],
 ) -> dict[str, Any]:
     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+    tier = str(qa_info.get("tier") or "t3").upper()
     sub_mode = qa_info.get("subtitle_method", "auto")
     drive_tag = " • Drive:OK" if qa_info.get("drive_file_id") else ""
     music_tag = f" • 🎵 {qa_info['music_track']}" if qa_info.get("music_track") else ""
     caption = (
-        f"🎬 [{brand_slug}] {script.get('title', 'Untitled')}\n\n"
+        f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
         f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • subs:{sub_mode}{music_tag}{drive_tag} • Job: {job_id}"
+        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{music_tag}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
         caption = caption[:997] + "..."
@@ -174,6 +217,124 @@ def send_video_for_approval(
     return _post_with_retry(url, body, content_type, timeout=120, label="sendVideo")
 
 
+def send_media_group(
+    bot_token: str,
+    chat_id: str,
+    photo_paths: list[Path],
+    caption: str = "",
+) -> dict[str, Any]:
+    """Sends 2-10 PNG/JPG slides as a native Telegram photo album (sendMediaGroup)."""
+    slides = [p for p in photo_paths if p.is_file()][:10]
+    if not slides:
+        raise ValueError("No valid photo slides to send")
+
+    media_items: list[dict[str, Any]] = []
+    files: list[tuple[str, Path, str]] = []
+    for idx, p in enumerate(slides):
+        attach_key = f"slide_{idx:02d}"
+        item: dict[str, Any] = {"type": "photo", "media": f"attach://{attach_key}"}
+        if idx == 0 and caption:
+            item["caption"] = caption.strip()[:1000]
+        media_items.append(item)
+        mime = "image/jpeg" if p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+        files.append((attach_key, p, mime))
+
+    fields = {
+        "chat_id": str(chat_id),
+        "media": json.dumps(media_items, ensure_ascii=False),
+    }
+    body, content_type = _encode_multipart_multi(fields, files)
+    url = f"https://api.telegram.org/bot{bot_token}/sendMediaGroup"
+    return _post_with_retry(url, body, content_type, timeout=120, label="sendMediaGroup")
+
+
+def send_carousel_for_approval(
+    bot_token: str,
+    chat_id: str,
+    slide_paths: list[Path],
+    job_id: str,
+    brand_slug: str,
+    script: dict[str, Any],
+    qa_info: dict[str, Any],
+) -> dict[str, Any]:
+    """Sends T2 carousel album preview + control card with Approve/Skip buttons."""
+    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+    send_media_group(bot_token, chat_id, slide_paths, caption=tg_caption)
+
+    drive_url = str(qa_info.get("carousel_drive_url") or "")
+    drive_line = f'\n📁 <a href="{html.escape(drive_url)}">Открыть папку со слайдами на Drive</a>' if drive_url else ""
+    msg = (
+        f"🎠 <b>Карусель T2 готова</b> ({len(slide_paths)} слайдов)\n"
+        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}\n\n"
+        f"<i>При публикации: Telegram-канал (альбом) + TikTok/IG Kit. YouTube пропускается.</i>\n"
+        f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
+    )
+    reply_markup = {
+        "inline_keyboard": [
+            [{"text": "✅ Approve & Publish (TG + TikTok)", "callback_data": f"approve:{job_id}"}],
+            [{"text": "❌ Skip", "callback_data": f"skip:{job_id}"}],
+        ]
+    }
+    return send_alert(
+        bot_token,
+        chat_id,
+        msg,
+        parse_mode="HTML",
+        reply_markup=reply_markup,
+        disable_web_page_preview=True,
+    )
+
+
+def send_t5_flow_kit(
+    bot_token: str,
+    chat_id: str,
+    job_id: str,
+    brand_slug: str,
+    script: dict[str, Any],
+    flow_folder_url: str,
+) -> dict[str, Any]:
+    """Sends T5 Google Flow Shot List + 1-tap copy prompts + Drive inbox link + Assemble button."""
+    title = str(script.get("title") or "T5 Studio").strip()
+    beats = list(script.get("beats") or [])
+    prompt_blocks: list[str] = []
+    for idx, b in enumerate(beats, start=1):
+        vp = str(b.get("visual_prompt") or "").strip()
+        narr = str(b.get("narration") or "").strip()
+        prompt_blocks.append(
+            f"<b>Сцена {idx:02d}</b> <i>({html.escape(narr[:75])})</i>\n"
+            f"<pre>{html.escape(vp)}</pre>"
+        )
+
+    shots_text = "\n\n".join(prompt_blocks[:6])
+    msg = (
+        f"🔥 <b>T5 Google Flow — Shot List</b>\n"
+        f"<b>{html.escape(title)}</b>\n\n"
+        f"1. Сгенерируй кадры/клипы в <a href=\"https://labs.google/flow\">Google Flow</a> (Nano Banana Pro / Veo 3.1).\n"
+        f"2. Загрузи их (имена <code>01.png</code>, <code>02.mp4</code>...) в папку:\n"
+        f"📁 <a href=\"{html.escape(flow_folder_url)}\">Открыть flow-inbox/{html.escape(job_id)} на Google Drive</a>\n"
+        f"3. Нажми кнопку <b>⚡ Собрать T5 из Drive</b> ниже — система сама добавит голос, субтитры и музыку.\n\n"
+        f"{shots_text}\n\n"
+        f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
+    )
+    if len(msg) > 4000:
+        msg = msg[:3950] + "\n..."
+
+    reply_markup = {
+        "inline_keyboard": [
+            [{"text": "⚡ Собрать T5 из Drive", "callback_data": f"t5_assemble:{job_id}"}],
+            [{"text": "❌ Отмена", "callback_data": f"skip:{job_id}"}],
+        ]
+    }
+    return send_alert(
+        bot_token,
+        chat_id,
+        msg,
+        parse_mode="HTML",
+        reply_markup=reply_markup,
+        disable_web_page_preview=True,
+    )
+
+
 def publish_video_to_channel(
     bot_token: str,
     channel_id: str,
@@ -198,6 +359,7 @@ def send_tiktok_publish_kit(
     script: dict[str, Any],
     job_id: str,
     drive_url: str = "",
+    is_carousel: bool = False,
 ) -> None:
     """Sends TikTok Publish Kit with clickable Google Drive link, 1-tap copy SEO + 5 hashtags, and music."""
     seo_text = (script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
@@ -209,23 +371,27 @@ def send_tiktok_publish_kit(
     mood = music.get("mood") or "спокойный, интеллектуальный"
     vol = music.get("volume_pct") or "5-8%"
 
-    drive_block = (
-        f"<b>1. 📁 Видео-оригинал (скачать для TikTok):</b>\n"
-        f"<a href=\"{html.escape(drive_url)}\">Открыть на Google Drive</a>\n\n"
-        if drive_url
-        else ""
-    )
+    if drive_url:
+        label = "📁 Папка со слайдами (скачать для TikTok / IG):" if is_carousel else "📁 Видео-оригинал (скачать для TikTok):"
+        drive_block = (
+            f"<b>1. {label}</b>\n"
+            f'<a href="{html.escape(drive_url)}">Открыть на Google Drive</a>\n\n'
+        )
+    else:
+        drive_block = ""
+
     step_desc = "2" if drive_url else "1"
     step_music = "3" if drive_url else "2"
+    kit_title = "TikTok / IG Carousel Kit" if is_carousel else "TikTok Publish Kit"
 
     msg = (
-        f"📱 <b>TikTok Publish Kit</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
+        f"📱 <b>{kit_title}</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
         f"{drive_block}"
         f"<b>{step_desc}. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
         f"<pre>{html.escape(copy_block)}</pre>\n\n"
         f"<b>{step_music}. 🎵 Музыка для TikTok:</b>\n"
         f"• Трек: <code>{html.escape(str(track))}</code>\n"
         f"• Настроение: {html.escape(str(mood))}\n"
-        f"• Громкость под голос: {html.escape(str(vol))}"
+        f"• Громкость: {html.escape(str(vol))}"
     )
-    send_alert(bot_token, chat_id, msg, parse_mode="HTML")
+    send_alert(bot_token, chat_id, msg, parse_mode="HTML", disable_web_page_preview=True)

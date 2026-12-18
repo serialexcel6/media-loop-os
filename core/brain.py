@@ -1,4 +1,4 @@
-"""The Brain (Stage 2.2): live Google Search trend/SEO/music research + brand-aligned script generation."""
+"""The Brain (Stage 2.4): live Google Search research + brand-aligned pitch, script, carousel & visual prompts."""
 
 from __future__ import annotations
 
@@ -55,15 +55,16 @@ def discover_text_models(api_key: str) -> list[str]:
 
 
 def research_trends_and_music(api_key: str, model_name: str, topic: str, language: str) -> str:
-    """Runs a live Google Search grounded pass for TikTok Search SEO queries and trending ambient tracks."""
+    """Runs a live Google Search grounded pass for psychological evidence, TikTok SEO queries, and ambient tracks."""
     query_prompt = (
-        f"Research two things using Google Search for a short vertical video in language '{language}' "
+        f"Research three things using Google Search for an intellectual psychology short in language '{language}' "
         f"about the topic: '{topic}'.\n"
-        f"1. Top 6-8 real search keywords/phrases people type into TikTok/YouTube search in '{language}' "
-        f"about this topic.\n"
-        f"2. 2-3 real, well-known calm/intellectual/cinematic TikTok background audio tracks "
-        f"(exact Artist - Track Name) that fit spoken voiceover shorts (no lyrics overpowering speech).\n"
-        f"Return a concise plain-text brief. Never invent track names; list only real verified tracks."
+        f"1. 1-2 real, verifiable psychological mechanisms, cognitive biases, or peer-reviewed concepts related to this topic "
+        f"(name the exact effect/author/mechanism; NEVER invent statistics or fake studies).\n"
+        f"2. Top 6-8 real search keywords/phrases people type into TikTok/YouTube search in '{language}' about this topic.\n"
+        f"3. 2-3 real, well-known calm/intellectual/cinematic TikTok background audio tracks "
+        f"(exact Artist - Track Name) that fit spoken voiceover shorts.\n"
+        f"Return a concise plain-text brief. Never invent studies or track names."
     )
     payload = {
         "contents": [{"parts": [{"text": query_prompt}]}],
@@ -72,41 +73,83 @@ def research_trends_and_music(api_key: str, model_name: str, topic: str, languag
     }
     url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
     try:
-        print(f"[brain] Running live Google Search SEO & music research ({model_name})...", flush=True)
+        print(f"[brain] Running live Google Search research ({model_name})...", flush=True)
         resp = _http_json(url, payload=payload, timeout=60)
         parts = resp["candidates"][0]["content"]["parts"]
         brief = "".join(p.get("text", "") for p in parts).strip()
         if brief:
-            print(f"[brain] Live SEO/music research gathered ({len(brief)} chars).", flush=True)
-            return brief[:2000]
+            print(f"[brain] Live research gathered ({len(brief)} chars).", flush=True)
+            return brief[:2400]
     except Exception as exc:
         print(f"[brain] Live search grounding skipped ({exc}); continuing with core knowledge.", flush=True)
     return ""
 
 
-def build_script_prompt(brand: BrandKnowledge, topic: str, trend_brief: str) -> str:
+def _parse_json_response(raw_text: str) -> dict[str, Any]:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        text = text[start : end + 1]
+    return json.loads(text)
+
+
+def build_script_prompt(
+    brand: BrandKnowledge,
+    topic: str,
+    trend_brief: str,
+    approved_pitch: dict[str, Any] | None = None,
+) -> str:
     trend_section = (
-        f"\nLIVE SEARCH SEO & MUSIC RESEARCH BRIEF:\n{trend_brief}\n"
+        f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
         if trend_brief
-        else "\nLIVE SEARCH BRIEF: unavailable (use natural search phrases and only widely known real ambient instrumental tracks).\n"
+        else "\nLIVE SEARCH BRIEF: unavailable (use established psychological mechanisms and widely known real ambient instrumental tracks; never invent studies).\n"
     )
+    pitch_lock = ""
+    if approved_pitch:
+        pitch_lock = (
+            "\nAPPROVED PITCH TO EXPAND (KEEP THIS EXACT ANGLE, TITLE, VALUE & KEY POINTS):\n"
+            f"{json.dumps(approved_pitch, ensure_ascii=False)}\n"
+        )
+
     return f"""You are The Brain of MediaLoop OS.
-Generate a high-retention vertical short video script (Format A, 20-35 seconds) AND platform-native publishing metadata strictly in content language `{brand.language}` based ONLY on the brand Knowledge Layer below, the topic, and the live research brief.
+Generate a complete, research-grounded vertical content package (for T1 static card, T2 carousel, T3 auto-video, and T5 Google Flow studio) strictly in content language `{brand.language}` based ONLY on the brand Knowledge Layer below, the topic, and the live research brief.
 
 TOPIC: {topic}
 
 BRAND KNOWLEDGE LAYER:
 {brand.as_prompt_context()}
-{trend_section}
+{trend_section}{pitch_lock}
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
-  "title": "Short compelling title in {brand.language} (max 55 chars)",
+  "title": "Short compelling title in {brand.language} (max 52 chars)",
+  "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core psychological angle of this piece",
+  "viewer_value": "1 specific, concrete takeaway or tool the viewer walks away with in {brand.language} (NEVER generic fluff)",
+  "research_basis": "1-2 sentences in {brand.language} naming the real psychological mechanism, cognitive effect, or study backing this topic",
+  "key_points": [
+    "Concise point 1 for T1 static card (max 9 words, {brand.language})",
+    "Concise point 2 (max 9 words, {brand.language})",
+    "Concise point 3 (max 9 words, {brand.language})",
+    "Concise point 4 (max 9 words, {brand.language})",
+    "Concise point 5 (max 9 words, {brand.language})"
+  ],
+  "carousel_slides": [
+    {{
+      "headline": "Slide headline in {brand.language} (max 7 words)",
+      "body": "2 crisp sentences explaining this slide's insight in {brand.language} (max 28 words)"
+    }}
+  ],
   "hook": "Opening 2-second hook line in {brand.language}",
   "beats": [
     {{
       "on_screen_text": "Punchy kinetic caption for screen (max 9 words, {brand.language})",
-      "narration": "Natural spoken sentence for TTS voiceover ({brand.language})"
+      "narration": "Natural spoken sentence for TTS voiceover ({brand.language})",
+      "visual_prompt": "Detailed cinematic English image/video prompt for this specific beat (symbolic neo-noir psychology visual, lighting, subject, framing, NO text or letters)"
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
@@ -126,22 +169,30 @@ Return ONLY valid JSON with this exact schema:
 }}
 
 STRICT RULES:
-1. Create 5 to 6 beats total. Total narration length: 45 to 70 words (around 22-32 seconds spoken).
-2. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
-3. No invented statistics, no fake studies, no unverified quotes.
-4. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language} (mix of 2 broad niche + 2 specific topic + 1 local/format tag).
-5. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
-6. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
+1. Create 5 to 6 beats total. Total narration length: 50 to 75 words (around 24-35 seconds spoken).
+2. Every beat MUST have a unique, vivid English `visual_prompt` matching that exact sentence (never repeat the same scene).
+3. `key_points` MUST have 4 to 5 sharp, self-contained points suitable for an 8-10s T1 editorial card.
+4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
+5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
+6. No invented statistics, no fake studies, no unverified quotes.
+7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
+8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
+9. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
 """
 
 
-def generate_script(api_key: str, brand: BrandKnowledge, topic: str) -> dict[str, Any]:
+def generate_script(
+    api_key: str,
+    brand: BrandKnowledge,
+    topic: str,
+    approved_pitch: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     models = discover_text_models(api_key)
     trend_brief = ""
     if models:
         trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
 
-    prompt = build_script_prompt(brand, topic, trend_brief)
+    prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch)
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -155,17 +206,20 @@ def generate_script(api_key: str, brand: BrandKnowledge, topic: str) -> dict[str
         url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
         for attempt in range(2):
             try:
-                print(f"[brain] Generating script & SEO kit with {model_name}...", flush=True)
+                print(f"[brain] Generating full package with {model_name}...", flush=True)
                 resp = _http_json(url, payload=payload, timeout=90)
                 parts = resp["candidates"][0]["content"]["parts"]
                 raw_text = "".join(p.get("text", "") for p in parts).strip()
-                if raw_text.startswith("```"):
-                    raw_text = raw_text.strip("`")
-                    if raw_text.lower().startswith("json"):
-                        raw_text = raw_text[4:].strip()
-                script = json.loads(raw_text)
+                script = _parse_json_response(raw_text)
                 if not script.get("beats") or not isinstance(script["beats"], list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
+
+                # Preserve approved pitch fields if present
+                if approved_pitch:
+                    for key in ("title", "pitch_summary", "viewer_value", "research_basis", "hook"):
+                        if approved_pitch.get(key) and not script.get(key):
+                            script[key] = approved_pitch[key]
+
                 # Normalize backward-compatible fields
                 hashtags = [str(h).strip() for h in script.get("tiktok_hashtags", []) if str(h).strip()][:5]
                 script["tiktok_hashtags"] = hashtags

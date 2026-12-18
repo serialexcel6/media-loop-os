@@ -1,4 +1,4 @@
-"""Render Engine: builds 1080x1920 vertical MP4 with modern interactive word-highlighted ASS captions."""
+"""Render Engine (Stage 2.4): T1 static card video, T3/T5 animated mixed-media 1080x1920 MP4 + karaoke ASS."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import subprocess
 from typing import Any
 
 from core.subtitles import WordTiming, align_words, group_word_chunks
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 
 
 def _format_ass_time(seconds: float) -> str:
@@ -33,7 +35,7 @@ def build_interactive_ass(
     chunks: list[list[WordTiming]],
     total_duration: float,
 ) -> None:
-    """Creates 1080x1920 safe-zone ASS file with live word-by-word highlight + clean compact header."""
+    """Creates 1080x1920 safe-zone ASS file with live word-by-word highlight (76px, WrapStyle 0)."""
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -43,20 +45,15 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: BrandTag,DejaVu Sans,26,&H009AA8C7,&H000000FF,&H00000000,&H64000000,1,0,0,0,100,100,3,0,1,2,0,8,100,100,150,1
 Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    # ASS colors are &HBBGGRR: bright gold #FFD166 -> &H0066D1FF, crisp white -> &H00FFFFFF
     active_open = r"{\c&H0066D1FF&\fscx108\fscy108}"
     active_close = r"{\c&H00FFFFFF&\fscx100\fscy100}"
 
     events: list[str] = []
-    end_all = _format_ass_time(total_duration)
-    safe_brand = _escape_ass_text(brand_label.upper()[:24])
-
     for chunk_idx, chunk in enumerate(chunks):
         next_chunk_start = chunks[chunk_idx + 1][0].start if chunk_idx + 1 < len(chunks) else total_duration
         for word_idx, word in enumerate(chunk):
@@ -85,47 +82,55 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def _render_animated_scenes_backdrop(
-    scene_images: list[Path],
+    scene_media: list[Path],
     backdrop_mp4: Path,
     total_dur: float,
 ) -> Path:
-    """Animates 9:16 images with smooth subpixel 2.5D Ken Burns + 0.45s crossfade transitions."""
+    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with 0.45s crossfades."""
     fps = 30
-    xfade_dur = 0.45 if len(scene_images) > 1 else 0.0
-    n = len(scene_images)
-    # Each clip duration adjusted so total length after (n-1) overlaps equals total_dur
+    xfade_dur = 0.45 if len(scene_media) > 1 else 0.0
+    n = len(scene_media)
     clip_dur = (total_dur + xfade_dur * (n - 1)) / n
     clip_frames = max(30, int(round(clip_dur * fps)))
 
     cmd: list[str] = ["ffmpeg", "-y"]
-    for img in scene_images:
-        cmd.extend(["-loop", "1", "-t", f"{clip_dur:.3f}", "-i", str(img)])
+    is_video_flags: list[bool] = []
+    for media in scene_media:
+        is_vid = media.suffix.lower() in VIDEO_EXTENSIONS
+        is_video_flags.append(is_vid)
+        if is_vid:
+            cmd.extend(["-stream_loop", "-1", "-t", f"{clip_dur:.3f}", "-i", str(media)])
+        else:
+            cmd.extend(["-loop", "1", "-t", f"{clip_dur:.3f}", "-i", str(media)])
 
     filter_parts: list[str] = []
     for idx in range(n):
+        if is_video_flags[idx]:
+            filter_parts.append(
+                f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+                f"crop=1080:1920,setsar=1,fps={fps},trim=duration={clip_dur:.3f},"
+                f"setpts=PTS-STARTPTS,format=yuv420p[s{idx}]"
+            )
+            continue
+
         mode = idx % 4
         if mode == 0:
-            # Smooth slow zoom-in centered
             z_expr = f"1+0.10*(on/{clip_frames})"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"
         elif mode == 1:
-            # Smooth slow zoom-out centered
             z_expr = f"1.10-0.10*(on/{clip_frames})"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"
         elif mode == 2:
-            # Subtle pan left-to-right at 1.08x zoom
             z_expr = "1.08"
             x_expr = f"(iw-iw/zoom)*(on/{clip_frames})"
             y_expr = "ih/2-(ih/zoom/2)"
         else:
-            # Subtle pan right-to-left at 1.08x zoom
             z_expr = "1.08"
             x_expr = f"(iw-iw/zoom)*(1-on/{clip_frames})"
             y_expr = "ih/2-(ih/zoom/2)"
 
-        # Upscale 2x before zoompan for buttery smooth subpixel motion (zero pixel jitter)
         filter_parts.append(
             f"[{idx}:v]scale=2160:3840:force_original_aspect_ratio=increase,"
             f"crop=2160:3840,setsar=1,"
@@ -194,7 +199,9 @@ def render_vertical_video(
     chunks = group_word_chunks(words, max_words=3, max_chars=22)
     build_interactive_ass(ass_path, brand_label, chunks, duration)
 
-    ass_filter_path = str(ass_path).replace("\\", "/").replace(":", r"\:")
+    safe_ass_tmp = Path("/tmp/medialoop_active_subs.ass")
+    shutil.copy2(ass_path, safe_ass_tmp)
+    ass_filter_path = str(safe_ass_tmp).replace("\\", "/").replace(":", r"\:")
     total_dur = duration + 0.4
 
     valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
@@ -202,7 +209,6 @@ def render_vertical_video(
         backdrop_mp4 = output_mp4.parent / "_animated_scenes_backdrop.mp4"
         _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur)
         video_input_args = ["-i", str(backdrop_mp4)]
-        # Dark cinematic scrim for crisp subtitle legibility over any generated scene
         scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.38:t=fill,"
     else:
         video_input_args = ["-f", "lavfi", "-i", f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}"]
@@ -321,18 +327,28 @@ def mix_background_music(
     bg_music: Path,
     output_mp4: Path,
     duration: float,
+    music_only: bool = False,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with auto-ducked background music (sidechaincompress + fade)."""
-    total_dur = max(1.0, duration + 0.4)
+    """Remuxes video (-c:v copy, <1s) with background music (auto-ducked if voice, or full-level if T1)."""
+    total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.0)
-    filter_complex = (
-        f"[0:a]asplit=2[voice_main][voice_sc];"
-        f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-        f"volume=0.28,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
-        f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=3.2:attack=25:release=350[bg_ducked];"
-        f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
-        f"alimiter=limit=0.95[aout]"
-    )
+
+    if music_only:
+        filter_complex = (
+            f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
+            f"volume=0.45,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0,"
+            f"alimiter=limit=0.95[aout]"
+        )
+    else:
+        filter_complex = (
+            f"[0:a]asplit=2[voice_main][voice_sc];"
+            f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
+            f"volume=0.28,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
+            f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=3.2:attack=25:release=350[bg_ducked];"
+            f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+            f"alimiter=limit=0.95[aout]"
+        )
+
     cmd = [
         "ffmpeg",
         "-y",
@@ -367,6 +383,76 @@ def mix_background_music(
     return output_mp4
 
 
+def render_t1_card_videos(
+    card_png: Path,
+    output_music_mp4: Path,
+    output_clean_mp4: Path,
+    repo_root: Path,
+    mood: str = "dark",
+    duration: float = 9.0,
+    bg_music_override: Path | None = None,
+) -> tuple[dict[str, Any], Path, str]:
+    """Renders T1 8-10s static vertical editorial card MP4 (silent clean TikTok + music YouTube/TG)."""
+    output_clean_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-loop",
+        "1",
+        "-t",
+        f"{duration:.2f}",
+        "-i",
+        str(card_png),
+        "-f",
+        "lavfi",
+        "-t",
+        f"{duration:.2f}",
+        "-i",
+        "anullsrc=r=44100:cl=stereo",
+        "-vf",
+        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,format=yuv420p",
+        "-r",
+        "30",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        "-shortest",
+        str(output_clean_mp4),
+    ]
+    subprocess.run(cmd, check=True)
+
+    if bg_music_override and bg_music_override.is_file():
+        bg_path, track_name = bg_music_override, bg_music_override.stem
+    else:
+        bg_path, track_name = pick_background_music(repo_root, mood)
+
+    if bg_path:
+        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=True)
+        qa = verify_render_qa(output_music_mp4, expected_duration=duration)
+        qa["music_track"] = track_name
+    else:
+        shutil.copy2(output_clean_mp4, output_music_mp4)
+        qa = verify_render_qa(output_music_mp4, expected_duration=duration)
+        qa["music_track"] = ""
+
+    qa["subtitle_method"] = "t1_card"
+    qa["subtitle_chunks"] = 0
+    qa["music_mood"] = mood
+    qa["tier"] = "t1"
+    return qa, output_clean_mp4, track_name
+
+
 def render_hybrid_videos(
     audio_wav: Path,
     output_music_mp4: Path,
@@ -399,7 +485,7 @@ def render_hybrid_videos(
         bg_path, track_name = pick_background_music(repo_root, mood)
 
     if bg_path:
-        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration)
+        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=False)
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["subtitle_method"] = qa_clean["subtitle_method"]
         qa["subtitle_chunks"] = qa_clean["subtitle_chunks"]

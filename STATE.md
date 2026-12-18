@@ -1,14 +1,14 @@
-# Current Project State (Checkpoint)
+# MediaLoop OS — Project State
 
-- **Last Updated:** 2026-12-18
-- **Current Stage:** Stage 2.2 (Unified) — Phase 1 Auto-Publishing + Structured Google Drive + Selective Platform Retry
-- **Active Brand Workspace:** `brands/channel-01-uk` (Ukrainian, niche TBD)
-
-## Completed
-- [x] Stage 0: Render Benchmark & Gemini TTS Ukrainian voices (`Charon`, `Kore`).
-- [x] Stage 1: End-to-end Vertical Slice + Cloudflare Worker (`media-loop-os-hub`), D1 (`media-loop-os-db`), `07:00` Morning Page, Telegram Webhook.
-- [x] Stage 2.1: Pure Ukrainian Gemini TTS, `faster-whisper` interactive word-level subtitles, non-clipped header, `gemini-3.8-flash` priority, 3x Telegram `502` retry.
-- [x] Stage 2.2 Live Verified Parts: Telegram Channel auto-publish + Google Drive OAuth upload.
-
-## In Progress
-- [ ] Stage 2.2 Final Verification: Cloudflare `403` User-Agent fix for D1 sync, structured Google Drive tree (`01-BACKUPS`..`05-ARCHIVE`) + readable filenames, YouTube Shorts live upload, uncompressed `sendDocument` TikTok master, and per-platform `🔁 Повторить` buttons.
+- **Active Stage:** Stage 2.4 (Fast Research-Backed Worker Pitch + T1/T2/T3/T5 Production Ladder)
+- **Repository:** `serialexcel6/media-loop-os` (Public Serverless, $0)
+- **Last Verified Live:** 2026-12-18 (Stages 0–2.3 deployed & verified; Stage 2.4 packaged & locally QA-tested)
+- **Production Ladder:**
+  - **T1:** 9s static vertical editorial card (1080x1920) + Drive music (no voiceover; YT Shorts, TG, TikTok).
+  - **T2:** 5–7 slide Carousel (1080x1350; TG native album + Drive folder/SEO kit for TikTok/IG; skips YouTube).
+  - **T3:** Basic 25–40s auto-video (Gemini TTS + 76px wrapped karaoke captions + Drive auto-ducked music + Cloudflare FLUX 2.5D Ken Burns scenes).
+  - **T4:** Advanced 40–60s auto-edit (planned Stage 3–4).
+  - **T5:** Flagship Studio via Google Flow (`flow-inbox/<job_id>/` + Shot List + Assemble mixed images/Veo clips).
+- **Next Milestones:**
+  - Stage 3: Scheduled Signals & Topic Research into `07:00` Morning Page.
+  - Stage 4: Analytics Loop (YouTube + Telegram metrics → KV 24h cache + D1 + Google Sheets + weekly LOOP feedback).
