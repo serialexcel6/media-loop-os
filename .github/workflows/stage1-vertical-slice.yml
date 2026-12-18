@@ -19,27 +19,16 @@ on:
         options:
           - Charon
           - Kore
-
-permissions:
-  contents: write
+      job_id:
+        description: "Optional job ID from Worker"
+        required: false
+        default: ""
 
 jobs:
   vertical-slice:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Unpack stage2-1-quality.zip if present
-        run: |
-          if [ -f "stage2-1-quality.zip" ]; then
-            unzip -o stage2-1-quality.zip
-            git rm -f stage2-1-quality.zip
-            git config user.name "media-loop-os[bot]"
-            git config user.email "bot@media-loop-os.local"
-            git add core STATE.md
-            git commit -m "feat(stage2.1): pure TTS, interactive word subtitles, and Telegram retry" || true
-            git push
-          fi
 
       - uses: actions/setup-python@v5
         with:
@@ -51,16 +40,22 @@ jobs:
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
           pip install --quiet faster-whisper || echo "faster-whisper skipped; using fallback"
 
-      - name: Run MediaLoop OS Vertical Slice
+      - name: Run MediaLoop OS Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           INPUT_BRAND: ${{ inputs.brand }}
           INPUT_TOPIC: ${{ inputs.topic }}
           INPUT_VOICE: ${{ inputs.voice }}
+          INPUT_JOB_ID: ${{ inputs.job_id }}
         run: |
-          python -u -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE"
+          python -u -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE" --job-id "$INPUT_JOB_ID"
 
       - name: Upload build artifacts
         if: always()
