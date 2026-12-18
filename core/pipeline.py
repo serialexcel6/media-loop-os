@@ -270,19 +270,40 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     video_meta = json.loads(job.get("video_meta_json") or "{}")
     brand = load_brand(repo_root, brand_slug)
 
-    audio_file_id = str(video_meta.get("audio_file_id") or "")
-    scenes_folder_id = str(video_meta.get("scenes_folder_id") or "")
-    if not audio_file_id or not scenes_folder_id:
-        send_alert(
-            tg_token,
-            tg_chat,
-            f"⚠️ Для Job {job_id} на Google Диске нет сохранённых исходников сцен/голоса (ролик создан до обновления) — используй 🔄 Перегенерировать.",
-        )
-        return 1
-
     g_token = get_google_access_token()
     if not g_token:
         raise RuntimeError("Missing Google OAuth token for repair")
+
+    audio_file_id = str(video_meta.get("audio_file_id") or "")
+    scenes_folder_id = str(video_meta.get("scenes_folder_id") or "")
+    if not scenes_folder_id or not audio_file_id:
+        from core.gdrive import ensure_project_tree, list_files_in_folder
+        tree = ensure_project_tree(g_token, brand_slug)
+        src_files = list_files_in_folder(g_token, tree["sources_month"])
+        readable_base = make_readable_basename(str(script.get("title", "")), job_id)
+        for sf in src_files:
+            nm = str(sf.get("name") or "")
+            if not scenes_folder_id and nm == f"{readable_base} [Scenes]":
+                scenes_folder_id = str(sf.get("id") or "")
+            if not audio_file_id and nm == f"{readable_base}.wav":
+                audio_file_id = str(sf.get("id") or "")
+        # Fallback: also check flow-inbox/<job_id> for T5 jobs
+        if not scenes_folder_id and str(video_meta.get("tier") or "").lower() == "t5":
+            from core.gdrive import ensure_flow_inbox_folder
+            fi = ensure_flow_inbox_folder(g_token, brand_slug, job_id)
+            if fi and fi.get("id"):
+                scenes_folder_id = str(fi["id"])
+
+    repair_voice_name_pre = str(video_meta.get("repair_voice_name") or "").strip()
+    repair_voice_style_pre = str(video_meta.get("repair_voice_style") or "").strip()
+    need_old_audio = not (repair_voice_name_pre or repair_voice_style_pre)
+    if not scenes_folder_id or (need_old_audio and not audio_file_id):
+        send_alert(
+            tg_token,
+            tg_chat,
+            f"⚠️ Для Job {job_id} на Google Диске не найдена папка сцен — используй 🔄 Перегенерировать.",
+        )
+        return 1
 
     audio_wav = out_dir / f"{job_id}_voice.wav"
     repair_voice_name = str(video_meta.get("repair_voice_name") or "").strip()
@@ -756,6 +777,10 @@ def main() -> int:
                     qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
                 if drive_info.get("tiktok_webViewLink"):
                     qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+                if drive_info.get("audio_file_id"):
+                    qa_info["audio_file_id"] = drive_info["audio_file_id"]
+                if drive_info.get("scenes_folder_id"):
+                    qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
         except Exception as exc:
             print(f"[pipeline] Google Drive upload warning (continuing): {exc}", flush=True)
 
