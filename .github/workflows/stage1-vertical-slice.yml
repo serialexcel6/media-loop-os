@@ -29,22 +29,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unpack stage1-bundle.zip if present
+      - name: Unpack stage2-1-quality.zip if present
         run: |
-          if [ -f "stage1-bundle.zip" ]; then
-            unzip -o stage1-bundle.zip
-            git rm -f stage1-bundle.zip
+          if [ -f "stage2-1-quality.zip" ]; then
+            unzip -o stage2-1-quality.zip
+            git rm -f stage2-1-quality.zip
             git config user.name "media-loop-os[bot]"
             git config user.email "bot@media-loop-os.local"
-            git add core STATE.md brands/channel-01-uk/voice.md
-            git commit -m "feat(stage1): unpack core vertical slice pipeline" || true
+            git add core STATE.md
+            git commit -m "feat(stage2.1): pure TTS, interactive word subtitles, and Telegram retry" || true
             git push
           fi
 
-      - name: Install FFmpeg and Cyrillic fonts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg, Cyrillic fonts, and faster-whisper
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install --quiet faster-whisper || echo "faster-whisper skipped; using fallback"
 
       - name: Run MediaLoop OS Vertical Slice
         env:
@@ -55,7 +60,7 @@ jobs:
           INPUT_TOPIC: ${{ inputs.topic }}
           INPUT_VOICE: ${{ inputs.voice }}
         run: |
-          python3 -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE"
+          python -u -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE"
 
       - name: Upload build artifacts
         if: always()
