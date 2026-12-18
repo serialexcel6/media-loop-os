@@ -1,45 +1,45 @@
-name: Stage 1 — Vertical Slice
+name: Stage 1 — MediaLoop OS Vertical Slice
 
 on:
   workflow_dispatch:
     inputs:
       brand:
-        description: "Brand folder under brands/"
-        required: true
+        description: "Brand slug"
+        required: false
         default: "channel-01-uk"
+        type: string
       topic:
         description: "Video topic"
-        required: true
-        default: "Чому мозок уникає важливих рішень і як це зламати за 2 хвилини"
+        required: false
+        default: "Чому мозок уникає важливих рішень"
+        type: string
       voice:
         description: "Gemini TTS voice"
-        required: true
-        type: choice
+        required: false
         default: "Charon"
-        options:
-          - Charon
-          - Kore
+        type: string
       job_id:
-        description: "Optional job ID from Worker"
+        description: "Job ID from Cloudflare Worker"
         required: false
         default: ""
+        type: string
+      mode:
+        description: "Pipeline mode: pitch, render, remix_music, full"
+        required: false
+        default: "full"
+        type: string
 
 jobs:
   vertical-slice:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Install FFmpeg, Cyrillic fonts, and faster-whisper
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install --quiet faster-whisper || echo "faster-whisper skipped; using fallback"
-
+      - name: Install dependencies
+        if: inputs.mode != 'pitch' && inputs.mode != 'remix_music'
+        run: pip install --quiet faster-whisper
       - name: Run MediaLoop OS Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -50,17 +50,11 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           INPUT_BRAND: ${{ inputs.brand }}
           INPUT_TOPIC: ${{ inputs.topic }}
           INPUT_VOICE: ${{ inputs.voice }}
           INPUT_JOB_ID: ${{ inputs.job_id }}
-        run: |
-          python -u -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE" --job-id "$INPUT_JOB_ID"
-
-      - name: Upload build artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: stage1-vertical-slice
-          path: build/
-          if-no-files-found: ignore
+          INPUT_MODE: ${{ inputs.mode }}
+        run: python3 -u -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE" --job-id "$INPUT_JOB_ID" --mode "$INPUT_MODE"
