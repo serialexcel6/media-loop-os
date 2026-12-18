@@ -39,6 +39,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
           TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
         run: |
           python3 - << 'EOF'
@@ -86,7 +87,7 @@ jobs:
               "TELEGRAM_WEBHOOK_SECRET": webhook_secret,
               "GH_DISPATCH_TOKEN": os.environ["GH_DISPATCH_TOKEN"].strip(),
           }
-          for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET"):
+                    for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY"):
               val = os.environ.get(opt, "").strip()
               if val:
                   secret_values[opt] = val
