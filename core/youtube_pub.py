@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -17,9 +18,7 @@ def upload_youtube_short(
     privacy_status: str = "unlisted",
 ) -> dict[str, str]:
     """Uploads an MP4 to YouTube Shorts and returns {'video_id', 'url'}."""
-    clean_title = title.strip()[:95]
-    if "#shorts" not in clean_title.lower():
-        clean_title = f"{clean_title[:87]} #Shorts".strip()
+    clean_title = re.sub(r"\s*#shorts\b", "", title.strip(), flags=re.IGNORECASE).strip()[:100]
 
     clean_tags = [t.lstrip("#").strip() for t in tags if t.strip()][:10]
     metadata = {

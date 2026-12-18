@@ -67,7 +67,8 @@ def main() -> int:
     readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
 
     master_mp4: Path | None = None
-    g_token = get_google_access_token()
+    g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
+    yt_token = get_google_access_token("YOUTUBE_REFRESH_TOKEN") or g_token
     if g_token and drive_file_id:
         master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
 
@@ -91,13 +92,13 @@ def main() -> int:
 
     # 2. YouTube Shorts
     if only in ("all", "youtube"):
-        if g_token and master_mp4:
+        if yt_token and master_mp4:
             try:
-                yt_title = script.get("youtube_title") or script.get("title") or "Short #Shorts"
+                yt_title = script.get("youtube_title") or script.get("title") or "Video"
                 yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
                 yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
                 yt_info = upload_youtube_short(
-                    access_token=g_token,
+                    access_token=yt_token,
                     video_path=master_mp4,
                     title=yt_title,
                     description=yt_desc,
@@ -116,11 +117,11 @@ def main() -> int:
             send_tiktok_publish_kit(
                 bot_token=tg_token,
                 chat_id=tg_chat,
-                video_path=master_mp4,
                 script=script,
                 job_id=job_id,
+                drive_url=drive_url,
             )
-            published_targets.append("✅ TikTok Publish Kit (оригинал файлом + SEO/музыка)")
+            published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
         except Exception as exc:
             errors.append(("tt", f"TikTok Kit: {exc}"))
 

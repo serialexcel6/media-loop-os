@@ -117,7 +117,7 @@ Return ONLY valid JSON with this exact schema:
     "mood": "Short mood description in {brand.language}",
     "volume_pct": "5-8%"
   }},
-  "youtube_title": "Searchable YouTube Shorts title in {brand.language} ending with #Shorts (max 95 chars)",
+  "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts hashtag (max 95 chars)",
   "youtube_description": "2-3 sentence searchable YouTube Shorts description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English checking rules.md and the 8 Loop Interruption triggers",

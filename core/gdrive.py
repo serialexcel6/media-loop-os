@@ -35,11 +35,11 @@ def make_readable_basename(title: str, job_id: str) -> str:
     return f"{date_prefix} — {safe_title}"
 
 
-def get_google_access_token() -> str | None:
-    """Exchanges GOOGLE_REFRESH_TOKEN for a fresh OAuth2 access token. Returns None if not configured."""
+def get_google_access_token(refresh_token_env: str = "GOOGLE_REFRESH_TOKEN") -> str | None:
+    """Exchanges a Google OAuth2 refresh token env var for a fresh access token. Returns None if not configured."""
     client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
     client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
-    refresh_token = os.environ.get("GOOGLE_REFRESH_TOKEN", "").strip()
+    refresh_token = os.environ.get(refresh_token_env, "").strip()
     if not (client_id and client_secret and refresh_token):
         return None
 

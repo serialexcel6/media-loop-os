@@ -159,20 +159,11 @@ def publish_video_to_channel(
 def send_tiktok_publish_kit(
     bot_token: str,
     chat_id: str,
-    video_path: Path | None,
     script: dict[str, Any],
     job_id: str,
+    drive_url: str = "",
 ) -> None:
-    """Sends uncompressed master MP4 via sendDocument + 1-tap copy TikTok SEO description, 5 hashtags, and music."""
-    if video_path and video_path.is_file():
-        doc_fields = {
-            "chat_id": str(chat_id),
-            "caption": f"📦 Оригинал без сжатия для TikTok ({video_path.name})",
-        }
-        body, content_type = _encode_multipart(doc_fields, "document", video_path, "video/mp4")
-        url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
-        _post_with_retry(url, body, content_type, timeout=180, label="sendDocument")
-
+    """Sends TikTok Publish Kit with clickable Google Drive link, 1-tap copy SEO + 5 hashtags, and music."""
     seo_text = (script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
     hashtags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or [])
     copy_block = f"{seo_text}\n\n{hashtags}".strip()
@@ -182,11 +173,21 @@ def send_tiktok_publish_kit(
     mood = music.get("mood") or "спокойный, интеллектуальный"
     vol = music.get("volume_pct") or "5-8%"
 
+    drive_block = (
+        f"<b>1. 📁 Видео-оригинал (скачать для TikTok):</b>\n"
+        f"<a href=\"{html.escape(drive_url)}\">Открыть на Google Drive</a>\n\n"
+        if drive_url
+        else ""
+    )
+    step_desc = "2" if drive_url else "1"
+    step_music = "3" if drive_url else "2"
+
     msg = (
         f"📱 <b>TikTok Publish Kit</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
-        f"<b>1. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
+        f"{drive_block}"
+        f"<b>{step_desc}. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
         f"<pre>{html.escape(copy_block)}</pre>\n\n"
-        f"<b>2. 🎵 Музыка для TikTok:</b>\n"
+        f"<b>{step_music}. 🎵 Музыка для TikTok:</b>\n"
         f"• Трек: <code>{html.escape(str(track))}</code>\n"
         f"• Настроение: {html.escape(str(mood))}\n"
         f"• Громкость под голос: {html.escape(str(vol))}"
