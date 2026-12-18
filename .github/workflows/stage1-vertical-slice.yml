@@ -1,45 +1,55 @@
-name: Stage 1 — MediaLoop OS Vertical Slice
+name: Stage 1 — Vertical Slice Render
 
 on:
   workflow_dispatch:
     inputs:
       brand:
         description: "Brand slug"
-        required: false
+        required: true
         default: "channel-01-uk"
-        type: string
       topic:
-        description: "Video topic"
+        description: "Topic"
         required: false
-        default: "Чому мозок уникає важливих рішень"
-        type: string
+        default: ""
       voice:
         description: "Gemini TTS voice"
         required: false
         default: "Charon"
-        type: string
       job_id:
-        description: "Job ID from Cloudflare Worker"
+        description: "Job ID from Worker"
         required: false
         default: ""
-        type: string
       mode:
-        description: "Pipeline mode: pitch, render, remix_music, full"
+        description: "pitch | render | remix_music | t5_kit | t5_assemble | full"
         required: false
         default: "full"
-        type: string
+      tier:
+        description: "t1 | t2 | t3 | t5"
+        required: false
+        default: "t3"
 
 jobs:
-  vertical-slice:
+  render:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Install dependencies
-        if: inputs.mode != 'pitch' && inputs.mode != 'remix_music'
-        run: pip install --quiet faster-whisper
+          python-version: "3.11"
+      - name: Install system & Python dependencies
+        run: |
+          MODE="${{ github.event.inputs.mode || 'full' }}"
+          TIER="${{ github.event.inputs.tier || 't3' }}"
+          if [ "$MODE" != "pitch" ] && [ "$MODE" != "t5_kit" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          fi
+          if [ "$TIER" = "t1" ] || [ "$TIER" = "t2" ]; then
+            pip install -q pillow
+          fi
+          if [ "$MODE" != "pitch" ] && [ "$MODE" != "remix_music" ] && [ "$MODE" != "t5_kit" ] && [ "$TIER" != "t1" ] && [ "$TIER" != "t2" ]; then
+            pip install -q faster-whisper
+          fi
       - name: Run MediaLoop OS Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -52,9 +62,12 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          INPUT_BRAND: ${{ inputs.brand }}
-          INPUT_TOPIC: ${{ inputs.topic }}
-          INPUT_VOICE: ${{ inputs.voice }}
-          INPUT_JOB_ID: ${{ inputs.job_id }}
-          INPUT_MODE: ${{ inputs.mode }}
-        run: python3 -u -m core.pipeline --brand "$INPUT_BRAND" --topic "$INPUT_TOPIC" --voice "$INPUT_VOICE" --job-id "$INPUT_JOB_ID" --mode "$INPUT_MODE"
+        run: |
+          python3 -m core.pipeline --brand "${{ github.event.inputs.brand || 'channel-01-uk' }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Charon' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
+      - name: Notify Telegram on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=⚠️ Ошибка рендера (Job: ${{ github.event.inputs.job_id }}). Логи: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
