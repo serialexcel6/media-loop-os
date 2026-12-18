@@ -250,7 +250,7 @@ async function handleCommand(env, chatId, text) {
     const msg = [
       "📁 <b>Быстрые ссылки и папки проекта</b>",
       "",
-      `• <a href="https://github.com/${owner}/${repo}/tree/main/assets/music">🎵 Папка музыки (GitHub assets/music)</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">🎵 Музыка и медиа (Google Drive → MediaLoop-OS/03-SOURCES/music/)</a>`,
       `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (логи и запуски)</a>`,
       `• <a href="https://drive.google.com/drive/my-drive">☁️ Google Drive (MediaLoop-OS/)</a>`,
       "",

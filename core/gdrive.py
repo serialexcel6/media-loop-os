@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import random
 import re
 import urllib.error
 import urllib.parse
@@ -116,6 +117,12 @@ def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
 
     sources_brand = ensure_folder(access_token, brand_slug, parent_id=top_ids["03-SOURCES"])
     top_ids["sources_month"] = ensure_folder(access_token, month_folder, parent_id=sources_brand)
+
+    music_root = ensure_folder(access_token, "music", parent_id=top_ids["03-SOURCES"])
+    top_ids["music_root"] = music_root
+    for mood_name in ("dark", "calm", "tension"):
+        top_ids[f"music_{mood_name}"] = ensure_folder(access_token, mood_name, parent_id=music_root)
+    top_ids["flow_inbox"] = ensure_folder(access_token, "flow-inbox", parent_id=top_ids["03-SOURCES"])
     return top_ids
 
 
@@ -227,3 +234,63 @@ def download_file(access_token: str, file_id: str, dest_path: Path) -> Path:
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Google Drive download HTTP {exc.code}: {err[:400]}") from exc
+
+
+AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
+
+
+def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, str]]:
+    """Lists non-folder files inside a Google Drive folder (requires drive.readonly for manual uploads)."""
+    q = f"'{folder_id}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false"
+    params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType)", "pageSize": "100"})
+    res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{params}")
+    return list(res.get("files", []))
+
+
+def pick_and_download_drive_music(
+    access_token: str,
+    brand_slug: str,
+    mood: str,
+    dest_dir: Path,
+) -> tuple[Path | None, str]:
+    """Ensures music/{dark,calm,tension} folders exist and downloads a random royalty-free audio file."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    clean_mood = (mood or "dark").strip().lower()
+    if clean_mood not in ("dark", "calm", "tension"):
+        clean_mood = "dark"
+
+    search_order = [
+        tree[f"music_{clean_mood}"],
+        tree["music_root"],
+        tree["music_dark"],
+        tree["music_calm"],
+        tree["music_tension"],
+    ]
+    seen_ids: set[str] = set()
+    candidates: list[dict[str, str]] = []
+    for fid in search_order:
+        if fid in seen_ids:
+            continue
+        seen_ids.add(fid)
+        files = list_files_in_folder(access_token, fid)
+        audio_files = [
+            f for f in files
+            if str(f.get("name", "")).lower().endswith(AUDIO_EXTS)
+            or str(f.get("mimeType", "")).startswith("audio/")
+        ]
+        if audio_files:
+            candidates = audio_files
+            break
+
+    if not candidates:
+        print("[gdrive] No music tracks found in MediaLoop-OS/03-SOURCES/music/ yet.", flush=True)
+        return None, ""
+
+    chosen = random.choice(candidates)
+    name = str(chosen["name"])
+    dest_path = dest_dir / sanitize_filename(name, fallback="bg_music.mp3")
+    if not dest_path.suffix:
+        dest_path = dest_path.with_suffix(".mp3")
+    download_file(access_token, str(chosen["id"]), dest_path)
+    print(f"[gdrive] Selected Drive music track ({clean_mood}): {name}", flush=True)
+    return dest_path, Path(name).stem

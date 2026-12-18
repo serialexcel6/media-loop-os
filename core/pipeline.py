@@ -16,7 +16,7 @@ import wave
 
 from core.brand_loader import load_brand
 from core.brain import generate_script
-from core.gdrive import get_google_access_token, make_readable_basename, upload_job_bundle
+from core.gdrive import get_google_access_token, make_readable_basename, pick_and_download_drive_music, upload_job_bundle
 from core.render import render_hybrid_videos
 from core.telegram_handoff import send_alert, send_video_for_approval
 from core.tts import synthesize_voiceover
@@ -163,6 +163,22 @@ def main() -> int:
         audio_wav = out_dir / f"{job_id}_voice.wav"
         _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav)
 
+    g_token = None
+    drive_music_path: Path | None = None
+    if not args.dry_run:
+        try:
+            g_token = g_token or get_google_access_token()
+            if g_token:
+                mood = str(script.get("music_mood") or "dark")
+                drive_music_path, _ = pick_and_download_drive_music(
+                    access_token=g_token,
+                    brand_slug=brand.slug,
+                    mood=mood,
+                    dest_dir=out_dir / "bg_music",
+                )
+        except Exception as exc:
+            print(f"[pipeline] Drive music lookup warning (continuing): {exc}", flush=True)
+
     readable_name = make_readable_basename(str(script.get("title", "")), job_id)
     output_mp4 = out_dir / f"{readable_name}.mp4"
     output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
@@ -176,6 +192,7 @@ def main() -> int:
         duration=duration,
         repo_root=repo_root,
         allow_whisper=not args.dry_run,
+        bg_music_override=drive_music_path,
     )
     qa_info["readable_filename"] = output_mp4.name
     print(f"[pipeline] Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
