@@ -127,7 +127,7 @@ async function callGeminiPitch(apiKey, brand, topic, isRepitch = false) {
     `Topic: "${topic}"`,
     angleNote,
     "",
-    "Use Google Search to ground the pitch in a REAL psychological mechanism, cognitive effect, or peer-reviewed concept (NEVER invent studies or fake numbers).",
+    "Ground the pitch in a REAL psychological mechanism, cognitive effect, or peer-reviewed concept (NEVER invent studies or fake numbers).",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
     `  "title": "Compelling short title in ${lang} (max 52 chars)",`,
@@ -140,84 +140,110 @@ async function callGeminiPitch(apiKey, brand, topic, isRepitch = false) {
     "}",
   ].join("\n");
 
-  for (const model of GEMINI_PITCH_MODELS) {
+  const attempts = [
+    { model: "gemini-3.8-flash", useSearch: true },
+    { model: "gemini-flash-latest", useSearch: true },
+    { model: "gemini-flash-latest", useSearch: false },
+    { model: "gemini-3.5-flash-lite", useSearch: false },
+  ];
+  let lastErr = "";
+
+  for (const { model, useSearch } of attempts) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    for (const useSearch of [true, false]) {
-      const payload = {
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: isRepitch ? 0.85 : 0.6 },
-      };
-      if (useSearch) {
-        payload.tools = [{ google_search: {} }];
-      } else {
-        payload.generationConfig.responseMimeType = "application/json";
+    const payload = {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: isRepitch ? 0.85 : 0.6 },
+    };
+    if (useSearch) {
+      payload.tools = [{ google_search: {} }];
+    } else {
+      payload.generationConfig.responseMimeType = "application/json";
+    }
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(14000),
+      });
+      if (!res.ok) {
+        lastErr = `${model} HTTP ${res.status}`;
+        continue;
       }
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) continue;
-        const data = await res.json();
-        const parts = data?.candidates?.[0]?.content?.parts || [];
-        const rawText = parts.map((p) => p.text || "").join("").trim();
-        if (!rawText) continue;
-        const parsed = parseJsonBlock(rawText);
-        if (parsed && parsed.title && parsed.viewer_value) {
-          parsed._worker_pitch = true;
-          parsed._model = model;
-          parsed._has_live_research = useSearch;
-          return parsed;
-        }
-      } catch (err) {
-        console.error(`[pitch:${model}] search=${useSearch} error:`, String(err));
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const rawText = parts.map((p) => p.text || "").join("").trim();
+      if (!rawText) {
+        lastErr = `${model} empty response`;
+        continue;
       }
+      const parsed = parseJsonBlock(rawText);
+      if (parsed && parsed.title && parsed.viewer_value) {
+        parsed._worker_pitch = true;
+        parsed._model = model;
+        parsed._has_live_research = useSearch;
+        return { pitch: parsed, error: "" };
+      }
+      lastErr = `${model} missing fields`;
+    } catch (err) {
+      lastErr = `${model}: ${String(err).slice(0, 120)}`;
+      console.error(`[pitch:${model}] search=${useSearch} error:`, lastErr);
     }
   }
-  return null;
+  return { pitch: null, error: lastErr || "Gemini timeout" };
 }
 
 async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, isRepitch = false) {
-  const pitch = await callGeminiPitch(env.GEMINI_API_KEY, brand, topic, isRepitch);
-  if (!pitch) {
-    // Seamless fallback to GitHub Actions pitch if Gemini call fails
-    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
-      brand,
-      topic,
-      voice,
-      job_id: jobId,
-      mode: "pitch",
-      tier: "t3",
-    });
-    if (!dispatch.ok) {
+  try {
+    const { pitch, error } = await callGeminiPitch(env.GEMINI_API_KEY, brand, topic, isRepitch);
+    if (!pitch) {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: `⚠️ Не удалось подготовить питч: ${dispatch.error}`,
+        text: `⏳ Gemini в Worker не ответил быстро (${error}) — переключил питч на резервный GitHub Actions (Job: ${jobId})...`,
       });
+      const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+        brand,
+        topic,
+        voice,
+        job_id: jobId,
+        mode: "pitch",
+        tier: "t3",
+      });
+      if (!dispatch.ok) {
+        await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+          chat_id: chatId,
+          text: `⚠️ Не удалось подготовить питч: ${dispatch.error}`,
+        });
+      }
+      return;
     }
-    return;
+
+    const tgResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: formatPitchCardHtml(jobId, brand, pitch),
+      parse_mode: "HTML",
+      reply_markup: buildPitchKeyboard(jobId),
+    });
+    const msgId = tgResp?.result?.message_id || null;
+
+    await env.DB.prepare(
+      `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
+       VALUES (?, ?, ?, ?, 'pending_pitch', ?, ?, '{}', datetime('now'))
+       ON CONFLICT(job_id) DO UPDATE SET
+         status = 'pending_pitch',
+         telegram_message_id = excluded.telegram_message_id,
+         script_json = excluded.script_json,
+         updated_at = datetime('now')`
+    )
+      .bind(jobId, brand, topic, voice, msgId, JSON.stringify(pitch))
+      .run();
+  } catch (fatal) {
+    console.error("[runFastWorkerPitch] fatal:", String(fatal));
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: `⚠️ Ошибка при подготовке питча (Job: ${jobId}): ${String(fatal).slice(0, 200)}`,
+    });
   }
-
-  const tgResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-    chat_id: chatId,
-    text: formatPitchCardHtml(jobId, brand, pitch),
-    parse_mode: "HTML",
-    reply_markup: buildPitchKeyboard(jobId),
-  });
-  const msgId = tgResp?.result?.message_id || null;
-
-  await env.DB.prepare(
-    `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
-     VALUES (?, ?, ?, ?, 'pending_pitch', ?, ?, '{}', datetime('now'))
-     ON CONFLICT(job_id) DO UPDATE SET
-       status = 'pending_pitch',
-       telegram_message_id = excluded.telegram_message_id,
-       script_json = excluded.script_json,
-       updated_at = datetime('now')`
-  )
-    .bind(jobId, brand, topic, voice, msgId, JSON.stringify(pitch))
-    .run();
 }
 
 function formatTikTokKitHtml(jobId, script) {
@@ -244,18 +270,19 @@ const MAIN_REPLY_KEYBOARD = {
   keyboard: [
     [{ text: "🎬 Новый ролик" }, { text: "📋 Статус" }],
     [{ text: "📊 Лимиты" }, { text: "☀️ Morning Page" }],
-    [{ text: "📁 Папки и музыка" }, { text: "❓ Помощь" }],
+    [{ text: "📁 Папки и музыка" }, { text: "🙈 Скрыть меню" }],
   ],
   resize_keyboard: true,
-  is_persistent: true,
+  is_persistent: false,
 };
 
 const BOT_MENU_COMMANDS = [
+  { command: "menu", description: "Открыть панель кнопок" },
   { command: "new", description: "Создать контент: /new <тема>" },
   { command: "status", description: "Статус очереди и последние задачи" },
   { command: "limits", description: "Лимиты и квоты всех сервисов" },
   { command: "morning", description: "Показать Morning Page сейчас" },
-  { command: "help", description: "Меню и список команд" },
+  { command: "help", description: "Помощь и список команд" },
 ];
 
 /**
@@ -353,7 +380,17 @@ async function buildMorningPage(env) {
 async function handleCommand(env, ctx, chatId, text) {
   const trimmed = text.trim();
 
-  if (trimmed === "/start" || trimmed === "/help" || trimmed === "❓ Помощь") {
+  if (trimmed === "🙈 Скрыть меню") {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: "Меню скрыто. Чтобы вернуть кнопки — нажми <b>≡ Меню → /menu</b> внизу слева.",
+      parse_mode: "HTML",
+      reply_markup: { remove_keyboard: true },
+    });
+    return;
+  }
+
+  if (trimmed === "/start" || trimmed === "/help" || trimmed === "/menu" || trimmed === "❓ Помощь") {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: BOT_MENU_COMMANDS });
     const help = [
       "🎛 <b>MediaLoop OS — Пульт управления</b>",
