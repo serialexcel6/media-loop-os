@@ -103,6 +103,7 @@ def build_script_prompt(
     topic: str,
     trend_brief: str,
     approved_pitch: dict[str, Any] | None = None,
+    tier: str = "t3",
 ) -> str:
     trend_section = (
         f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
@@ -169,7 +170,7 @@ Return ONLY valid JSON with this exact schema:
 }}
 
 STRICT RULES:
-1. Create 5 to 6 beats total. Total narration length: 50 to 75 words (around 24-35 seconds spoken).
+1. {"Create 8 to 10 deep analytical beats total. Total narration length: 95 to 125 words (around 42-55 seconds spoken), diving deeper into the psychological mechanism and real-world example." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 75 words (around 24-35 seconds spoken)."}
 2. Every beat MUST have a unique, vivid English `visual_prompt` matching that exact sentence (never repeat the same scene).
 3. `key_points` MUST have 4 to 5 sharp, self-contained points suitable for an 8-10s T1 editorial card.
 4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
@@ -186,13 +187,14 @@ def generate_script(
     brand: BrandKnowledge,
     topic: str,
     approved_pitch: dict[str, Any] | None = None,
+    tier: str = "t3",
 ) -> dict[str, Any]:
     models = discover_text_models(api_key)
     trend_brief = ""
     if models:
         trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
 
-    prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch)
+    prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier)
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {

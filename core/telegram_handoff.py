@@ -151,16 +151,17 @@ def send_pitch_for_approval(
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "🖼 T1 Карточка (8–10с)", "callback_data": f"tier_t1:{job_id}"},
+                {"text": "🖼 T1 Карточка", "callback_data": f"tier_t1:{job_id}"},
                 {"text": "🎠 T2 Карусель", "callback_data": f"tier_t2:{job_id}"},
             ],
             [
                 {"text": "🎬 T3 Авто-видео", "callback_data": f"tier_t3:{job_id}"},
-                {"text": "🔥 T5 Google Flow", "callback_data": f"tier_t5:{job_id}"},
+                {"text": "🎞 T4 Про-монтаж", "callback_data": f"tier_t4:{job_id}"},
             ],
             [
-                {"text": "🔄 Другой угол", "callback_data": f"repitch:{job_id}"},
-                {"text": "❌ Отмена", "callback_data": f"skip:{job_id}"},
+                {"text": "🔥 T5 Google Flow", "callback_data": f"tier_t5:{job_id}"},
+                {"text": "🔄 Угол", "callback_data": f"repitch:{job_id}"},
+                {"text": "❌", "callback_data": f"skip:{job_id}"},
             ],
         ]
     }

@@ -85,6 +85,7 @@ def _render_animated_scenes_backdrop(
     scene_media: list[Path],
     backdrop_mp4: Path,
     total_dur: float,
+    cinematic_grade: bool = False,
 ) -> Path:
     """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with 0.45s crossfades."""
     fps = 30
@@ -141,15 +142,21 @@ def _render_animated_scenes_backdrop(
     if n == 1:
         final_v = "[s0]"
     else:
+        transitions = ("fade", "smoothleft", "dissolve", "smoothright") if cinematic_grade else ("fade",)
         prev = "s0"
         for idx in range(1, n):
             offset = max(0.1, idx * (clip_dur - xfade_dur))
             out_lbl = f"x{idx}"
+            tr = transitions[(idx - 1) % len(transitions)]
             filter_parts.append(
-                f"[{prev}][s{idx}]xfade=transition=fade:duration={xfade_dur:.2f}:offset={offset:.3f}[{out_lbl}]"
+                f"[{prev}][s{idx}]xfade=transition={tr}:duration={xfade_dur:.2f}:offset={offset:.3f}[{out_lbl}]"
             )
             prev = out_lbl
-        final_v = f"[{prev}]"
+        if cinematic_grade:
+            filter_parts.append(f"[{prev}]eq=contrast=1.08:saturation=1.12,vignette=PI/4[graded]")
+            final_v = "[graded]"
+        else:
+            final_v = f"[{prev}]"
 
     cmd.extend(
         [
@@ -183,6 +190,7 @@ def render_vertical_video(
     duration: float,
     allow_whisper: bool = True,
     scene_images: list[Path] | None = None,
+    cinematic_grade: bool = False,
 ) -> dict[str, Any]:
     """Renders 1080x1920 H.264/AAC MP4 with word-highlighted ASS captions & Render QA."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -207,7 +215,7 @@ def render_vertical_video(
     valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
     if valid_scenes:
         backdrop_mp4 = output_mp4.parent / "_animated_scenes_backdrop.mp4"
-        _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur)
+        _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur, cinematic_grade=cinematic_grade)
         video_input_args = ["-i", str(backdrop_mp4)]
         scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.38:t=fill,"
     else:
@@ -465,6 +473,7 @@ def render_hybrid_videos(
     allow_whisper: bool = True,
     bg_music_override: Path | None = None,
     scene_images: list[Path] | None = None,
+    cinematic_grade: bool = False,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -476,6 +485,7 @@ def render_hybrid_videos(
         duration=duration,
         allow_whisper=allow_whisper,
         scene_images=scene_images,
+        cinematic_grade=cinematic_grade,
     )
 
     mood = str(script.get("music_mood") or "dark")

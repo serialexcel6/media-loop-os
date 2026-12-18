@@ -16,7 +16,6 @@ import wave
 
 from core.brand_loader import load_brand
 from core.brain import generate_script
-from core.cards import render_t1_editorial_card, render_t2_carousel
 from core.gdrive import (
     download_file,
     download_flow_inbox_media,
@@ -244,6 +243,7 @@ def _ensure_full_script(
     brand: Any,
     topic: str,
     mode: str,
+    tier: str,
     dry_run: bool,
     out_dir: Path,
 ) -> tuple[dict, str, Path | None, float]:
@@ -270,7 +270,7 @@ def _ensure_full_script(
         raise RuntimeError("Missing required environment variable: GEMINI_API_KEY")
 
     approved_pitch = existing_script if existing_script else None
-    script = generate_script(gemini_key, brand, topic or "психологія", approved_pitch=approved_pitch)
+    script = generate_script(gemini_key, brand, topic or "психологія", approved_pitch=approved_pitch, tier=tier)
     return script, topic or str(script.get("title") or "психологія"), None, 0.0
 
 
@@ -289,7 +289,7 @@ def main() -> int:
     parser.add_argument(
         "--tier",
         default="t3",
-        choices=("t1", "t2", "t3", "t5"),
+        choices=("t1", "t2", "t3", "t4", "t5"),
         help="Production tier: t1 (static card 9s), t2 (carousel), t3 (auto-video), t5 (Google Flow)",
     )
     parser.add_argument("--output-dir", default="build", help="Directory for output artifacts")
@@ -319,7 +319,7 @@ def main() -> int:
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     script_json_path = out_dir / "script.json"
 
-    script, topic, audio_wav, duration = _ensure_full_script(job_id, brand, topic, mode, args.dry_run, out_dir)
+    script, topic, audio_wav, duration = _ensure_full_script(job_id, brand, topic, mode, tier, args.dry_run, out_dir)
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if not script.get("qa_passed", True) and mode in ("pitch", "full"):
@@ -395,6 +395,7 @@ def main() -> int:
             except Exception as exc:
                 print(f"[pipeline] T1 backdrop warning (using gradient): {exc}", flush=True)
 
+        from core.cards import render_t1_editorial_card
         card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=bg_image)
         readable_name = make_readable_basename(str(script.get("title", "")), job_id)
         output_mp4 = out_dir / f"{readable_name}.mp4"
@@ -443,6 +444,7 @@ def main() -> int:
             except Exception as exc:
                 print(f"[pipeline] T2 cover backdrop warning (using gradient): {exc}", flush=True)
 
+        from core.cards import render_t2_carousel
         slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image)
         qa_info = {
             "tier": "t2",
@@ -504,7 +506,8 @@ def main() -> int:
             print(f"[pipeline] T5 downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
         else:
             try:
-                scene_media = generate_scene_images(script, out_dir / "scenes")
+                max_sc = 9 if tier == "t4" else 4
+                scene_media = generate_scene_images(script, out_dir / "scenes", max_scenes=max_sc)
             except Exception as exc:
                 print(f"[pipeline] Visual generation warning (continuing): {exc}", flush=True)
 
@@ -523,6 +526,7 @@ def main() -> int:
         allow_whisper=not args.dry_run,
         bg_music_override=drive_music_path,
         scene_images=scene_media,
+        cinematic_grade=(tier == "t4"),
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier

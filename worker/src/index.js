@@ -1,6 +1,6 @@
 /**
  * MediaLoop OS Mobile Hub — Cloudflare Worker (Stage 2.4)
- * Fast Research-Backed Pitch (Gemini + Google Search) + T1/T2/T3/T5 Selector + D1 API + Morning Page
+ * Fast Research-Backed Pitch (Gemini + Google Search) + T1–T5 Selector + D1 API + Morning Page
  */
 
 const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
@@ -99,16 +99,17 @@ function buildPitchKeyboard(jobId) {
   return {
     inline_keyboard: [
       [
-        { text: "🖼 T1 Карточка (8–10с)", callback_data: `tier_t1:${jobId}` },
+        { text: "🖼 T1 Карточка", callback_data: `tier_t1:${jobId}` },
         { text: "🎠 T2 Карусель", callback_data: `tier_t2:${jobId}` },
       ],
       [
         { text: "🎬 T3 Авто-видео", callback_data: `tier_t3:${jobId}` },
-        { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${jobId}` },
+        { text: "🎞 T4 Про-монтаж", callback_data: `tier_t4:${jobId}` },
       ],
       [
-        { text: "🔄 Другой угол", callback_data: `repitch:${jobId}` },
-        { text: "❌ Отмена", callback_data: `skip:${jobId}` },
+        { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${jobId}` },
+        { text: "🔄 Угол", callback_data: `repitch:${jobId}` },
+        { text: "❌", callback_data: `skip:${jobId}` },
       ],
     ],
   };
@@ -358,7 +359,7 @@ async function handleCommand(env, ctx, chatId, text) {
       "🎛 <b>MediaLoop OS — Пульт управления</b>",
       "",
       "Используй кнопки меню внизу или команды:",
-      "• <code>/new тема</code> — исследование + питч + выбор формата (T1/T2/T3/T5)",
+      "• <code>/new тема</code> — исследование + питч + выбор формата (T1–T5)",
       "• <code>/status</code> — очередь и последние задачи",
       "• <code>/limits</code> — квоты и лимиты всех сервисов",
       "• <code>/morning</code> — сводка Morning Page",
@@ -379,7 +380,7 @@ async function handleCommand(env, ctx, chatId, text) {
       "Напиши команду с темой, например:",
       "<code>/new Чому мозок саботує нові звички</code>",
       "",
-      "После питча выберешь формат: T1 Карточка, T2 Карусель, T3 Авто-видео или T5 Google Flow.",
+      "После питча выберешь формат: T1 Карточка, T2 Карусель, T3 Авто-видео, T4 Про-монтаж или T5 Google Flow.",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -465,7 +466,7 @@ async function handleCommand(env, ctx, chatId, text) {
     if (env.GEMINI_API_KEY) {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: `🧠 Анализирую тему и ищу опору в исследованиях (${brand})...\nТема: ${topic}\nJob: ${jobId}\n\nПитч с выбором формата (T1/T2/T3/T5) придёт через ~10–15 секунд.`,
+        text: `🧠 Анализирую тему и ищу опору в исследованиях (${brand})...\nТема: ${topic}\nJob: ${jobId}\n\nПитч с выбором формата (T1–T5) придёт через ~10–15 секунд.`,
       });
       ctx.waitUntil(runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, false));
       return;
@@ -600,7 +601,14 @@ async function handleCallback(env, ctx, callbackQuery) {
       mode: "render",
       tier: "t3",
       toast: "🎬 Запускаю T3 Авто-видео!",
-      msg: `🎬 Питч утверждён (T3 Авто-видео: голос + 76px субтитры + сцены + музыка, Job: ${jobId}) — превью скоро придёт.`,
+      msg: `🎬 Питч утверждён (T3 Авто-видео: голос + 76px субтитры + 4 сцены + музыка, Job: ${jobId}) — превью скоро придёт.`,
+      clearButtons: true,
+    },
+    tier_t4: {
+      mode: "render",
+      tier: "t4",
+      toast: "🎞 Запускаю T4 Про-монтаж!",
+      msg: `🎞 Питч утверждён (T4 Про-монтаж: глубокий разбор 40–55с + 8–9 динамичных сцен + цветокор + переходы, Job: ${jobId}) — превью скоро придёт.`,
       clearButtons: true,
     },
     render_job: {
