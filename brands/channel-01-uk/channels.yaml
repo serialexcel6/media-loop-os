@@ -1,0 +1,25 @@
+brand_slug: channel-01-uk
+language: uk
+timezone: Europe/Kyiv
+morning_brief_time: "07:00"
+
+channels:
+  telegram:
+    enabled: true
+    mode: auto_after_approve
+  youtube_shorts:
+    enabled: true
+    mode: auto_after_approve
+  tiktok:
+    enabled: true
+    mode: telegram_handoff # switch to auto_after_approve once TikTok API audit passes
+  instagram_reels:
+    enabled: false
+    mode: auto_after_approve
+  x:
+    enabled: false
+    mode: auto_after_approve
+
+quota_guards:
+  google_cloud_tts_monthly_char_cap: 800000 # 80% of 1M Neural2/Chirp free tier
+  github_actions_monthly_min_cap: 1600      # 80% of 2,000 free min/mo

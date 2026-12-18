@@ -1,0 +1,26 @@
+# Environment & secrets
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+client_secret_*.json
+service-account*.json
+
+# Dependencies & builds
+node_modules/
+dist/
+build/
+.wrangler/
+__pycache__/
+*.pyc
+.venv/
+
+# Local media & temp
+tmp/
+out/
+*.mp4
+*.mp3
+*.wav
+.DS_Store
