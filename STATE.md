@@ -1,24 +1,18 @@
 # Current Project State (Checkpoint)
 
 - **Last Updated:** 2026-12-18
-- **Current Stage:** Stage 0 — Tool & Render Engine Benchmark (Pre-Code)
+- **Current Stage:** Stage 1 — Mobile Control & Vertical Slice (1.2 Live End-to-End Test)
 - **Active Brand Workspace:** `brands/channel-01-uk` (Ukrainian, niche TBD)
 
 ## Completed
-- [x] Approved brand-agnostic multi-channel architecture (`media-loop-os`).
-- [x] Approved serverless stack: Cloudflare Workers + D1 + KV (24h TTL) + GitHub Actions + Google ecosystem (Gemini API, Google Cloud TTS, Drive, Sheets, YouTube API) + Telegram mobile hub.
-- [x] Approved language policy: English engine/code, per-brand content language (Channel 01 = `uk`).
-- [x] Initialized starter repo structure, `PROJECT.md`, `ROADMAP.md`, and 8-file `brands/_template/` Knowledge Layer.
+- [x] Approved brand-agnostic multi-channel architecture (`media-loop-os`, ReStructure AI loop).
+- [x] Initialized public GitHub repo `serialexcel6/media-loop-os` (unlimited free Actions minutes, zero secrets in Git).
+- [x] Stage 0.1 Render Benchmark PASSED: FFmpeg (1s) + HyperFrames (18s) both rendered 1080x1920 Ukrainian MP4s cleanly.
+- [x] Stage 0.2 Ukrainian TTS PASSED: Google AI Studio Free Tier (`GEMINI_API_KEY`, $0, no card) generated Ukrainian `Charon`/`Kore` voices and voiced vertical MP4.
+- [x] Stage 1.1 Telegram Bot created via `@BotFather`; `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` added to GitHub Secrets.
 
 ## In Progress
-- [ ] Upload starter repo to GitHub (`media-loop-os`).
-- [ ] Run Stage 0 benchmark comparing **HyperFrames** vs **Revideo** vs **FFmpeg** on both target formats:
-  1. Dynamic text/graphic short with animated word-level subtitles.
-  2. Multi-scene AI/footage short with Ukrainian voiceover and subtitles.
-- [ ] Benchmark Ukrainian voice quality in **Google Cloud TTS** (WaveNet / Neural2 / Chirp 3 HD) and word-level subtitle alignment (`faster-whisper` / `whisper.cpp`).
-
-## Blockers / Decisions Needed
-- None blocking Stage 0. (Niche/topic for `channel-01-uk` will be chosen after Stage 0 benchmark.)
+- [ ] Stage 1.2 Vertical Slice: `brands/<slug>` -> Gemini Script + QA -> Gemini TTS -> 1080x1920 MP4 with safe-zone Ukrainian subtitles -> Telegram delivery with `Approve / Skip` buttons.
 
 ## Exact Next Step
-Run Stage 0 comparative benchmark of render engines (HyperFrames vs Revideo vs FFmpeg) + Ukrainian TTS sample test, then lock in the winning render stack in `PROJECT.md`.
+Run `Stage 1 — Vertical Slice` workflow in GitHub Actions to receive the first end-to-end voiced video in Telegram, then build Stage 1.3 Cloudflare Worker for interactive `Approve / Skip` callbacks and `07:00` Morning Page.

@@ -2,9 +2,10 @@
 
 - **Brand Slug:** `channel-01-uk`
 - **Content Language:** `uk` (Ukrainian)
-- **Tone & Persona:** (e.g. sharp, calm, intellectual, conversational — no clickbait clichés)
-- **Hook Style:** (first 2 seconds rule)
-- **TTS Provider:** `google_cloud_tts`
-- **Voice ID:** `TBD`
+- **Tone & Persona:** Sharp, calm, intellectual, conversational — zero clickbait clichés
+- **Hook Style:** First 2 seconds tension/paradox hook, no greetings or intros
+- **TTS Provider:** `gemini_tts`
+- **Voice ID:** `Charon`
+- **Alternate Voice ID:** `Kore`
 - **Speaking Rate / Pitch:** `1.0` / `0.0`
-- **Forbidden Words / Phrases:** (list phrases the brand never uses)
+- **Forbidden Words / Phrases:** "Всім привіт", "У цьому відео", "Підписуйтесь на канал"
