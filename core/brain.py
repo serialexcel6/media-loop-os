@@ -178,7 +178,8 @@ STRICT RULES:
 6. No invented statistics, no fake studies, no unverified quotes.
 7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
 8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
-9. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
+9. Proofread every `narration` and `on_screen_text` carefully for exact spelling and grammar in `{brand.language}` (zero typos).
+10. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
 """
 
 

@@ -50,8 +50,8 @@ Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    active_open = r"{\c&H0066D1FF&\fscx108\fscy108}"
-    active_close = r"{\c&H00FFFFFF&\fscx100\fscy100}"
+    active_open = r"{\c&H0066D1FF&}"
+    active_close = r"{\c&H00FFFFFF&}"
 
     raw_events: list[tuple[float, float, str, str]] = []
     for chunk_idx, chunk in enumerate(chunks):
@@ -232,7 +232,7 @@ def render_vertical_video(
         backdrop_mp4 = output_mp4.parent / "_animated_scenes_backdrop.mp4"
         _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur, cinematic_grade=cinematic_grade)
         video_input_args = ["-i", str(backdrop_mp4)]
-        scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.38:t=fill,"
+        scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.24:t=fill,"
     else:
         video_input_args = ["-f", "lavfi", "-i", f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}"]
         scrim = ""

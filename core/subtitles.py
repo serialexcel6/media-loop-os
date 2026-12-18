@@ -28,7 +28,7 @@ def _merge_subword_tokens(raw_words: list[WordTiming]) -> list[WordTiming]:
     merged: list[WordTiming] = []
     for w in raw_words:
         tok = w.text.strip()
-        if not tok:
+        if not tok or tok in ("—", "–", "-"):
             continue
         if merged and (
             tok.startswith(_SUBWORD_PREFIXES)
@@ -76,7 +76,7 @@ def _snap_to_narration(
     Eliminates end-of-audio Whisper hallucinations and guarantees exact Ukrainian spelling,
     hyphens, apostrophes, and punctuation.
     """
-    ref_words = [w.strip() for w in narration_text.split() if w.strip()]
+    ref_words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
     if not ref_words or not whisper_words:
         return None
 
@@ -154,7 +154,7 @@ def _snap_to_narration(
 
 
 def _proportional_word_timings(narration_text: str, total_duration: float) -> list[WordTiming]:
-    words = [w.strip() for w in narration_text.split() if w.strip()]
+    words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
     if not words:
         return []
 
