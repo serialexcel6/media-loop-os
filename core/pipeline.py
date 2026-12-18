@@ -1,4 +1,4 @@
-"""MediaLoop OS Pipeline (Stage 2.1): Brand -> Brain -> Pure TTS -> Word-Level Subtitles -> Telegram."""
+"""MediaLoop OS Pipeline (Stage 2.2): Brand -> Brain (SEO+Music) -> TTS -> Render -> Drive Master -> D1 -> Telegram."""
 
 from __future__ import annotations
 
@@ -10,13 +10,58 @@ import os
 from pathlib import Path
 import struct
 import sys
+import urllib.request
 import wave
 
 from core.brand_loader import load_brand
 from core.brain import generate_script
+from core.gdrive import get_google_access_token, upload_master_file
 from core.render import render_vertical_video
 from core.telegram_handoff import send_alert, send_video_for_approval
 from core.tts import synthesize_voiceover
+
+
+def _register_job_in_worker(
+    job_id: str,
+    brand_slug: str,
+    topic: str,
+    voice: str,
+    script: dict,
+    video_meta: dict,
+    telegram_message_id: int | None,
+) -> None:
+    worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
+    worker_secret = os.environ.get("WORKER_API_SECRET", "").strip()
+    if not (worker_url and worker_secret):
+        print("[pipeline] WORKER_URL/WORKER_API_SECRET not set; skipping D1 job sync.", flush=True)
+        return
+
+    payload = json.dumps(
+        {
+            "job_id": job_id,
+            "brand_slug": brand_slug,
+            "topic": topic,
+            "voice": voice,
+            "status": "pending_approval",
+            "telegram_message_id": telegram_message_id,
+            "script": script,
+            "video_meta": video_meta,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{worker_url}/api/jobs/register",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "X-Worker-Secret": worker_secret,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            print(f"[pipeline] Synced job {job_id} to Worker D1: {resp.read().decode('utf-8')}", flush=True)
+    except Exception as exc:
+        print(f"[pipeline] Worker D1 sync warning: {exc}", flush=True)
 
 
 def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
@@ -37,8 +82,18 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
                 "narration": "Щойно ти зменшуєш перший крок до двох хвилин, опір зникає.",
             },
         ],
-        "caption": "Тест Stage 2.1: чистий TTS без вступу та інтерактивні пословні субтитри.",
-        "hashtags": ["#медіа", "#продуктивність", "#мислення"],
+        "telegram_caption": "Твій мозок не лінується — він уникає невизначеності. Зменш перший крок до 2 хвилин, і опір зникне. А що ти відкладаєш найчастіше?",
+        "tiktok_seo_caption": "Чому мозок уникає важливих рішень і як побороти прокрастинацію за 2 хвилини. Простий психологічний прийом для фокусу та продуктивності щодня.",
+        "tiktok_hashtags": ["#психологія", "#прокрастинація", "#продуктивність", "#саморозвиток", "#мислення"],
+        "tiktok_music": {
+            "track": "Øneheart x reidenshi - snowfall",
+            "mood": "спокійний атмосферний ембієнт",
+            "volume_pct": "5-8%",
+        },
+        "youtube_title": "Чому мозок уникає важливих рішень #Shorts",
+        "youtube_description": "Як подолати прокрастинацію за 2 хвилини. #психологія #продуктивність #Shorts",
+        "caption": "Твій мозок не лінується — він уникає невизначеності.",
+        "hashtags": ["#психологія", "#прокрастинація", "#продуктивність", "#саморозвиток", "#мислення"],
         "qa_passed": True,
         "qa_notes": "Dry-run fixture passed.",
         "loop_interruption_reason": "",
@@ -59,10 +114,10 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run MediaLoop OS Vertical Slice Pipeline.")
+    parser = argparse.ArgumentParser(description="Run MediaLoop OS Stage 2.2 Pipeline.")
     parser.add_argument("--brand", default="channel-01-uk", help="Brand folder slug under brands/")
     parser.add_argument("--topic", required=True, help="Topic or angle for the short video")
-    parser.add_argument("--voice", default="", help="Optional Gemini TTS voice override (e.g. Charon, Kore)")
+    parser.add_argument("--voice", default="", help="Optional Gemini TTS voice override")
     parser.add_argument("--job-id", default="", help="Optional job ID from Cloudflare Worker")
     parser.add_argument("--output-dir", default="build", help="Directory for output artifacts")
     parser.add_argument("--dry-run", action="store_true", help="Run offline render & QA test without API calls")
@@ -113,6 +168,18 @@ def main() -> int:
     print(f"[pipeline] Render QA passed: {json.dumps(qa_info)}", flush=True)
 
     if not args.dry_run:
+        # Optional Google Drive uncompressed master backup
+        try:
+            g_token = get_google_access_token()
+            if g_token:
+                drive_info = upload_master_file(g_token, output_mp4, brand.slug, mime_type="video/mp4")
+                qa_info["drive_file_id"] = drive_info["id"]
+                qa_info["drive_url"] = drive_info["webViewLink"]
+            else:
+                print("[pipeline] Google OAuth not configured yet; skipping Drive master upload.", flush=True)
+        except Exception as exc:
+            print(f"[pipeline] Google Drive upload warning (continuing): {exc}", flush=True)
+
         tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
         tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
         if not tg_token or not tg_chat:
@@ -126,9 +193,17 @@ def main() -> int:
             script=script,
             qa_info=qa_info,
         )
-        print(
-            f"[pipeline] Telegram delivery ok={resp.get('ok')} message_id={resp.get('result', {}).get('message_id')}",
-            flush=True,
+        msg_id = resp.get("result", {}).get("message_id")
+        print(f"[pipeline] Telegram preview ok={resp.get('ok')} message_id={msg_id}", flush=True)
+
+        _register_job_in_worker(
+            job_id=job_id,
+            brand_slug=brand.slug,
+            topic=args.topic,
+            voice=voice_name,
+            script=script,
+            video_meta=qa_info,
+            telegram_message_id=msg_id,
         )
 
     return 0

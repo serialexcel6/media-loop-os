@@ -1,8 +1,10 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker (Telegram Webhook + D1 + GitHub Dispatch + 07:00 Morning Page)
+ * MediaLoop OS Mobile Hub — Cloudflare Worker (Unified Stage 2.2)
+ * Telegram Webhook + D1 API + GitHub Dispatch + 07:00 Morning Page + TG Channel / YouTube / TikTok Publish Kit
  */
 
-const WORKFLOW_FILE = "stage1-vertical-slice.yml";
+const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
+const PUBLISH_WORKFLOW = "stage2-publish.yml";
 
 async function tgApi(token, method, body) {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
@@ -17,11 +19,11 @@ async function tgApi(token, method, body) {
   return data;
 }
 
-async function triggerVerticalSlice(env, { brand, topic, voice }) {
+async function dispatchWorkflow(env, workflowFile, inputs) {
   if (!env.GH_DISPATCH_TOKEN) {
     return { ok: false, error: "GH_DISPATCH_TOKEN is not configured" };
   }
-  const url = `https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
+  const url = `https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/actions/workflows/${workflowFile}/dispatches`;
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -30,14 +32,7 @@ async function triggerVerticalSlice(env, { brand, topic, voice }) {
       "User-Agent": "media-loop-os-hub",
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      ref: "main",
-      inputs: {
-        brand: brand || env.DEFAULT_BRAND || "channel-01-uk",
-        topic,
-        voice: voice || env.DEFAULT_VOICE || "Charon",
-      },
-    }),
+    body: JSON.stringify({ ref: "main", inputs }),
   });
   if (res.status === 204) {
     return { ok: true };
@@ -48,6 +43,40 @@ async function triggerVerticalSlice(env, { brand, topic, voice }) {
 
 function makeJobId() {
   return new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function cleanPublicCaption(rawCaption) {
+  if (!rawCaption) return "";
+  let cleaned = rawCaption.replace(/\n\n⚙️[^\n]*$/m, "").trim();
+  cleaned = cleaned.replace(/^🎬\s*\[[^\]]+\]\s*/, "").trim();
+  return cleaned;
+}
+
+function formatTikTokKitHtml(jobId, script) {
+  const seo = (script.tiktok_seo_caption || script.caption || "").trim();
+  const hashtags = (script.tiktok_hashtags || script.hashtags || []).join(" ").trim();
+  const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
+  const music = script.tiktok_music || {};
+  const track = music.track || "Спокойный инструментальный фон";
+  const mood = music.mood || "спокойный, интеллектуальный";
+  const vol = music.volume_pct || "5-8%";
+
+  return (
+    `📱 <b>TikTok Publish Kit</b> (Job: <code>${escapeHtml(jobId)}</code>)\n\n` +
+    `<b>1. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n` +
+    `<pre>${escapeHtml(copyBlock)}</pre>\n\n` +
+    `<b>2. 🎵 Музыка для TikTok:</b>\n` +
+    `• Трек: <code>${escapeHtml(track)}</code>\n` +
+    `• Настроение: ${escapeHtml(mood)}\n` +
+    `• Громкость под голос: ${escapeHtml(vol)}`
+  );
 }
 
 async function buildMorningPage(env) {
@@ -71,9 +100,10 @@ async function buildMorningPage(env) {
   const lines = [
     "☀️ MediaLoop OS — Morning Page (07:00)",
     "",
-    `• За 24ч: queued=${statusMap.queued || 0} | approved=${statusMap.approved || 0} | skipped=${statusMap.skipped || 0}`,
+    `• За 24ч: published=${statusMap.published || 0} | approved=${statusMap.approved || 0} | skipped=${statusMap.skipped || 0}`,
     `• Ждут решения: ${pending?.cnt || 0}`,
     `• Активных Loop Interruptions: ${openAlerts?.cnt || 0}`,
+    `• Telegram-канал: ${env.TG_CHANNEL_ID ? env.TG_CHANNEL_ID : "не подключён"}`,
   ];
 
   if (recent.results && recent.results.length > 0) {
@@ -96,7 +126,7 @@ async function handleCommand(env, chatId, text) {
       "🎛 MediaLoop OS Mobile Hub подключён.",
       "",
       "Команды:",
-      "/new <тема> — запустить генерацию ролика и получить превью сюда",
+      "/new <тема> — сгенерировать ролик + SEO/музыку и получить превью сюда",
       "/status — последние задачи и статус очереди",
       "/morning — показать Morning Page прямо сейчас",
     ].join("\n");
@@ -130,7 +160,12 @@ async function handleCommand(env, chatId, text) {
       .bind(jobId, brand, topic, voice)
       .run();
 
-    const dispatch = await triggerVerticalSlice(env, { brand, topic, voice });
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand,
+      topic,
+      voice,
+      job_id: jobId,
+    });
     if (!dispatch.ok) {
       await env.DB.prepare(`UPDATE jobs SET status = 'failed', updated_at = datetime('now') WHERE job_id = ?`)
         .bind(jobId)
@@ -144,7 +179,7 @@ async function handleCommand(env, chatId, text) {
 
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `🚀 Запустил пайплайн (${brand})\nТема: ${topic}\nJob: ${jobId}\n\nВидео прилетит сюда примерно через 40–60 секунд.`,
+      text: `🚀 Запустил пайплайн (${brand})\nТема: ${topic}\nJob: ${jobId}\n\nПревью прилетит сюда примерно через 50–70 секунд.`,
     });
     return;
   }
@@ -173,41 +208,142 @@ async function handleCallback(env, callbackQuery) {
 
   const existing = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
 
-  if (action === "approve" || action === "skip") {
-    const newStatus = action === "approve" ? "approved" : "skipped";
+  if (action === "approve") {
+    const script = existing?.script_json ? JSON.parse(existing.script_json) : {};
+    const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
+    const hasDriveMaster = Boolean(videoMeta.drive_file_id);
+
+    await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'approve', ?)`)
+      .bind(jobId, chatId)
+      .run();
+
+    // Path A: Uncompressed Google Drive master exists -> dispatch Stage 2.2 Publisher (TG + YT Shorts + TikTok sendDocument)
+    if (hasDriveMaster) {
+      const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: jobId });
+      if (!dispatch.ok) {
+        await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+          callback_query_id: callbackQuery.id,
+          text: "⚠️ Ошибка запуска публикации",
+        });
+        await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+          chat_id: chatId,
+          text: `⚠️ Не удалось запустить публикацию:\n${dispatch.error}`,
+        });
+        return;
+      }
+
+      await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
+        .bind(jobId)
+        .run();
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+        callback_query_id: callbackQuery.id,
+        text: "🚀 Запустил публикацию оригинала!",
+      });
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+        chat_id: chatId,
+        message_id: callbackQuery.message.message_id,
+        reply_markup: { inline_keyboard: [] },
+      });
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: `🚀 Запустил публикацию оригинала (Job: ${jobId}) в Telegram-канал, YouTube Shorts и сборку TikTok Publish Kit...`,
+      });
+      return;
+    }
+
+    // Path B: Instant Telegram Channel publish + TikTok SEO/Music Kit (no Drive master needed)
+    const channelId = (env.TG_CHANNEL_ID || "").trim();
+    const videoFileId = callbackQuery.message?.video?.file_id || "";
+    const tgCaption = (script.telegram_caption || cleanPublicCaption(callbackQuery.message?.caption || "")).trim();
+
+    let finalStatus = "approved";
+    if (channelId && videoFileId) {
+      const pubResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendVideo", {
+        chat_id: channelId,
+        video: videoFileId,
+        caption: tgCaption,
+        supports_streaming: true,
+      });
+      if (!pubResp.ok) {
+        await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+          callback_query_id: callbackQuery.id,
+          text: "⚠️ Ошибка публикации в канал",
+        });
+        await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+          chat_id: chatId,
+          text: `⚠️ Не удалось опубликовать в ${channelId}: ${pubResp.description || "error"}\nПроверь, что бот — админ канала.`,
+        });
+        return;
+      }
+      finalStatus = "published";
+    }
+
     if (existing) {
       await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
-        .bind(newStatus, jobId)
+        .bind(finalStatus, jobId)
         .run();
     } else {
       await env.DB.prepare(
         `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, ?)`
       )
-        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Charon", newStatus)
+        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Charon", finalStatus)
         .run();
     }
 
-    await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, ?, ?)`)
-      .bind(jobId, action, chatId)
-      .run();
-
-    const badge = action === "approve" ? "✅ APPROVED" : "❌ SKIPPED";
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
-      text: `${badge} (${jobId})`,
+      text: finalStatus === "published" ? "🚀 Опубликовано в канал!" : "✅ Approved",
     });
-
     await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
       chat_id: chatId,
       message_id: callbackQuery.message.message_id,
       reply_markup: { inline_keyboard: [] },
     });
 
-    const note =
-      action === "approve"
-        ? `✅ Job ${jobId} утверждён и записан в D1 (готов к публикации в Stage 2).`
-        : `❌ Job ${jobId} пропущен и записан в D1.`;
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", { chat_id: chatId, text: note });
+    if (finalStatus === "published") {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: `🚀 Опубликовано в Telegram-канал ${channelId} (Job: ${jobId})!`,
+      });
+    }
+
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: formatTikTokKitHtml(jobId, Object.keys(script).length ? script : { caption: tgCaption }),
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  if (action === "skip") {
+    if (existing) {
+      await env.DB.prepare(`UPDATE jobs SET status = 'skipped', updated_at = datetime('now') WHERE job_id = ?`)
+        .bind(jobId)
+        .run();
+    } else {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'skipped')`
+      )
+        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Charon")
+        .run();
+    }
+    await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'skip', ?)`)
+      .bind(jobId, chatId)
+      .run();
+
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: callbackQuery.id,
+      text: `❌ SKIPPED (${jobId})`,
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: callbackQuery.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: `❌ Job ${jobId} пропущен и записан в D1.`,
+    });
     return;
   }
 
@@ -215,24 +351,39 @@ async function handleCallback(env, callbackQuery) {
     const topic = existing?.topic || "Чому мозок уникає важливих рішень і як це зламати за 2 хвилини";
     const brand = existing?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
     const voice = existing?.voice || env.DEFAULT_VOICE || "Charon";
+    const newJobId = makeJobId();
 
     await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'regen', ?)`)
       .bind(jobId, chatId)
       .run();
+    await env.DB.prepare(
+      `INSERT INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'queued')`
+    )
+      .bind(newJobId, brand, topic, voice)
+      .run();
 
-    const dispatch = await triggerVerticalSlice(env, { brand, topic, voice });
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand,
+      topic,
+      voice,
+      job_id: newJobId,
+    });
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
       text: dispatch.ok ? "🔄 Перезапускаю генерацию..." : "⚠️ Ошибка запуска",
     });
-
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: dispatch.ok
-        ? `🔄 Перезапустил ролик по теме:\n${topic}`
+        ? `🔄 Перезапустил ролик по теме:\n${topic}\nJob: ${newJobId}`
         : `⚠️ Не удалось перезапустить: ${dispatch.error}`,
     });
   }
+}
+
+function isAuthorizedInternal(request, env) {
+  const hdr = request.headers.get("X-Worker-Secret") || "";
+  return Boolean(env.WORKER_API_SECRET && hdr === env.WORKER_API_SECRET);
 }
 
 export default {
@@ -243,6 +394,52 @@ export default {
       return Response.json({ ok: true, service: "media-loop-os-hub" });
     }
 
+    // Internal API for GitHub Actions pipeline <-> D1 sync
+    if (url.pathname === "/api/jobs/register" && request.method === "POST") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json();
+      await env.DB.prepare(
+        `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(job_id) DO UPDATE SET
+           status = excluded.status,
+           telegram_message_id = excluded.telegram_message_id,
+           script_json = excluded.script_json,
+           video_meta_json = excluded.video_meta_json,
+           updated_at = datetime('now')`
+      )
+        .bind(
+          body.job_id,
+          body.brand_slug || "channel-01-uk",
+          body.topic || "",
+          body.voice || "Charon",
+          body.status || "pending_approval",
+          body.telegram_message_id || null,
+          JSON.stringify(body.script || {}),
+          JSON.stringify(body.video_meta || {})
+        )
+        .run();
+      return Response.json({ ok: true, job_id: body.job_id });
+    }
+
+    const jobMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)$/);
+    if (jobMatch && request.method === "GET") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const row = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobMatch[1]).first();
+      if (!row) return new Response("Not Found", { status: 404 });
+      return Response.json(row);
+    }
+
+    const statusMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/status$/);
+    if (statusMatch && request.method === "POST") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json();
+      await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
+        .bind(body.status || "published", statusMatch[1])
+        .run();
+      return Response.json({ ok: true });
+    }
+
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
       const secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
       if (!env.TELEGRAM_WEBHOOK_SECRET || secretHeader !== env.TELEGRAM_WEBHOOK_SECRET) {
@@ -250,9 +447,7 @@ export default {
       }
 
       const update = await request.json().catch(() => null);
-      if (!update) {
-        return Response.json({ ok: true });
-      }
+      if (!update) return Response.json({ ok: true });
 
       if (update.callback_query) {
         await handleCallback(env, update.callback_query);

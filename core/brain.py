@@ -1,4 +1,4 @@
-"""The Brain: generates brand-aligned short-form scripts via Gemini REST API."""
+"""The Brain (Stage 2.2): live Google Search trend/SEO/music research + brand-aligned script generation."""
 
 from __future__ import annotations
 
@@ -54,15 +54,50 @@ def discover_text_models(api_key: str) -> list[str]:
     return candidates
 
 
-def build_script_prompt(brand: BrandKnowledge, topic: str) -> str:
+def research_trends_and_music(api_key: str, model_name: str, topic: str, language: str) -> str:
+    """Runs a live Google Search grounded pass for TikTok Search SEO queries and trending ambient tracks."""
+    query_prompt = (
+        f"Research two things using Google Search for a short vertical video in language '{language}' "
+        f"about the topic: '{topic}'.\n"
+        f"1. Top 6-8 real search keywords/phrases people type into TikTok/YouTube search in '{language}' "
+        f"about this topic.\n"
+        f"2. 2-3 real, well-known calm/intellectual/cinematic TikTok background audio tracks "
+        f"(exact Artist - Track Name) that fit spoken voiceover shorts (no lyrics overpowering speech).\n"
+        f"Return a concise plain-text brief. Never invent track names; list only real verified tracks."
+    )
+    payload = {
+        "contents": [{"parts": [{"text": query_prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.3},
+    }
+    url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
+    try:
+        print(f"[brain] Running live Google Search SEO & music research ({model_name})...", flush=True)
+        resp = _http_json(url, payload=payload, timeout=60)
+        parts = resp["candidates"][0]["content"]["parts"]
+        brief = "".join(p.get("text", "") for p in parts).strip()
+        if brief:
+            print(f"[brain] Live SEO/music research gathered ({len(brief)} chars).", flush=True)
+            return brief[:2000]
+    except Exception as exc:
+        print(f"[brain] Live search grounding skipped ({exc}); continuing with core knowledge.", flush=True)
+    return ""
+
+
+def build_script_prompt(brand: BrandKnowledge, topic: str, trend_brief: str) -> str:
+    trend_section = (
+        f"\nLIVE SEARCH SEO & MUSIC RESEARCH BRIEF:\n{trend_brief}\n"
+        if trend_brief
+        else "\nLIVE SEARCH BRIEF: unavailable (use natural search phrases and only widely known real ambient instrumental tracks).\n"
+    )
     return f"""You are The Brain of MediaLoop OS.
-Generate a high-retention vertical short video script (Format A, 20-35 seconds) strictly in content language `{brand.language}` based ONLY on the brand Knowledge Layer below and the requested topic.
+Generate a high-retention vertical short video script (Format A, 20-35 seconds) AND platform-native publishing metadata strictly in content language `{brand.language}` based ONLY on the brand Knowledge Layer below, the topic, and the live research brief.
 
 TOPIC: {topic}
 
 BRAND KNOWLEDGE LAYER:
 {brand.as_prompt_context()}
-
+{trend_section}
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
@@ -74,8 +109,16 @@ Return ONLY valid JSON with this exact schema:
       "narration": "Natural spoken sentence for TTS voiceover ({brand.language})"
     }}
   ],
-  "caption": "2-3 sentence social post caption in {brand.language}",
-  "hashtags": ["#tag1", "#tag2", "#tag3", "#tag4"],
+  "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
+  "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences weaving real high-intent search keywords smoothly into readable prose)",
+  "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "tiktok_music": {{
+    "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
+    "mood": "Short mood description in {brand.language}",
+    "volume_pct": "5-8%"
+  }},
+  "youtube_title": "Searchable YouTube Shorts title in {brand.language} ending with #Shorts (max 95 chars)",
+  "youtube_description": "2-3 sentence searchable YouTube Shorts description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English checking rules.md and the 8 Loop Interruption triggers",
   "loop_interruption_reason": ""
@@ -85,13 +128,19 @@ STRICT RULES:
 1. Create 5 to 6 beats total. Total narration length: 45 to 70 words (around 22-32 seconds spoken).
 2. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
 3. No invented statistics, no fake studies, no unverified quotes.
-4. Write natural, clean spoken {brand.language} in `narration` (avoid stage directions, brackets, or English notes).
-5. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions (medical/legal advice, unverified factual claim, etc.), set `qa_passed` to false and explain in `loop_interruption_reason`.
+4. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language} (mix of 2 broad niche + 2 specific topic + 1 local/format tag).
+5. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
+6. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
 """
 
 
 def generate_script(api_key: str, brand: BrandKnowledge, topic: str) -> dict[str, Any]:
-    prompt = build_script_prompt(brand, topic)
+    models = discover_text_models(api_key)
+    trend_brief = ""
+    if models:
+        trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
+
+    prompt = build_script_prompt(brand, topic, trend_brief)
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -101,11 +150,11 @@ def generate_script(api_key: str, brand: BrandKnowledge, topic: str) -> dict[str
     }
 
     last_error: Exception | None = None
-    for model_name in discover_text_models(api_key):
+    for model_name in models:
         url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
         for attempt in range(2):
             try:
-                print(f"[brain] Generating script with {model_name}...", flush=True)
+                print(f"[brain] Generating script & SEO kit with {model_name}...", flush=True)
                 resp = _http_json(url, payload=payload, timeout=90)
                 parts = resp["candidates"][0]["content"]["parts"]
                 raw_text = "".join(p.get("text", "") for p in parts).strip()
@@ -116,7 +165,13 @@ def generate_script(api_key: str, brand: BrandKnowledge, topic: str) -> dict[str
                 script = json.loads(raw_text)
                 if not script.get("beats") or not isinstance(script["beats"], list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
+                # Normalize backward-compatible fields
+                hashtags = [str(h).strip() for h in script.get("tiktok_hashtags", []) if str(h).strip()][:5]
+                script["tiktok_hashtags"] = hashtags
+                script["hashtags"] = hashtags
+                script["caption"] = script.get("telegram_caption") or script.get("tiktok_seo_caption") or ""
                 script["_model"] = model_name
+                script["_has_live_research"] = bool(trend_brief)
                 return script
             except Exception as exc:
                 print(f"[brain] {model_name} attempt {attempt + 1} failed: {exc}", flush=True)

@@ -1,7 +1,8 @@
-"""Telegram Human Handoff: delivers preview MP4 + Approve/Skip inline controls with retry."""
+"""Telegram Human Handoff & Publisher (Stage 2.2): Preview, Channel Publish, Uncompressed Master + TikTok SEO Kit."""
 
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 import time
@@ -69,9 +70,12 @@ def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, lab
     raise last_err or RuntimeError(f"Telegram {label} failed")
 
 
-def send_alert(bot_token: str, chat_id: str, text: str) -> dict[str, Any]:
+def send_alert(bot_token: str, chat_id: str, text: str, parse_mode: str | None = None) -> dict[str, Any]:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
+    body: dict[str, Any] = {"chat_id": str(chat_id), "text": text}
+    if parse_mode:
+        body["parse_mode"] = parse_mode
+    payload = json.dumps(body).encode("utf-8")
     return _post_with_retry(url, payload, "application/json", timeout=30, label="sendMessage")
 
 
@@ -84,12 +88,11 @@ def send_video_for_approval(
     script: dict[str, Any],
     qa_info: dict[str, Any],
 ) -> dict[str, Any]:
-    hashtags = " ".join(script.get("hashtags", [])[:5])
+    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
     sub_mode = qa_info.get("subtitle_method", "auto")
     caption = (
         f"🎬 [{brand_slug}] {script.get('title', 'Untitled')}\n\n"
-        f"{script.get('caption', '')}\n\n"
-        f"{hashtags}\n\n"
+        f"{tg_caption}\n\n"
         f"⚙️ Preview • {qa_info['duration']}s • {qa_info['width']}x{qa_info['height']} • subs:{sub_mode} • Job: {job_id}"
     )
     if len(caption) > 1000:
@@ -98,7 +101,7 @@ def send_video_for_approval(
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ Approve", "callback_data": f"approve:{job_id}"},
+                {"text": "✅ Approve & Publish", "callback_data": f"approve:{job_id}"},
                 {"text": "❌ Skip", "callback_data": f"skip:{job_id}"},
             ],
             [
@@ -120,3 +123,59 @@ def send_video_for_approval(
     body, content_type = _encode_multipart(fields, "video", video_path, "video/mp4")
     url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
     return _post_with_retry(url, body, content_type, timeout=120, label="sendVideo")
+
+
+def publish_video_to_channel(
+    bot_token: str,
+    channel_id: str,
+    video_path: Path,
+    telegram_caption: str,
+) -> dict[str, Any]:
+    fields = {
+        "chat_id": str(channel_id),
+        "caption": telegram_caption.strip()[:1000],
+        "supports_streaming": "true",
+        "width": "1080",
+        "height": "1920",
+    }
+    body, content_type = _encode_multipart(fields, "video", video_path, "video/mp4")
+    url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
+    return _post_with_retry(url, body, content_type, timeout=120, label="channel sendVideo")
+
+
+def send_tiktok_publish_kit(
+    bot_token: str,
+    chat_id: str,
+    video_path: Path | None,
+    script: dict[str, Any],
+    job_id: str,
+) -> None:
+    """Sends uncompressed master MP4 via sendDocument + 1-tap copy TikTok SEO description, 5 hashtags, and music."""
+    if video_path and video_path.is_file():
+        doc_fields = {
+            "chat_id": str(chat_id),
+            "caption": f"📦 Оригинал без сжатия для TikTok (Job: {job_id})",
+        }
+        body, content_type = _encode_multipart(doc_fields, "document", video_path, "video/mp4")
+        url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
+        _post_with_retry(url, body, content_type, timeout=180, label="sendDocument")
+
+    seo_text = (script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
+    hashtags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or [])
+    copy_block = f"{seo_text}\n\n{hashtags}".strip()
+
+    music = script.get("tiktok_music") or {}
+    track = music.get("track") or "Спокойный инструментальный фон (под настроение ролика)"
+    mood = music.get("mood") or "спокойный, интеллектуальный"
+    vol = music.get("volume_pct") or "5-8%"
+
+    msg = (
+        f"📱 <b>TikTok Publish Kit</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
+        f"<b>1. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
+        f"<pre>{html.escape(copy_block)}</pre>\n\n"
+        f"<b>2. 🎵 Музыка для TikTok:</b>\n"
+        f"• Трек: <code>{html.escape(str(track))}</code>\n"
+        f"• Настроение: {html.escape(str(mood))}\n"
+        f"• Громкость под голос: {html.escape(str(vol))}"
+    )
+    send_alert(bot_token, chat_id, msg, parse_mode="HTML")
