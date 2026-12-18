@@ -185,10 +185,11 @@ def send_video_for_approval(
     music_tag = f" • 🎵 {qa_info['music_track']} ({vol_pct}%)" if qa_info.get("music_track") else ""
     scenes_n = int(qa_info.get("scene_count") or 0)
     scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
+    voice_tag = f" • 🎙 {qa_info['voice_label']}" if qa_info.get("voice_label") else ""
     caption = (
         f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
         f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}"
+        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{voice_tag}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
         caption = caption[:997] + "..."

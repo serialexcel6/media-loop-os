@@ -504,6 +504,65 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed.startsWith("/fix_voice")) {
+    const rest = trimmed.replace(/^\/fix_voice(@\S+)?\s*/i, "").trim();
+    if (!rest) {
+      await sendText(
+        token,
+        chatId,
+        [
+          "🎙 Смена голоса без перегенерации сцен:",
+          "",
+          "Мужские (♂): Algenib (хриплый нуар), Orus (твёрдый), Enceladus (тихий ночной)",
+          "Женские (♀): Kore (холодный сильный), Gacrux (зрелый спокойный), Despina (мягкий бархатный)",
+          "",
+          "Примеры:",
+          "/fix_voice Algenib",
+          "/fix_voice Kore медленно, холодно, с паузами",
+          "/fix_voice мужчина",
+          "/fix_voice женщина",
+        ].join("\n")
+      );
+      return;
+    }
+    const parts = rest.split(/\s+/);
+    const voiceArg = parts[0].trim();
+    const styleArg = parts.slice(1).join(" ").trim();
+    const job = await env.DB.prepare(
+      `SELECT * FROM jobs WHERE status = 'pending_approval' ORDER BY updated_at DESC LIMIT 1`
+    ).first();
+    if (!job) {
+      await sendText(token, chatId, "Нет активного превью на проверке для смены голоса.");
+      return;
+    }
+    let meta = {};
+    try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
+    if (!meta.scenes_folder_id) {
+      await sendText(token, chatId, "⚠️ У этого ролика нет сохранённой папки сцен на Drive. Используй 🔄 Перегенерировать.");
+      return;
+    }
+    meta.repair_voice_name = voiceArg;
+    meta.repair_voice_style = styleArg;
+    meta.repair_scene_idx = 0;
+    await env.DB.prepare(
+      `UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), job.job_id).run();
+    const styleNote = styleArg ? ` (${styleArg})` : "";
+    await sendText(
+      token,
+      chatId,
+      `🎙 Переозвучиваю ролик голосом «${voiceArg}»${styleNote} на тех же сценах из Drive (0% кредитов Flow/FLUX)...`
+    );
+    await triggerGithubWorkflow(env, {
+      mode: "repair",
+      tier: String(meta.tier || "t4"),
+      job_id: job.job_id,
+      topic: job.topic || "",
+      brand: job.brand_slug || "channel-01-uk",
+    });
+    return;
+  }
+
   if (trimmed.startsWith("/fix_scene")) {
     const rest = trimmed.replace(/^\/fix_scene(@\S+)?\s*/i, "").trim();
     const m = rest.match(/^(\d+)(?:\s+([\s\S]+))?$/);
@@ -851,6 +910,11 @@ async function handleCallback(env, ctx, callbackQuery) {
         "",
         "• Перерисовать сцену со своим промптом:",
         "/fix_scene 4 dark misty bridge at night",
+        "",
+        "• Переозвучить другим голосом (сцены сохранятся!):",
+        "/fix_voice Algenib (♂ нуар) | Orus (♂) | Enceladus (♂)",
+        "/fix_voice Kore (♀ сильный) | Gacrux (♀) | Despina (♀)",
+        "или с тоном: /fix_voice Kore медленно, мрачно, с паузами",
       ].join("\n")
     );
     return;

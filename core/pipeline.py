@@ -38,7 +38,7 @@ from core.telegram_handoff import (
     send_t5_flow_kit,
     send_video_for_approval,
 )
-from core.tts import probe_duration, synthesize_voiceover
+from core.tts import probe_duration, resolve_voice_and_style, synthesize_voiceover, voice_display_label
 from core.visuals import generate_scene_images, regenerate_single_scene
 
 
@@ -285,8 +285,28 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         raise RuntimeError("Missing Google OAuth token for repair")
 
     audio_wav = out_dir / f"{job_id}_voice.wav"
-    download_file(g_token, audio_file_id, audio_wav)
-    duration = probe_duration(audio_wav)
+    repair_voice_name = str(video_meta.get("repair_voice_name") or "").strip()
+    repair_voice_style = str(video_meta.get("repair_voice_style") or "").strip()
+    revoiced = False
+    if repair_voice_name or repair_voice_style:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not gemini_key:
+            raise RuntimeError("Missing GEMINI_API_KEY for /fix_voice")
+        narration_text = " ".join(
+            str(b.get("narration", "")).strip() for b in (script.get("beats") or []) if str(b.get("narration", "")).strip()
+        )
+        voice_name, effective_style = resolve_voice_and_style(
+            script,
+            fallback_voice=voice_name,
+            voice_override=repair_voice_name,
+            style_override=repair_voice_style,
+        )
+        _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=effective_style)
+        revoiced = True
+        print(f"[pipeline] Re-voiced job {job_id} -> voice={voice_name} ({duration:.2f}s) using saved scenes.", flush=True)
+    else:
+        download_file(g_token, audio_file_id, audio_wav)
+        duration = probe_duration(audio_wav)
 
     scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
     repair_idx = int(video_meta.get("repair_scene_idx") or 0)
@@ -349,9 +369,21 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["tier"] = tier
     qa_info["scene_count"] = len(scene_media)
     qa_info["music_volume_pct"] = vol_pct
+    if revoiced:
+        try:
+            new_audio_id = upload_file_to_folder(
+                g_token, audio_wav, video_meta.get("sources_folder_id") or scenes_folder_id, f"{readable_name}.wav", "audio/wav"
+            ).get("id", "")
+            if new_audio_id:
+                audio_file_id = new_audio_id
+        except Exception as exc:
+            print(f"[pipeline] Re-voiced WAV upload warning: {exc}", flush=True)
     qa_info["audio_file_id"] = audio_file_id
     qa_info["scenes_folder_id"] = scenes_folder_id
+    qa_info["voice_label"] = voice_display_label(voice_name)
     qa_info["repair_scene_idx"] = 0
+    qa_info["repair_voice_name"] = ""
+    qa_info["repair_voice_style"] = ""
 
     drive_info = upload_job_bundle(
         access_token=g_token,
@@ -633,7 +665,13 @@ def main() -> int:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
         audio_wav = out_dir / f"{job_id}_voice.wav"
-        _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav)
+        voice_name, voice_style = resolve_voice_and_style(
+            script,
+            fallback_voice=voice_name,
+            voice_override=args.voice.strip(),
+        )
+        print(f"[pipeline] Adaptive voice cast -> {voice_display_label(voice_name)} | style={voice_style[:70]}...", flush=True)
+        _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=voice_style)
 
     g_token = None
     drive_music_path: Path | None = None
@@ -693,6 +731,7 @@ def main() -> int:
     qa_info["tier"] = tier
     qa_info["scene_count"] = len(scene_media)
     qa_info["music_volume_pct"] = 8
+    qa_info["voice_label"] = voice_display_label(voice_name)
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:

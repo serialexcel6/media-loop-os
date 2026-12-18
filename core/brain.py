@@ -157,6 +157,11 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences weaving real high-intent search keywords smoothly into readable prose)",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
+  "voice_cast": {{
+    "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
+    "gender": "male | female",
+    "voice_style": "English delivery direction (e.g., deep, slow, restrained dark cinematic documentary narrator; never cheerful or upbeat)"
+  }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
     "mood": "Short mood description in {brand.language}",
@@ -244,6 +249,11 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences)",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
+  "voice_cast": {{
+    "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
+    "gender": "male | female",
+    "voice_style": "English delivery direction (e.g., deep, slow, restrained dark cinematic documentary narrator; never cheerful or upbeat)"
+  }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real ambient/cinematic track)",
     "mood": "Short mood description in {brand.language}",
@@ -262,7 +272,8 @@ STRICT CINEMA RULES:
    - Act 2 (Beats 3–5): Hidden psychological mechanism — deeper, measured sentences (12–18 words each).
    - Act 3 (Beats 6–8): Visceral real-life scene / emotional climax.
    - Act 4 (Beats 9–10): Paradigm shift + save-worthy closing line.
-2. VISUAL CONTINUITY (CRITICAL): Every single `visual_prompt` MUST belong to the SAME `visual_bible` world, palette, and lighting so all shots feel like one continuous film — NEVER mix unrelated metaphors (no random brain diagram + mountain + chess board collage).
+2. VISUAL & WARDROBE CONTINUITY (CRITICAL): Every single `visual_prompt` MUST belong to the SAME `visual_bible` world, palette, and lighting so all shots feel like one continuous film — NEVER mix unrelated metaphors (no random brain diagram + mountain + chess board collage). Whenever a human/figure/silhouette appears in ANY shot, explicitly repeat the SAME protagonist gender and exact clothing from `visual_bible.protagonist_or_motif` (e.g., 'wearing a dark oversized cashmere coat') — NEVER bare chest / shirtless torso or mismatched outfits.
+2b. ADAPTIVE VOICE CASTING (`voice_cast`): Choose the best narrator gender & studio voice for this exact topic and protagonist — Male: `Algenib` (deep gravelly noir for power/dark truth), `Orus` (firm serious tension for manipulation/conflict), `Enceladus` (quiet breathy late-night calm); Female: `Kore` (cold sharp authority for boundaries/power), `Gacrux` (mature grounded psychological depth), `Despina` (velvet intimate reflection). ALWAYS write a dark, slow, restrained documentary `voice_style` — NEVER cheerful, energetic, or upbeat.
 3. SHOT VARIETY: Alternate `shot_type` across consecutive beats (e.g., Close-Up -> Wide -> ECU Macro -> Medium) to sustain visual tension.
 4. SMART FLOW BUDGET: Assign `"flow_tool": "VEO_3_1"` to EXACTLY 2 or 3 hero shots (Shot 1 Hook + main Climax shot + optional final shot), and `"NANO_BANANA"` to the remaining 5–7 shots.
 5. NO TEXT/CLOCKS: NEVER depict clocks, watches, stopwatches, dials, calendars, signs, phone screens, or any object with numbers or letters.
