@@ -703,21 +703,28 @@ async function handleCommand(env, ctx, chatId, text) {
       return;
     }
     const parts = rest.split(/\s+/);
-    const voiceArg = parts[0].trim();
-    const styleArg = parts.slice(1).join(" ").trim();
-    const job = await env.DB.prepare(
-      `SELECT * FROM jobs WHERE status = 'pending_approval' ORDER BY updated_at DESC LIMIT 1`
-    ).first();
+    let targetJobId = "";
+    let voiceArg = "";
+    let styleArg = "";
+    if (/^\d{12,}$/.test(parts[0]) && parts.length >= 2) {
+      targetJobId = parts[0].trim();
+      voiceArg = parts[1].trim();
+      styleArg = parts.slice(2).join(" ").trim();
+    } else {
+      voiceArg = parts[0].trim();
+      styleArg = parts.slice(1).join(" ").trim();
+    }
+    const job = targetJobId
+      ? await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(targetJobId).first()
+      : await env.DB.prepare(
+          `SELECT * FROM jobs WHERE status IN ('pending_approval', 'vaulted') ORDER BY updated_at DESC LIMIT 1`
+        ).first();
     if (!job) {
-      await sendText(token, chatId, "Нет активного превью на проверке для смены голоса.");
+      await sendText(token, chatId, targetJobId ? `Задача ${targetJobId} не найдена.` : "Нет активного превью на проверке для смены голоса.");
       return;
     }
     let meta = {};
     try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
-    if (!meta.scenes_folder_id) {
-      await sendText(token, chatId, "⚠️ У этого ролика нет сохранённой папки сцен на Drive. Используй 🔄 Перегенерировать.");
-      return;
-    }
     meta.repair_voice_name = voiceArg;
     meta.repair_voice_style = styleArg;
     meta.repair_scene_idx = 0;
@@ -1247,11 +1254,7 @@ async function handleCallback(env, ctx, callbackQuery) {
     }
     let meta = {};
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
-    if (!meta.audio_file_id || !meta.scenes_folder_id) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Нет сохранённых сцен" });
-      await sendText(token, chatId, "⚠️ Этот ролик создан до сохранения папки сцен на Drive. Нажми 🔄 Перегенерировать.");
-      return;
-    }
+    // Note: if scenes_folder_id/audio_file_id are not cached in D1, core/pipeline.py auto-discovers them on Drive.
     meta.repair_scene_idx = 0;
     await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
       .bind(JSON.stringify(meta), nowIso(), jobId).run();
