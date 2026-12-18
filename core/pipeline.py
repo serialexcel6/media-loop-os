@@ -18,6 +18,7 @@ from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import (
     download_file,
+    download_folder_media,
     download_flow_inbox_media,
     ensure_flow_inbox_folder,
     get_google_access_token,
@@ -25,6 +26,7 @@ from core.gdrive import (
     pick_and_download_drive_music,
     upload_carousel_folder,
     upload_job_bundle,
+    upload_file_to_folder,
     upload_single_master,
 )
 from core.render import mix_background_music, render_hybrid_videos, render_t1_card_videos, verify_render_qa
@@ -35,8 +37,8 @@ from core.telegram_handoff import (
     send_t5_flow_kit,
     send_video_for_approval,
 )
-from core.tts import synthesize_voiceover
-from core.visuals import generate_scene_images
+from core.tts import probe_duration, synthesize_voiceover
+from core.visuals import generate_scene_images, regenerate_single_scene
 
 
 def _worker_request(method: str, path: str, payload: dict | None = None) -> dict | None:
@@ -250,6 +252,129 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
     return 0
 
 
+
+
+def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
+    """Zero-waste repair: re-renders subtitles/FFmpeg using saved Drive voice + scenes (0% TTS/Gemini; optional 1-scene FLUX)."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    job = _worker_request("GET", f"/api/jobs/{job_id}")
+    if not job:
+        raise RuntimeError(f"Job {job_id} not found in D1 for repair")
+
+    brand_slug = str(job.get("brand_slug") or "channel-01-uk")
+    topic = str(job.get("topic") or "")
+    voice_name = str(job.get("voice") or "Charon")
+    script = json.loads(job.get("script_json") or "{}")
+    video_meta = json.loads(job.get("video_meta_json") or "{}")
+    brand = load_brand(repo_root, brand_slug)
+
+    audio_file_id = str(video_meta.get("audio_file_id") or "")
+    scenes_folder_id = str(video_meta.get("scenes_folder_id") or "")
+    if not audio_file_id or not scenes_folder_id:
+        send_alert(
+            tg_token,
+            tg_chat,
+            f"⚠️ Для Job {job_id} на Google Диске нет сохранённых исходников сцен/голоса (ролик создан до обновления) — используй 🔄 Перегенерировать.",
+        )
+        return 1
+
+    g_token = get_google_access_token()
+    if not g_token:
+        raise RuntimeError("Missing Google OAuth token for repair")
+
+    audio_wav = out_dir / f"{job_id}_voice.wav"
+    download_file(g_token, audio_file_id, audio_wav)
+    duration = probe_duration(audio_wav)
+
+    scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
+    repair_idx = int(video_meta.get("repair_scene_idx") or 0)
+    if repair_idx >= 1:
+        beats = list(script.get("beats") or [])
+        if repair_idx <= len(beats):
+            prompt = str(beats[repair_idx - 1].get("visual_prompt") or "").strip() or (
+                f"Atmospheric neo-noir psychology visual for scene {repair_idx}"
+            )
+            new_scene_path = out_dir / "scenes" / f"scene_{repair_idx:02d}.jpg"
+            regenerate_single_scene(prompt, new_scene_path)
+            if repair_idx <= len(scene_media):
+                scene_media[repair_idx - 1] = new_scene_path
+            else:
+                scene_media.append(new_scene_path)
+            try:
+                upload_file_to_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{repair_idx:02d}.jpg", "image/jpeg")
+            except Exception as exc:
+                print(f"[pipeline] Updated scene upload warning: {exc}", flush=True)
+            print(f"[pipeline] Repaired single scene #{repair_idx} (60 Neurons).", flush=True)
+
+    mood = str(script.get("music_mood") or "dark")
+    prev_track = str(video_meta.get("music_track") or "")
+    vol_pct = int(video_meta.get("music_volume_pct") or 8)
+    drive_music_path: Path | None = None
+    try:
+        drive_music_path, _ = pick_and_download_drive_music(
+            access_token=g_token,
+            brand_slug=brand_slug,
+            mood=mood,
+            dest_dir=out_dir / "bg_music",
+            preferred_name=prev_track,
+        )
+    except Exception as exc:
+        print(f"[pipeline] Repair music lookup warning: {exc}", flush=True)
+
+    tier = str(video_meta.get("tier") or "t4").lower()
+    readable_name = make_readable_basename(str(script.get("title", "")), job_id)
+    output_mp4 = out_dir / f"{readable_name}.mp4"
+    output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
+    script_json_path = out_dir / "script.json"
+    script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    qa_info, output_clean_mp4, _ = render_hybrid_videos(
+        audio_wav=audio_wav,
+        output_music_mp4=output_mp4,
+        output_clean_mp4=output_clean_mp4,
+        brand_label=brand.slug,
+        brand_language=brand.language,
+        script=script,
+        duration=duration,
+        repo_root=repo_root,
+        allow_whisper=True,
+        bg_music_override=drive_music_path,
+        scene_images=scene_media,
+        cinematic_grade=(tier == "t4"),
+        music_volume=vol_pct / 100.0,
+    )
+    qa_info["readable_filename"] = output_mp4.name
+    qa_info["tier"] = tier
+    qa_info["scene_count"] = len(scene_media)
+    qa_info["music_volume_pct"] = vol_pct
+    qa_info["audio_file_id"] = audio_file_id
+    qa_info["scenes_folder_id"] = scenes_folder_id
+    qa_info["repair_scene_idx"] = 0
+
+    drive_info = upload_job_bundle(
+        access_token=g_token,
+        brand_slug=brand.slug,
+        title=str(script.get("title", "")),
+        job_id=job_id,
+        master_mp4=output_mp4,
+        tiktok_clean_mp4=output_clean_mp4,
+        subtitles_ass=output_clean_mp4.with_suffix(".ass"),
+        script_json=script_json_path,
+    )
+    qa_info["drive_file_id"] = drive_info["id"]
+    qa_info["drive_url"] = drive_info["webViewLink"]
+    if drive_info.get("tiktok_id"):
+        qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
+    if drive_info.get("tiktok_webViewLink"):
+        qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+
+    resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
+    msg_id = resp.get("result", {}).get("message_id")
+    _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
+    return 0
+
+
 def _ensure_full_script(
     job_id: str,
     brand: Any,
@@ -299,7 +424,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "t5_kit", "t5_assemble", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -325,6 +450,8 @@ def main() -> int:
 
     if mode == "remix_music":
         return _run_remix_music(job_id, out_dir)
+    if mode == "repair":
+        return _run_repair_video(job_id, repo_root, out_dir)
 
     brand = load_brand(repo_root, args.brand)
     voice_name = args.voice.strip() or brand.default_voice
@@ -446,6 +573,10 @@ def main() -> int:
                     qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
                 if drive_info.get("tiktok_webViewLink"):
                     qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+                if drive_info.get("audio_file_id"):
+                    qa_info["audio_file_id"] = drive_info["audio_file_id"]
+                if drive_info.get("scenes_folder_id"):
+                    qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
             resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -565,6 +696,7 @@ def main() -> int:
                     audio_wav=audio_wav,
                     subtitles_ass=output_clean_mp4.with_suffix(".ass"),
                     script_json=script_json_path,
+                    scene_files=scene_media,
                 )
                 qa_info["drive_file_id"] = drive_info["id"]
                 qa_info["drive_url"] = drive_info["webViewLink"]

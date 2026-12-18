@@ -492,6 +492,7 @@ def render_hybrid_videos(
     bg_music_override: Path | None = None,
     scene_images: list[Path] | None = None,
     cinematic_grade: bool = False,
+    music_volume: float | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -513,7 +514,7 @@ def render_hybrid_videos(
         bg_path, track_name = pick_background_music(repo_root, mood)
 
     if bg_path:
-        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=False)
+        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=False, music_volume=music_volume)
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["subtitle_method"] = qa_clean["subtitle_method"]
         qa["subtitle_chunks"] = qa_clean["subtitle_chunks"]

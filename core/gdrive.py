@@ -175,6 +175,7 @@ def upload_job_bundle(
     audio_wav: Path | None = None,
     subtitles_ass: Path | None = None,
     script_json: Path | None = None,
+    scene_files: list[Path] | None = None,
 ) -> dict[str, str]:
     """Uploads master MP4 to 02-MEDIA-MASTERS and sources (.wav, .ass, .json) to 03-SOURCES."""
     tree = ensure_project_tree(access_token, brand_slug)
@@ -196,9 +197,24 @@ def upload_job_bundle(
     for path_obj, remote_name, mime in optional_sources:
         if path_obj and path_obj.is_file():
             try:
-                upload_file_to_folder(access_token, path_obj, tree["sources_month"], remote_name, mime)
+                up_src = upload_file_to_folder(access_token, path_obj, tree["sources_month"], remote_name, mime)
+                if path_obj == audio_wav:
+                    master_info["audio_file_id"] = up_src["id"]
             except Exception as exc:
                 print(f"[gdrive] Source upload warning ({remote_name}): {exc}", flush=True)
+
+    valid_scenes = [p for p in (scene_files or []) if p and p.is_file()]
+    if valid_scenes:
+        try:
+            sc_folder_id = ensure_folder(access_token, f"{base} [Scenes]", parent_id=tree["sources_month"])
+            for idx, sp in enumerate(valid_scenes, start=1):
+                ext = sp.suffix.lower() or ".jpg"
+                mime = "video/mp4" if ext in (".mp4", ".mov", ".webm", ".mkv", ".m4v") else ("image/png" if ext == ".png" else "image/jpeg")
+                upload_file_to_folder(access_token, sp, sc_folder_id, f"scene_{idx:02d}{ext}", mime)
+            master_info["scenes_folder_id"] = sc_folder_id
+            master_info["scenes_folder_url"] = f"https://drive.google.com/drive/folders/{sc_folder_id}"
+        except Exception as exc:
+            print(f"[gdrive] Scenes folder upload warning: {exc}", flush=True)
 
     if tiktok_clean_mp4 and tiktok_clean_mp4.is_file():
         try:
@@ -403,3 +419,25 @@ def upload_single_master(
         remote_name=f"{base}.mp4",
         mime_type="video/mp4",
     )
+
+
+def download_folder_media(access_token: str, folder_id: str, dest_dir: Path) -> list[Path]:
+    """Downloads all image/video files from a Drive folder sorted by filename."""
+    files = list_files_in_folder(access_token, folder_id)
+    media_files = [
+        f
+        for f in files
+        if str(f.get("name", "")).lower().endswith(MEDIA_EXTS)
+        or str(f.get("mimeType", "")).startswith(("image/", "video/"))
+    ]
+    media_files.sort(key=lambda x: str(x.get("name", "")).lower())
+    downloaded: list[Path] = []
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for idx, f in enumerate(media_files, start=1):
+        orig_name = str(f.get("name") or f"scene_{idx:02d}.jpg")
+        ext = Path(orig_name).suffix.lower() or ".jpg"
+        safe = sanitize_filename(Path(orig_name).stem, fallback=f"scene_{idx:02d}")
+        out_path = dest_dir / f"{safe}{ext}"
+        download_file(access_token, str(f["id"]), out_path)
+        downloaded.append(out_path)
+    return downloaded

@@ -504,6 +504,138 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed.startsWith("/fix_scene")) {
+    const rest = trimmed.replace(/^\/fix_scene(@\S+)?\s*/i, "").trim();
+    const m = rest.match(/^(\d+)(?:\s+([\s\S]+))?$/);
+    if (!m) {
+      await sendText(token, chatId, "Формат: /fix_scene 4\nили с новым описанием:\n/fix_scene 4 dark moody hallway with amber light");
+      return;
+    }
+    const sceneIdx = parseInt(m[1], 10);
+    const customPrompt = (m[2] || "").trim();
+    const job = await env.DB.prepare(
+      `SELECT * FROM jobs WHERE status = 'pending_approval' ORDER BY updated_at DESC LIMIT 1`
+    ).first();
+    if (!job) {
+      await sendText(token, chatId, "Нет активного превью на проверке для правки сцены.");
+      return;
+    }
+    let script = {};
+    let meta = {};
+    try { script = JSON.parse(job.script_json || "{}"); } catch {}
+    try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
+    const beats = Array.isArray(script.beats) ? script.beats : [];
+    if (sceneIdx < 1 || sceneIdx > beats.length) {
+      await sendText(token, chatId, `У этого ролика ${beats.length} сцен — укажи номер от 1 до ${beats.length}.`);
+      return;
+    }
+    if (!meta.audio_file_id || !meta.scenes_folder_id) {
+      await sendText(token, chatId, "⚠️ У этого ролика ещё нет сохранённой папки сцен на Drive (он создан до обновления). Используй 🔄 Перегенерировать.");
+      return;
+    }
+    if (customPrompt) {
+      script.beats[sceneIdx - 1].visual_prompt = customPrompt;
+    }
+    meta.repair_scene_idx = sceneIdx;
+    await env.DB.prepare(
+      `UPDATE jobs SET script_json = ?, video_meta_json = ?, updated_at = ? WHERE job_id = ?`
+    ).bind(JSON.stringify(script), JSON.stringify(meta), nowIso(), job.job_id).run();
+
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+      topic: job.topic || "психологія",
+      voice: job.voice || env.DEFAULT_VOICE || "Charon",
+      job_id: job.job_id,
+      mode: "repair",
+      tier: String(meta.tier || "t4"),
+    });
+    if (dispatch.ok) {
+      await sendText(
+        token,
+        chatId,
+        `🎨 Перерисовываю только сцену #${sceneIdx} (60 Neurons, голос и остальные сцены без изменений, Job: ${job.job_id})...`
+      );
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить правку сцены: ${dispatch.error}`);
+    }
+    return;
+  }
+
+  if (trimmed.startsWith("/fix")) {
+    const rest = trimmed.replace(/^\/fix(@\S+)?\s*/i, "").trim();
+    const sep = rest.includes("->") ? "->" : (rest.includes("=>") ? "=>" : "");
+    if (!sep) {
+      await sendText(token, chatId, "Формат замены слова в субтитрах:\n/fix недостапньо -> недостатньо");
+      return;
+    }
+    const [oldStr, ...newParts] = rest.split(sep);
+    const findTxt = oldStr.trim();
+    const replTxt = newParts.join(sep).trim();
+    if (!findTxt || !replTxt) {
+      await sendText(token, chatId, "Укажи оба слова: /fix старое -> новое");
+      return;
+    }
+    const job = await env.DB.prepare(
+      `SELECT * FROM jobs WHERE status = 'pending_approval' ORDER BY updated_at DESC LIMIT 1`
+    ).first();
+    if (!job) {
+      await sendText(token, chatId, "Нет активного превью на проверке для правки текста.");
+      return;
+    }
+    let script = {};
+    let meta = {};
+    try { script = JSON.parse(job.script_json || "{}"); } catch {}
+    try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
+    if (!meta.audio_file_id || !meta.scenes_folder_id) {
+      await sendText(token, chatId, "⚠️ У этого ролика ещё нет сохранённой папки сцен на Drive (он создан до обновления). Используй 🔄 Перегенерировать.");
+      return;
+    }
+    let count = 0;
+    const replaceIn = (s) => {
+      if (typeof s !== "string" || !s.includes(findTxt)) return s;
+      const parts = s.split(findTxt);
+      count += parts.length - 1;
+      return parts.join(replTxt);
+    };
+    if (Array.isArray(script.beats)) {
+      script.beats = script.beats.map((b) => ({
+        ...b,
+        narration: replaceIn(b.narration),
+        on_screen_text: replaceIn(b.on_screen_text),
+      }));
+    }
+    script.title = replaceIn(script.title);
+    script.telegram_caption = replaceIn(script.telegram_caption);
+    script.tiktok_seo_caption = replaceIn(script.tiktok_seo_caption);
+    if (count === 0) {
+      await sendText(token, chatId, `Не нашёл «${findTxt}» в тексте последнего ролика (Job: ${job.job_id}). Проверь точное написание.`);
+      return;
+    }
+    meta.repair_scene_idx = 0;
+    await env.DB.prepare(
+      `UPDATE jobs SET script_json = ?, video_meta_json = ?, updated_at = ? WHERE job_id = ?`
+    ).bind(JSON.stringify(script), JSON.stringify(meta), nowIso(), job.job_id).run();
+
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+      topic: job.topic || "психологія",
+      voice: job.voice || env.DEFAULT_VOICE || "Charon",
+      job_id: job.job_id,
+      mode: "repair",
+      tier: String(meta.tier || "t4"),
+    });
+    if (dispatch.ok) {
+      await sendText(
+        token,
+        chatId,
+        `✏️ Заменил «${findTxt}» → «${replTxt}» (${count} шт.) и пересобираю монтаж с сохранённым голосом и сценами (0% лимитов AI, Job: ${job.job_id})...`
+      );
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить пересборку: ${dispatch.error}`);
+    }
+    return;
+  }
+
   if (trimmed.startsWith("/new")) {
     const topic = trimmed.replace(/^\/new(@\S+)?\s*/i, "").trim();
     if (!topic) {
@@ -702,6 +834,65 @@ async function handleCallback(env, ctx, callbackQuery) {
       clearButtons: false,
     },
   };
+
+  if (action === "repair_help") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Команды правки" });
+    await sendText(
+      token,
+      chatId,
+      [
+        `✏️ Точечная правка ролика (Job: ${jobId}):`,
+        "",
+        "• Заменить слово в субтитрах (0% лимитов):",
+        "/fix старое -> новое",
+        "",
+        "• Перерисовать только 1 сцену (60 Neurons):",
+        "/fix_scene 4",
+        "",
+        "• Перерисовать сцену со своим промптом:",
+        "/fix_scene 4 dark misty bridge at night",
+      ].join("\n")
+    );
+    return;
+  }
+
+  if (action === "repair") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    if (!meta.audio_file_id || !meta.scenes_folder_id) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Нет сохранённых сцен" });
+      await sendText(token, chatId, "⚠️ Этот ролик создан до сохранения папки сцен на Drive. Нажми 🔄 Перегенерировать.");
+      return;
+    }
+    meta.repair_scene_idx = 0;
+    await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
+      .bind(JSON.stringify(meta), nowIso(), jobId).run();
+
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+      topic: existingJob.topic || "психологія",
+      voice: existingJob.voice || env.DEFAULT_VOICE || "Charon",
+      job_id: jobId,
+      mode: "repair",
+      tier: String(meta.tier || "t4"),
+    });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🛠 Пересобираю монтаж..." });
+    if (dispatch.ok) {
+      await sendText(
+        token,
+        chatId,
+        `🛠 Пересобираю монтаж из сохранённых исходников на Drive (те же сцены и голос, 0% лимитов AI, Job: ${jobId})...`
+      );
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить пересборку: ${dispatch.error}`);
+    }
+    return;
+  }
 
   if (action === "vol_down" || action === "vol_up") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();

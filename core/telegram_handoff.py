@@ -204,6 +204,10 @@ def send_video_for_approval(
                 {"text": "🔊 Музыка +2%", "callback_data": f"vol_up:{job_id}"},
             ],
             [
+                {"text": "🛠 Пересобрать монтаж", "callback_data": f"repair:{job_id}"},
+                {"text": "✏️ Правка", "callback_data": f"repair_help:{job_id}"},
+            ],
+            [
                 {"text": "🔄 Перегенерировать", "callback_data": f"regen:{job_id}"},
                 {"text": "❌ Skip", "callback_data": f"skip:{job_id}"},
             ],
