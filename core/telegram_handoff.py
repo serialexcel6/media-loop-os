@@ -45,7 +45,11 @@ def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, lab
     last_err: Exception | None = None
 
     for attempt in range(len(backoffs) + 1):
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": content_type})
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.2"},
+        )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
@@ -70,12 +74,20 @@ def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, lab
     raise last_err or RuntimeError(f"Telegram {label} failed")
 
 
-def send_alert(bot_token: str, chat_id: str, text: str, parse_mode: str | None = None) -> dict[str, Any]:
+def send_alert(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    parse_mode: str | None = None,
+    reply_markup: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     body: dict[str, Any] = {"chat_id": str(chat_id), "text": text}
     if parse_mode:
         body["parse_mode"] = parse_mode
-    payload = json.dumps(body).encode("utf-8")
+    if reply_markup:
+        body["reply_markup"] = reply_markup
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     return _post_with_retry(url, payload, "application/json", timeout=30, label="sendMessage")
 
 
@@ -90,10 +102,11 @@ def send_video_for_approval(
 ) -> dict[str, Any]:
     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
     sub_mode = qa_info.get("subtitle_method", "auto")
+    drive_tag = " • Drive:OK" if qa_info.get("drive_file_id") else ""
     caption = (
         f"🎬 [{brand_slug}] {script.get('title', 'Untitled')}\n\n"
         f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • {qa_info['width']}x{qa_info['height']} • subs:{sub_mode} • Job: {job_id}"
+        f"⚙️ Preview • {qa_info['duration']}s • {qa_info['width']}x{qa_info['height']} • subs:{sub_mode}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
         caption = caption[:997] + "..."
@@ -154,7 +167,7 @@ def send_tiktok_publish_kit(
     if video_path and video_path.is_file():
         doc_fields = {
             "chat_id": str(chat_id),
-            "caption": f"📦 Оригинал без сжатия для TikTok (Job: {job_id})",
+            "caption": f"📦 Оригинал без сжатия для TikTok ({video_path.name})",
         }
         body, content_type = _encode_multipart(doc_fields, "document", video_path, "video/mp4")
         url = f"https://api.telegram.org/bot{bot_token}/sendDocument"

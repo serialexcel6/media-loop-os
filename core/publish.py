@@ -1,4 +1,4 @@
-"""Stage 2.2 Publisher: executes on Approve -> Drive Master -> TG Channel + YouTube Shorts + TikTok Publish Kit."""
+"""Stage 2.2 Publisher: executes on Approve or Selective Retry (--only all|telegram|youtube|tiktok)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import json
 import os
 from pathlib import Path
 import sys
+import urllib.error
 import urllib.request
 
-from core.gdrive import download_file, get_google_access_token
+from core.gdrive import download_file, get_google_access_token, make_readable_basename
 from core.telegram_handoff import publish_video_to_channel, send_alert, send_tiktok_publish_kit
 from core.youtube_pub import upload_youtube_short
 
@@ -21,20 +22,34 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         raise RuntimeError("Missing WORKER_URL or WORKER_API_SECRET")
 
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    headers = {"X-Worker-Secret": worker_secret}
+    headers = {
+        "X-Worker-Secret": worker_secret,
+        "User-Agent": "MediaLoopOS/2.2",
+    }
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{worker_url}{path}", data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Worker API HTTP {exc.code}: {body[:400]}") from exc
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Publish approved MediaLoop OS job.")
     parser.add_argument("--job-id", required=True, help="Approved job ID from D1")
+    parser.add_argument(
+        "--only",
+        default="all",
+        choices=("all", "telegram", "youtube", "tiktok"),
+        help="Target platform(s) to publish or retry",
+    )
     args = parser.parse_args()
 
     job_id = args.job_id.strip()
+    only = args.only.strip() or "all"
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     tg_channel = os.environ.get("TG_CHANNEL_ID", "").strip()
@@ -48,62 +63,91 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     drive_file_id = video_meta.get("drive_file_id", "")
+    drive_url = video_meta.get("drive_url", "")
+    readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
+
     master_mp4: Path | None = None
     g_token = get_google_access_token()
-
     if g_token and drive_file_id:
-        master_mp4 = download_file(g_token, drive_file_id, out_dir / f"{job.get('brand_slug', 'video')}_{job_id}.mp4")
+        master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
 
     published_targets: list[str] = []
-    errors: list[str] = []
+    errors: list[tuple[str, str]] = []  # (platform_key, error_message)
 
-    # 1. Publish to Telegram Channel (uncompressed master if available)
-    if tg_channel and master_mp4:
-        try:
-            tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
-            pub_resp = publish_video_to_channel(tg_token, tg_channel, master_mp4, tg_caption)
-            if pub_resp.get("ok"):
-                published_targets.append(f"Telegram ({tg_channel})")
-            else:
-                errors.append(f"Telegram Channel: {pub_resp.get('description', 'error')}")
-        except Exception as exc:
-            errors.append(f"Telegram Channel: {exc}")
+    # 1. Telegram Channel
+    if only in ("all", "telegram"):
+        if tg_channel and master_mp4:
+            try:
+                tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+                pub_resp = publish_video_to_channel(tg_token, tg_channel, master_mp4, tg_caption)
+                if pub_resp.get("ok"):
+                    published_targets.append(f"✅ Telegram-канал ({tg_channel})")
+                else:
+                    errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+            except Exception as exc:
+                errors.append(("tg", f"Telegram-канал: {exc}"))
+        elif not tg_channel:
+            errors.append(("tg", "Telegram-канал: не задан секрет TG_CHANNEL_ID"))
 
-    # 2. Publish to YouTube Shorts (if Google OAuth + Drive master available)
-    if g_token and master_mp4:
+    # 2. YouTube Shorts
+    if only in ("all", "youtube"):
+        if g_token and master_mp4:
+            try:
+                yt_title = script.get("youtube_title") or script.get("title") or "Short #Shorts"
+                yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
+                yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
+                yt_info = upload_youtube_short(
+                    access_token=g_token,
+                    video_path=master_mp4,
+                    title=yt_title,
+                    description=yt_desc,
+                    tags=yt_tags,
+                    privacy_status=yt_privacy,
+                )
+                published_targets.append(f"✅ YouTube Shorts ({yt_privacy}): {yt_info['url']}")
+            except Exception as exc:
+                errors.append(("yt", f"YouTube Shorts: {exc}"))
+        else:
+            errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
+
+    # 3. TikTok Publish Kit (uncompressed sendDocument + 1-tap copy SEO + 5 hashtags + music)
+    if only in ("all", "tiktok"):
         try:
-            yt_title = script.get("youtube_title") or script.get("title") or "Short #Shorts"
-            yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
-            yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
-            yt_info = upload_youtube_short(
-                access_token=g_token,
+            send_tiktok_publish_kit(
+                bot_token=tg_token,
+                chat_id=tg_chat,
                 video_path=master_mp4,
-                title=yt_title,
-                description=yt_desc,
-                tags=yt_tags,
-                privacy_status=yt_privacy,
+                script=script,
+                job_id=job_id,
             )
-            published_targets.append(f"YouTube Shorts ({yt_privacy}): {yt_info['url']}")
+            published_targets.append("✅ TikTok Publish Kit (оригинал файлом + SEO/музыка)")
         except Exception as exc:
-            errors.append(f"YouTube Shorts: {exc}")
+            errors.append(("tt", f"TikTok Kit: {exc}"))
 
-    # 3. Send TikTok Publish Kit (uncompressed sendDocument + 1-tap copy SEO + 5 hashtags + music)
-    send_tiktok_publish_kit(
-        bot_token=tg_token,
-        chat_id=tg_chat,
-        video_path=master_mp4,
-        script=script,
-        job_id=job_id,
-    )
-
-    summary_lines = [f"🚀 Публикация завершена (Job: {job_id})"]
+    # Build final report with Drive link & selective retry buttons if any platform failed
+    report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
     if published_targets:
-        summary_lines.append("• Опубликовано: " + "\n• ".join(published_targets))
+        report_lines.append("\n".join(published_targets))
+    if drive_url:
+        report_lines.append(f"📁 Google Drive (оригинал): {drive_url}")
     if errors:
-        summary_lines.append("⚠️ Замечания:\n" + "\n".join(errors))
-    send_alert(tg_token, tg_chat, "\n\n".join(summary_lines))
+        report_lines.append("⚠️ Ошибки:\n" + "\n".join(f"• {msg}" for _, msg in errors))
 
-    _worker_request("POST", f"/api/jobs/{job_id}/status", {"status": "published"})
+    retry_buttons = []
+    label_map = {
+        "yt": "🔁 Повторить только YouTube",
+        "tg": "🔁 Повторить только Telegram",
+        "tt": "🔁 Повторить только TikTok",
+    }
+    for plat_key, _ in errors:
+        if plat_key in label_map:
+            retry_buttons.append([{"text": label_map[plat_key], "callback_data": f"retry_{plat_key}:{job_id}"}])
+
+    reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
+    send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
+
+    final_status = "published" if not errors else "partial_error"
+    _worker_request("POST", f"/api/jobs/{job_id}/status", {"status": final_status})
     return 0
 
 

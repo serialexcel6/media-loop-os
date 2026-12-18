@@ -1,15 +1,38 @@
-"""Google Drive master storage helper (pure stdlib OAuth2 + Drive API v3)."""
+"""Google Drive structured project archive helper (pure stdlib OAuth2 + Drive API v3)."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 from typing import Any
+
+PROJECT_ROOT_FOLDER = "MediaLoop-OS"
+PROJECT_SUBFOLDERS = (
+    "01-BACKUPS",
+    "02-MEDIA-MASTERS",
+    "03-SOURCES",
+    "04-DOCUMENTS",
+    "05-ARCHIVE",
+)
+
+
+def sanitize_filename(title: str, fallback: str = "video") -> str:
+    cleaned = re.sub(r'[\\/*?:"<>|\r\n\t]+', "", (title or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned[:70] if cleaned else fallback
+
+
+def make_readable_basename(title: str, job_id: str) -> str:
+    date_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    safe_title = sanitize_filename(title, fallback=f"job-{job_id}")
+    return f"{date_prefix} — {safe_title}"
 
 
 def get_google_access_token() -> str | None:
@@ -31,7 +54,10 @@ def get_google_access_token() -> str | None:
     req = urllib.request.Request(
         "https://oauth2.googleapis.com/token",
         data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "MediaLoopOS/2.2",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -44,7 +70,10 @@ def get_google_access_token() -> str | None:
 
 def _drive_json(access_token: str, url: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Authorization": f"Bearer {access_token}"}
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "User-Agent": "MediaLoopOS/2.2",
+    }
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers)
@@ -74,19 +103,31 @@ def ensure_folder(access_token: str, name: str, parent_id: str | None = None) ->
     return str(created["id"])
 
 
-def upload_master_file(
+def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
+    """Ensures MediaLoop-OS/01-BACKUPS..05-ARCHIVE + brand/YYYY-MM folders exist."""
+    month_folder = datetime.now(timezone.utc).strftime("%Y-%m")
+    root_id = ensure_folder(access_token, PROJECT_ROOT_FOLDER)
+    top_ids: dict[str, str] = {"root": root_id}
+    for name in PROJECT_SUBFOLDERS:
+        top_ids[name] = ensure_folder(access_token, name, parent_id=root_id)
+
+    masters_brand = ensure_folder(access_token, brand_slug, parent_id=top_ids["02-MEDIA-MASTERS"])
+    top_ids["masters_month"] = ensure_folder(access_token, month_folder, parent_id=masters_brand)
+
+    sources_brand = ensure_folder(access_token, brand_slug, parent_id=top_ids["03-SOURCES"])
+    top_ids["sources_month"] = ensure_folder(access_token, month_folder, parent_id=sources_brand)
+    return top_ids
+
+
+def upload_file_to_folder(
     access_token: str,
     file_path: Path,
-    brand_slug: str,
-    mime_type: str = "video/mp4",
+    folder_id: str,
+    remote_name: str,
+    mime_type: str,
 ) -> dict[str, str]:
-    """Uploads uncompressed master file to MediaLoop-OS/02-MASTERS/<brand_slug>/."""
-    root_id = ensure_folder(access_token, "MediaLoop-OS")
-    masters_id = ensure_folder(access_token, "02-MASTERS", parent_id=root_id)
-    brand_id = ensure_folder(access_token, brand_slug, parent_id=masters_id)
-
     boundary = f"----MediaLoopDrive{uuid.uuid4().hex}"
-    meta = json.dumps({"name": file_path.name, "parents": [brand_id]}).encode("utf-8")
+    meta = json.dumps({"name": remote_name, "parents": [folder_id]}, ensure_ascii=False).encode("utf-8")
     body = (
         f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode("utf-8")
         + meta
@@ -100,23 +141,68 @@ def upload_master_file(
         headers={
             "Authorization": f"Bearer {access_token}",
             "Content-Type": f"multipart/related; boundary={boundary}",
+            "User-Agent": "MediaLoopOS/2.2",
         },
     )
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
             info = json.loads(resp.read().decode("utf-8"))
-            print(f"[gdrive] Uploaded master {file_path.name} -> id={info['id']}", flush=True)
-            return {"id": str(info["id"]), "webViewLink": str(info.get("webViewLink", ""))}
+            print(f"[gdrive] Uploaded '{remote_name}' -> id={info['id']}", flush=True)
+            return {
+                "id": str(info["id"]),
+                "name": remote_name,
+                "webViewLink": str(info.get("webViewLink", f"https://drive.google.com/file/d/{info['id']}/view")),
+            }
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Google Drive upload HTTP {exc.code}: {err[:400]}") from exc
+
+
+def upload_job_bundle(
+    access_token: str,
+    brand_slug: str,
+    title: str,
+    job_id: str,
+    master_mp4: Path,
+    audio_wav: Path | None = None,
+    subtitles_ass: Path | None = None,
+    script_json: Path | None = None,
+) -> dict[str, str]:
+    """Uploads master MP4 to 02-MEDIA-MASTERS and sources (.wav, .ass, .json) to 03-SOURCES."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    base = make_readable_basename(title, job_id)
+
+    master_info = upload_file_to_folder(
+        access_token,
+        master_mp4,
+        folder_id=tree["masters_month"],
+        remote_name=f"{base}.mp4",
+        mime_type="video/mp4",
+    )
+
+    optional_sources = (
+        (audio_wav, f"{base}.wav", "audio/wav"),
+        (subtitles_ass, f"{base}.ass", "text/plain"),
+        (script_json, f"{base}.json", "application/json"),
+    )
+    for path_obj, remote_name, mime in optional_sources:
+        if path_obj and path_obj.is_file():
+            try:
+                upload_file_to_folder(access_token, path_obj, tree["sources_month"], remote_name, mime)
+            except Exception as exc:
+                print(f"[gdrive] Source upload warning ({remote_name}): {exc}", flush=True)
+
+    return master_info
 
 
 def download_file(access_token: str, file_id: str, dest_path: Path) -> Path:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(
         f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media",
-        headers={"Authorization": f"Bearer {access_token}"},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": "MediaLoopOS/2.2",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:

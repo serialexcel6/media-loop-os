@@ -1,6 +1,6 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker (Unified Stage 2.2)
- * Telegram Webhook + D1 API + GitHub Dispatch + 07:00 Morning Page + TG Channel / YouTube / TikTok Publish Kit
+ * MediaLoop OS Mobile Hub — Cloudflare Worker (Stage 2.2 Complete)
+ * Telegram Webhook + D1 API + GitHub Dispatch + Selective Platform Retry + 07:00 Morning Page
  */
 
 const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
@@ -42,7 +42,7 @@ async function dispatchWorkflow(env, workflowFile, inputs) {
 }
 
 function makeJobId() {
-  return new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+  return new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14);
 }
 
 function escapeHtml(str) {
@@ -206,6 +206,27 @@ async function handleCallback(env, callbackQuery) {
     return;
   }
 
+  // Selective platform retry buttons: retry_yt, retry_tg, retry_tt
+  const retryMap = { retry_yt: "youtube", retry_tg: "telegram", retry_tt: "tiktok" };
+  if (action in retryMap) {
+    const onlyTarget = retryMap[action];
+    const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+      job_id: jobId,
+      only: onlyTarget,
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: callbackQuery.id,
+      text: dispatch.ok ? `🔁 Повторяю ${onlyTarget}...` : "⚠️ Ошибка запуска",
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: dispatch.ok
+        ? `🔁 Запустил повторную публикацию только для **${onlyTarget}** (Job: ${jobId})...`
+        : `⚠️ Не удалось запустить повтор для ${onlyTarget}: ${dispatch.error}`,
+    });
+    return;
+  }
+
   const existing = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
 
   if (action === "approve") {
@@ -217,9 +238,12 @@ async function handleCallback(env, callbackQuery) {
       .bind(jobId, chatId)
       .run();
 
-    // Path A: Uncompressed Google Drive master exists -> dispatch Stage 2.2 Publisher (TG + YT Shorts + TikTok sendDocument)
+    // Path A: Uncompressed Google Drive master exists -> dispatch Stage 2.2 Publisher
     if (hasDriveMaster) {
-      const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: jobId });
+      const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+        job_id: jobId,
+        only: "all",
+      });
       if (!dispatch.ok) {
         await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
           callback_query_id: callbackQuery.id,
@@ -237,7 +261,7 @@ async function handleCallback(env, callbackQuery) {
         .run();
       await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
         callback_query_id: callbackQuery.id,
-        text: "🚀 Запустил публикацию оригинала!",
+        text: "🚀 Публикую оригинал!",
       });
       await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
         chat_id: chatId,
@@ -246,12 +270,12 @@ async function handleCallback(env, callbackQuery) {
       });
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: `🚀 Запустил публикацию оригинала (Job: ${jobId}) в Telegram-канал, YouTube Shorts и сборку TikTok Publish Kit...`,
+        text: `🚀 Запустил публикацию оригинала (Job: ${jobId}) → Telegram-канал, YouTube Shorts и TikTok Publish Kit (файлом без сжатия)...`,
       });
       return;
     }
 
-    // Path B: Instant Telegram Channel publish + TikTok SEO/Music Kit (no Drive master needed)
+    // Path B: Fallback if no Drive master metadata found in D1
     const channelId = (env.TG_CHANNEL_ID || "").trim();
     const videoFileId = callbackQuery.message?.video?.file_id || "";
     const tgCaption = (script.telegram_caption || cleanPublicCaption(callbackQuery.message?.caption || "")).trim();
@@ -271,7 +295,7 @@ async function handleCallback(env, callbackQuery) {
         });
         await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
           chat_id: chatId,
-          text: `⚠️ Не удалось опубликовать в ${channelId}: ${pubResp.description || "error"}\nПроверь, что бот — админ канала.`,
+          text: `⚠️ Не удалось опубликовать в ${channelId}: ${pubResp.description || "error"}`,
         });
         return;
       }
@@ -299,14 +323,6 @@ async function handleCallback(env, callbackQuery) {
       message_id: callbackQuery.message.message_id,
       reply_markup: { inline_keyboard: [] },
     });
-
-    if (finalStatus === "published") {
-      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-        chat_id: chatId,
-        text: `🚀 Опубликовано в Telegram-канал ${channelId} (Job: ${jobId})!`,
-      });
-    }
-
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: formatTikTokKitHtml(jobId, Object.keys(script).length ? script : { caption: tgCaption }),
@@ -394,7 +410,6 @@ export default {
       return Response.json({ ok: true, service: "media-loop-os-hub" });
     }
 
-    // Internal API for GitHub Actions pipeline <-> D1 sync
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const body = await request.json();

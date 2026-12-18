@@ -1,4 +1,4 @@
-"""MediaLoop OS Pipeline (Stage 2.2): Brand -> Brain (SEO+Music) -> TTS -> Render -> Drive Master -> D1 -> Telegram."""
+"""MediaLoop OS Pipeline (Stage 2.2): Brand -> Brain (SEO+Music) -> TTS -> Render -> Drive -> D1 -> Telegram."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ import os
 from pathlib import Path
 import struct
 import sys
+import urllib.error
 import urllib.request
 import wave
 
 from core.brand_loader import load_brand
 from core.brain import generate_script
-from core.gdrive import get_google_access_token, upload_master_file
+from core.gdrive import get_google_access_token, make_readable_basename, upload_job_bundle
 from core.render import render_vertical_video
 from core.telegram_handoff import send_alert, send_video_for_approval
 from core.tts import synthesize_voiceover
@@ -55,11 +56,15 @@ def _register_job_in_worker(
         headers={
             "Content-Type": "application/json",
             "X-Worker-Secret": worker_secret,
+            "User-Agent": "MediaLoopOS/2.2",
         },
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             print(f"[pipeline] Synced job {job_id} to Worker D1: {resp.read().decode('utf-8')}", flush=True)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        print(f"[pipeline] Worker D1 sync warning: HTTP {exc.code}: {body[:300]}", flush=True)
     except Exception as exc:
         print(f"[pipeline] Worker D1 sync warning: {exc}", flush=True)
 
@@ -82,8 +87,8 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
                 "narration": "Щойно ти зменшуєш перший крок до двох хвилин, опір зникає.",
             },
         ],
-        "telegram_caption": "Твій мозок не лінується — він уникає невизначеності. Зменш перший крок до 2 хвилин, і опір зникне. А що ти відкладаєш найчастіше?",
-        "tiktok_seo_caption": "Чому мозок уникає важливих рішень і як побороти прокрастинацію за 2 хвилини. Простий психологічний прийом для фокусу та продуктивності щодня.",
+        "telegram_caption": "Твій мозок не лінується — він уникає невизначеності. Зменш перший крок до 2 хвилин, і опір зникне.",
+        "tiktok_seo_caption": "Чому мозок уникає важливих рішень і як побороти прокрастинацію за 2 хвилини.",
         "tiktok_hashtags": ["#психологія", "#прокрастинація", "#продуктивність", "#саморозвиток", "#мислення"],
         "tiktok_music": {
             "track": "Øneheart x reidenshi - snowfall",
@@ -127,20 +132,23 @@ def main() -> int:
     out_dir = (repo_root / args.output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    job_id = args.job_id.strip() or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    raw_job_id = args.job_id.strip().strip(".")
+    job_id = raw_job_id or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     brand = load_brand(repo_root, args.brand)
     voice_name = args.voice.strip() or brand.default_voice
     print(f"[pipeline] Job {job_id} | brand={brand.slug} | lang={brand.language} | voice={voice_name}", flush=True)
 
+    script_json_path = out_dir / "script.json"
     if args.dry_run:
         script, audio_wav, duration = _create_dry_run_fixture(out_dir)
+        script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
     else:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not gemini_key:
             raise RuntimeError("Missing required environment variable: GEMINI_API_KEY")
 
         script = generate_script(gemini_key, brand, args.topic)
-        (out_dir / "script.json").write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+        script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
         if not script.get("qa_passed", True):
             reason = script.get("loop_interruption_reason") or script.get("qa_notes") or "Editorial QA failed"
@@ -155,7 +163,8 @@ def main() -> int:
         audio_wav = out_dir / f"{job_id}_voice.wav"
         _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav)
 
-    output_mp4 = out_dir / f"{brand.slug}_{job_id}.mp4"
+    readable_name = make_readable_basename(str(script.get("title", "")), job_id)
+    output_mp4 = out_dir / f"{readable_name}.mp4"
     qa_info = render_vertical_video(
         audio_wav=audio_wav,
         output_mp4=output_mp4,
@@ -165,14 +174,24 @@ def main() -> int:
         duration=duration,
         allow_whisper=not args.dry_run,
     )
-    print(f"[pipeline] Render QA passed: {json.dumps(qa_info)}", flush=True)
+    qa_info["readable_filename"] = output_mp4.name
+    print(f"[pipeline] Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:
-        # Optional Google Drive uncompressed master backup
+        # Structured Google Drive upload (02-MEDIA-MASTERS + 03-SOURCES)
         try:
             g_token = get_google_access_token()
             if g_token:
-                drive_info = upload_master_file(g_token, output_mp4, brand.slug, mime_type="video/mp4")
+                drive_info = upload_job_bundle(
+                    access_token=g_token,
+                    brand_slug=brand.slug,
+                    title=str(script.get("title", "")),
+                    job_id=job_id,
+                    master_mp4=output_mp4,
+                    audio_wav=audio_wav,
+                    subtitles_ass=output_mp4.with_suffix(".ass"),
+                    script_json=script_json_path,
+                )
                 qa_info["drive_file_id"] = drive_info["id"]
                 qa_info["drive_url"] = drive_info["webViewLink"]
             else:
