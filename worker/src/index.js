@@ -79,6 +79,87 @@ function formatTikTokKitHtml(jobId, script) {
   );
 }
 
+
+const MAIN_REPLY_KEYBOARD = {
+  keyboard: [
+    [{ text: "🎬 Новый ролик" }, { text: "📋 Статус" }],
+    [{ text: "📊 Лимиты" }, { text: "☀️ Morning Page" }],
+    [{ text: "📁 Папки и музыка" }, { text: "❓ Помощь" }],
+  ],
+  resize_keyboard: true,
+  is_persistent: true,
+};
+
+const BOT_MENU_COMMANDS = [
+  { command: "new", description: "Создать ролик: /new <тема>" },
+  { command: "status", description: "Статус очереди и последние задачи" },
+  { command: "limits", description: "Лимиты и квоты всех сервисов" },
+  { command: "morning", description: "Показать Morning Page сейчас" },
+  { command: "help", description: "Меню и список команд" },
+];
+
+/**
+ * LIMITS REGISTRY — PERMANENT RULE:
+ * Whenever a new platform, API, storage, or render module is added to MediaLoop OS,
+ * add its quota/limits and live D1 counters here so "📊 Лимиты" stays 100% up to date.
+ */
+async function buildLimitsReport(env) {
+  const todayJobsRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE date(created_at) = date('now')`
+  ).first();
+  const todayPubRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE date(updated_at) = date('now') AND status = 'published'`
+  ).first();
+  const monthJobsRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now')`
+  ).first();
+  const totalJobsRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs`
+  ).first();
+
+  const todayJobs = Number(todayJobsRow?.cnt || 0);
+  const todayPub = Number(todayPubRow?.cnt || 0);
+  const monthJobs = Number(monthJobsRow?.cnt || 0);
+  const totalJobs = Number(totalJobsRow?.cnt || 0);
+  const ytUnitsUsed = todayPub * 1600;
+  const ytLeft = Math.max(0, 6 - todayPub);
+
+  return [
+    "📊 <b>MediaLoop OS — Лимиты и квоты ($0 стек)</b>",
+    "",
+    "<b>1. GitHub Actions (public repo)</b>",
+    "• Минуты: <b>∞ безлимит</b> (бесплатно для public)",
+    "• Лимиты раннера: до 6 ч/задача, до 20 параллельно, 500 МБ артефактов",
+    "",
+    "<b>2. Cloudflare Workers + D1</b>",
+    "• Workers: <b>100 000</b> запросов / сутки (Free)",
+    "• D1: <b>5 000 000</b> чтений и <b>100 000</b> записей / сутки, 5 ГБ диск",
+    `• Задач в D1: сегодня <b>${todayJobs}</b> | месяц <b>${monthJobs}</b> | всего <b>${totalJobs}</b>`,
+    "",
+    "<b>3. Google Gemini API (Free Tier)</b>",
+    "• Мозг + Search (3.8-flash / 3.5-flash-lite): ~15 RPM / ~1 000–1 500 RPD",
+    "• Озвучка TTS (3.8-flash-lite-tts): ~10–15 RPM / ~100 RPD",
+    `• Расход сегодня (оценка): <b>${todayJobs}</b> рол. (~${todayJobs * 2} текст, ~${todayJobs} TTS)`,
+    "",
+    "<b>4. YouTube Data API v3</b>",
+    "• Квота: <b>10 000 units / сутки</b> (сброс ~10:00 по Киеву)",
+    "• 1 загрузка Short = 1 600 units → макс. <b>6 Shorts / сутки</b>",
+    `• Сегодня: <b>${todayPub} / 6</b> (~${ytUnitsUsed} / 10 000 units, осталось ~${ytLeft})`,
+    "• ⚠️ OAuth в статусе Testing: refresh-токен живёт 7 дней",
+    "",
+    "<b>5. Google Drive (Google AI Pro)</b>",
+    "• Диск: <b>2 ТБ</b> | Загрузка API: <b>750 ГБ / сутки</b>",
+    "• Наши Shorts (~1–5 МБ): практически безлимит",
+    "",
+    "<b>6. Монтажёр (FFmpeg + HyperFrames + Subtitles)</b>",
+    "• Работает локально на раннере → <b>$0</b>, без внешних API-лимитов",
+    "• Формат: 1080×1920 (9:16) | FFmpeg ~2–5 сек, HyperFrames ~18 сек",
+    "",
+    "<b>7. Telegram Bot API</b>",
+    "• До 30 сообщ./сек | до 20 постов/мин в канал | файлы до <b>50 МБ</b>",
+  ].join("\n");
+}
+
 async function buildMorningPage(env) {
   const counts = await env.DB.prepare(
     `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') GROUP BY status`
@@ -121,22 +202,91 @@ async function buildMorningPage(env) {
 async function handleCommand(env, chatId, text) {
   const trimmed = text.trim();
 
-  if (trimmed === "/start" || trimmed === "/help") {
+  if (trimmed === "/start" || trimmed === "/help" || trimmed === "❓ Помощь") {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: BOT_MENU_COMMANDS });
     const help = [
-      "🎛 MediaLoop OS Mobile Hub подключён.",
+      "🎛 <b>MediaLoop OS — Пульт управления</b>",
       "",
-      "Команды:",
-      "/new <тема> — сгенерировать ролик + SEO/музыку и получить превью сюда",
-      "/status — последние задачи и статус очереди",
-      "/morning — показать Morning Page прямо сейчас",
+      "Используй кнопки меню внизу или команды:",
+      "• <code>/new тема</code> — сгенерировать ролик (озвучка + музыка + субтитры + Drive)",
+      "• <code>/status</code> — очередь и последние задачи",
+      "• <code>/limits</code> — квоты и лимиты всех сервисов",
+      "• <code>/morning</code> — сводка Morning Page",
     ].join("\n");
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", { chat_id: chatId, text: help });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: help,
+      parse_mode: "HTML",
+      reply_markup: MAIN_REPLY_KEYBOARD,
+    });
     return;
   }
 
-  if (trimmed === "/status" || trimmed === "/morning") {
+  if (trimmed === "🎬 Новый ролик") {
+    const msg = [
+      "🎬 <b>Запуск нового ролика</b>",
+      "",
+      "Напиши команду с темой, например:",
+      "<code>/new Чому мозок саботує нові звички</code>",
+      "",
+      "Или выбери быстрый тест кнопкой ниже:",
+    ].join("\n");
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: msg,
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "⚡ Быстрый тест (психология)", callback_data: "quick_new:default" }],
+        ],
+      },
+    });
+    return;
+  }
+
+  if (trimmed === "📁 Папки и музыка") {
+    const owner = env.GITHUB_OWNER || "serialexcel6";
+    const repo = env.GITHUB_REPO || "media-loop-os";
+    const msg = [
+      "📁 <b>Быстрые ссылки и папки проекта</b>",
+      "",
+      `• <a href="https://github.com/${owner}/${repo}/tree/main/assets/music">🎵 Папка музыки (GitHub assets/music)</a>`,
+      `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (логи и запуски)</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">☁️ Google Drive (MediaLoop-OS/)</a>`,
+      "",
+      "<i>Структура на Диске: 01-BACKUPS, 02-MEDIA-MASTERS, 03-SOURCES, 04-DOCUMENTS, 05-ARCHIVE.</i>",
+    ].join("\n");
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: msg,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+    });
+    return;
+  }
+
+  if (trimmed === "/limits" || trimmed === "📊 Лимиты") {
+    const report = await buildLimitsReport(env);
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: report,
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [[{ text: "🔄 Обновить лимиты", callback_data: "show_limits:refresh" }]],
+      },
+    });
+    return;
+  }
+
+  if (trimmed === "/status" || trimmed === "/morning" || trimmed === "📋 Статус" || trimmed === "☀️ Morning Page") {
     const summary = await buildMorningPage(env);
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", { chat_id: chatId, text: summary });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: summary,
+      reply_markup: {
+        inline_keyboard: [[{ text: "📊 Лимиты", callback_data: "show_limits:open" }]],
+      },
+    });
     return;
   }
 
@@ -202,6 +352,32 @@ async function handleCallback(env, callbackQuery) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
       text: "Некорректная кнопка",
+    });
+    return;
+  }
+
+  if (action === "quick_new") {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: callbackQuery.id,
+      text: "🚀 Запускаю тестовый ролик...",
+    });
+    await handleCommand(env, chatId, "/new Чому мозок уникає важливих рішень і як це зламати за 2 хвилини");
+    return;
+  }
+
+  if (action === "show_limits") {
+    const report = await buildLimitsReport(env);
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: callbackQuery.id,
+      text: "📊 Лимиты обновлены",
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: report,
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [[{ text: "🔄 Обновить лимиты", callback_data: "show_limits:refresh" }]],
+      },
     });
     return;
   }

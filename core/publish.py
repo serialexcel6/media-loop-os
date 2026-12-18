@@ -64,6 +64,7 @@ def main() -> int:
 
     drive_file_id = video_meta.get("drive_file_id", "")
     drive_url = video_meta.get("drive_url", "")
+    tiktok_drive_url = video_meta.get("tiktok_drive_url") or drive_url
     readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
 
     master_mp4: Path | None = None
@@ -119,7 +120,7 @@ def main() -> int:
                 chat_id=tg_chat,
                 script=script,
                 job_id=job_id,
-                drive_url=drive_url,
+                drive_url=tiktok_drive_url,
             )
             published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
         except Exception as exc:

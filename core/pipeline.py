@@ -17,7 +17,7 @@ import wave
 from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import get_google_access_token, make_readable_basename, upload_job_bundle
-from core.render import render_vertical_video
+from core.render import render_hybrid_videos
 from core.telegram_handoff import send_alert, send_video_for_approval
 from core.tts import synthesize_voiceover
 
@@ -165,13 +165,16 @@ def main() -> int:
 
     readable_name = make_readable_basename(str(script.get("title", "")), job_id)
     output_mp4 = out_dir / f"{readable_name}.mp4"
-    qa_info = render_vertical_video(
+    output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
+    qa_info, output_clean_mp4, music_track = render_hybrid_videos(
         audio_wav=audio_wav,
-        output_mp4=output_mp4,
+        output_music_mp4=output_mp4,
+        output_clean_mp4=output_clean_mp4,
         brand_label=brand.slug,
         brand_language=brand.language,
         script=script,
         duration=duration,
+        repo_root=repo_root,
         allow_whisper=not args.dry_run,
     )
     qa_info["readable_filename"] = output_mp4.name
@@ -188,12 +191,15 @@ def main() -> int:
                     title=str(script.get("title", "")),
                     job_id=job_id,
                     master_mp4=output_mp4,
+                    tiktok_clean_mp4=output_clean_mp4,
                     audio_wav=audio_wav,
-                    subtitles_ass=output_mp4.with_suffix(".ass"),
+                    subtitles_ass=output_clean_mp4.with_suffix(".ass"),
                     script_json=script_json_path,
                 )
                 qa_info["drive_file_id"] = drive_info["id"]
                 qa_info["drive_url"] = drive_info["webViewLink"]
+                if drive_info.get("tiktok_webViewLink"):
+                    qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
             else:
                 print("[pipeline] Google OAuth not configured yet; skipping Drive master upload.", flush=True)
         except Exception as exc:

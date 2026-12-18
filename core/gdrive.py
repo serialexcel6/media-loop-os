@@ -164,6 +164,7 @@ def upload_job_bundle(
     title: str,
     job_id: str,
     master_mp4: Path,
+    tiktok_clean_mp4: Path | None = None,
     audio_wav: Path | None = None,
     subtitles_ass: Path | None = None,
     script_json: Path | None = None,
@@ -191,6 +192,20 @@ def upload_job_bundle(
                 upload_file_to_folder(access_token, path_obj, tree["sources_month"], remote_name, mime)
             except Exception as exc:
                 print(f"[gdrive] Source upload warning ({remote_name}): {exc}", flush=True)
+
+    if tiktok_clean_mp4 and tiktok_clean_mp4.is_file():
+        try:
+            tt_info = upload_file_to_folder(
+                access_token,
+                tiktok_clean_mp4,
+                folder_id=tree["masters_month"],
+                remote_name=f"{base} [TikTok-NoMusic].mp4",
+                mime_type="video/mp4",
+            )
+            master_info["tiktok_id"] = tt_info["id"]
+            master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
+        except Exception as exc:
+            print(f"[gdrive] TikTok clean master upload warning: {exc}", flush=True)
 
     return master_info
 

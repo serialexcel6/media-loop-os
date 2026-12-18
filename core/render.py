@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import random
+import shutil
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -198,3 +200,125 @@ def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, An
         "size_bytes": video_path.stat().st_size,
         "qa_passed": True,
     }
+
+
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+
+
+def pick_background_music(repo_root: Path, mood: str = "dark") -> tuple[Path | None, str]:
+    """Picks a royalty-free track from assets/music/<mood>/ (fallback: any track under assets/music/)."""
+    music_root = repo_root / "assets" / "music"
+    if not music_root.is_dir():
+        return None, ""
+
+    clean_mood = (mood or "dark").strip().lower()
+    if clean_mood not in ("dark", "calm", "tension"):
+        clean_mood = "dark"
+
+    mood_dir = music_root / clean_mood
+    candidates: list[Path] = []
+    if mood_dir.is_dir():
+        candidates = [p for p in mood_dir.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS]
+    if not candidates:
+        candidates = [p for p in music_root.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS]
+    if not candidates:
+        return None, ""
+
+    chosen = random.choice(sorted(candidates))
+    return chosen, chosen.stem
+
+
+def mix_background_music(
+    clean_mp4: Path,
+    bg_music: Path,
+    output_mp4: Path,
+    duration: float,
+) -> Path:
+    """Remuxes video (-c:v copy, <1s) with auto-ducked background music (sidechaincompress + fade)."""
+    total_dur = max(1.0, duration + 0.4)
+    fade_out_start = max(0.2, total_dur - 1.0)
+    filter_complex = (
+        f"[0:a]asplit=2[voice_main][voice_sc];"
+        f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
+        f"volume=0.18,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
+        f"[bg_pre][voice_sc]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=350[bg_ducked];"
+        f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+        f"alimiter=limit=0.95[aout]"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(clean_mp4),
+        "-stream_loop",
+        "-1",
+        "-i",
+        str(bg_music),
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "0:v:0",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        "-movflags",
+        "+faststart",
+        "-shortest",
+        str(output_mp4),
+    ]
+    subprocess.run(cmd, check=True)
+    return output_mp4
+
+
+def render_hybrid_videos(
+    audio_wav: Path,
+    output_music_mp4: Path,
+    output_clean_mp4: Path,
+    brand_label: str,
+    brand_language: str,
+    script: dict[str, Any],
+    duration: float,
+    repo_root: Path,
+    allow_whisper: bool = True,
+    bg_music_override: Path | None = None,
+) -> tuple[dict[str, Any], Path, str]:
+    """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
+    qa_clean = render_vertical_video(
+        audio_wav=audio_wav,
+        output_mp4=output_clean_mp4,
+        brand_label=brand_label,
+        brand_language=brand_language,
+        script=script,
+        duration=duration,
+        allow_whisper=allow_whisper,
+    )
+
+    mood = str(script.get("music_mood") or "dark")
+    if bg_music_override and bg_music_override.is_file():
+        bg_path, track_name = bg_music_override, bg_music_override.stem
+    else:
+        bg_path, track_name = pick_background_music(repo_root, mood)
+
+    if bg_path:
+        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration)
+        qa = verify_render_qa(output_music_mp4, expected_duration=duration)
+        qa["subtitle_method"] = qa_clean["subtitle_method"]
+        qa["subtitle_chunks"] = qa_clean["subtitle_chunks"]
+        qa["music_track"] = track_name
+        qa["music_mood"] = mood
+    else:
+        shutil.copy2(output_clean_mp4, output_music_mp4)
+        qa = dict(qa_clean)
+        qa["music_track"] = ""
+        qa["music_mood"] = mood
+
+    return qa, output_clean_mp4, track_name

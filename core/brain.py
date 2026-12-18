@@ -112,6 +112,7 @@ Return ONLY valid JSON with this exact schema:
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
   "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences weaving real high-intent search keywords smoothly into readable prose)",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "music_mood": "dark | calm | tension",
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
     "mood": "Short mood description in {brand.language}",
