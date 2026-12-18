@@ -29,9 +29,7 @@ def _generate_cf_flux_image(
     payload = json.dumps(
         {
             "prompt": f"{prompt.strip()[:380]}{STYLE_LOCK_SUFFIX}",
-            "num_steps": 4,
-            "width": 768,
-            "height": 1344,
+            "steps": 4,
         }
     ).encode("utf-8")
     req = urllib.request.Request(

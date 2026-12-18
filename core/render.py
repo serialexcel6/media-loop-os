@@ -337,22 +337,22 @@ def mix_background_music(
     duration: float,
     music_only: bool = False,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with background music (auto-ducked if voice, or full-level if T1)."""
+    """Remuxes video (-c:v copy, <1s) with background music: uniform 8% under voiceover, 38% for T1."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.0)
 
     if music_only:
         filter_complex = (
             f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-            f"volume=0.45,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0,"
+            f"volume=0.38,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0,"
             f"alimiter=limit=0.95[aout]"
         )
     else:
         filter_complex = (
             f"[0:a]asplit=2[voice_main][voice_sc];"
             f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-            f"volume=0.28,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
-            f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=3.2:attack=25:release=350[bg_ducked];"
+            f"volume=0.08,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
+            f"[bg_pre][voice_sc]sidechaincompress=threshold=0.05:ratio=2.4:attack=25:release=350[bg_ducked];"
             f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
             f"alimiter=limit=0.95[aout]"
         )

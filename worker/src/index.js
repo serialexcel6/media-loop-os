@@ -298,31 +298,48 @@ function makeBar(remaining, total, slots = 6) {
 }
 
 async function buildLimitsReport(env) {
-  const todayJobsRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE date(created_at) = date('now')`
-  ).first();
-  const todayPubRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE date(updated_at) = date('now') AND status = 'published'`
-  ).first();
+  const todayRows = await env.DB.prepare(
+    `SELECT status, video_meta_json FROM jobs WHERE date(created_at) = date('now') OR date(updated_at) = date('now')`
+  ).all();
 
-  const todayJobs = Number(todayJobsRow?.cnt || 0);
-  const todayPub = Number(todayPubRow?.cnt || 0);
+  let todayJobs = 0;
+  let todayPub = 0;
+  let todayTts = 0;
+  let todayFluxScenes = 0;
+
+  for (const row of todayRows.results || []) {
+    todayJobs += 1;
+    let meta = {};
+    try {
+      meta = row.video_meta_json ? JSON.parse(row.video_meta_json) : {};
+    } catch (_) {}
+    const tier = String(meta.tier || "t3").toLowerCase();
+    if (row.status === "published" && tier !== "t2") {
+      todayPub += 1;
+    }
+    if (meta.duration && tier !== "t1" && tier !== "t2") {
+      todayTts += 1;
+    }
+    if (tier !== "t5") {
+      todayFluxScenes += Number(meta.scene_count || 0);
+    }
+  }
 
   const ytTotal = 6;
   const ytLeft = Math.max(0, ytTotal - todayPub);
   const ytPct = Math.round((ytLeft / ytTotal) * 100);
 
   const ttsTotal = 100;
-  const ttsLeft = Math.max(0, ttsTotal - todayJobs);
+  const ttsLeft = Math.max(0, ttsTotal - todayTts);
   const ttsPct = Math.round((ttsLeft / ttsTotal) * 100);
 
   const brainTotal = 1000;
   const brainLeft = Math.max(0, brainTotal - todayJobs * 2);
   const brainPct = Math.round((brainLeft / brainTotal) * 100);
 
-  // Cloudflare Workers AI Free Tier: 10,000 Neurons/day (~300 Neurons per T3 video with 5 FLUX scenes)
+  // Cloudflare Workers AI Free Tier: 10,000 Neurons/day (~60 Neurons per 4-step FLUX image)
   const cfAiTotal = 10000;
-  const cfAiLeft = Math.max(0, cfAiTotal - todayJobs * 300);
+  const cfAiLeft = Math.max(0, cfAiTotal - todayFluxScenes * 60);
   const cfAiPct = Math.round((cfAiLeft / cfAiTotal) * 100);
 
   return [

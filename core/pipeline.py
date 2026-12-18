@@ -530,6 +530,7 @@ def main() -> int:
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
+    qa_info["scene_count"] = len(scene_media)
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:

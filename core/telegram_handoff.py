@@ -182,10 +182,12 @@ def send_video_for_approval(
     sub_mode = qa_info.get("subtitle_method", "auto")
     drive_tag = " • Drive:OK" if qa_info.get("drive_file_id") else ""
     music_tag = f" • 🎵 {qa_info['music_track']}" if qa_info.get("music_track") else ""
+    scenes_n = int(qa_info.get("scene_count") or 0)
+    scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
     caption = (
         f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
         f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{music_tag}{drive_tag} • Job: {job_id}"
+        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
         caption = caption[:997] + "..."
