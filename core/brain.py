@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -11,9 +12,10 @@ from core.brand_loader import BrandKnowledge
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 PREFERRED_TEXT_MODELS = (
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
 )
 
 
@@ -42,11 +44,13 @@ def discover_text_models(api_key: str) -> list[str]:
                 and "tts" not in name.lower()
                 and "image" not in name.lower()
                 and "audio" not in name.lower()
+                and "2.0" not in name
+                and "2.5" not in name
                 and name not in candidates
             ):
                 candidates.append(name)
     except Exception as exc:
-        print(f"[brain] Model discovery warning (using defaults): {exc}")
+        print(f"[brain] Model discovery warning (using defaults): {exc}", flush=True)
     return candidates
 
 
@@ -62,7 +66,7 @@ BRAND KNOWLEDGE LAYER:
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
-  "title": "Short compelling title in {brand.language} (max 60 chars)",
+  "title": "Short compelling title in {brand.language} (max 55 chars)",
   "hook": "Opening 2-second hook line in {brand.language}",
   "beats": [
     {{
@@ -81,7 +85,7 @@ STRICT RULES:
 1. Create 5 to 6 beats total. Total narration length: 45 to 70 words (around 22-32 seconds spoken).
 2. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
 3. No invented statistics, no fake studies, no unverified quotes.
-4. Keep `on_screen_text` crisp and readable for 9:16 mobile safe zones.
+4. Write natural, clean spoken {brand.language} in `narration` (avoid stage directions, brackets, or English notes).
 5. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions (medical/legal advice, unverified factual claim, etc.), set `qa_passed` to false and explain in `loop_interruption_reason`.
 """
 
@@ -99,22 +103,27 @@ def generate_script(api_key: str, brand: BrandKnowledge, topic: str) -> dict[str
     last_error: Exception | None = None
     for model_name in discover_text_models(api_key):
         url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
-        try:
-            print(f"[brain] Generating script with {model_name}...")
-            resp = _http_json(url, payload=payload, timeout=90)
-            parts = resp["candidates"][0]["content"]["parts"]
-            raw_text = "".join(p.get("text", "") for p in parts).strip()
-            if raw_text.startswith("```"):
-                raw_text = raw_text.strip("`")
-                if raw_text.lower().startswith("json"):
-                    raw_text = raw_text[4:].strip()
-            script = json.loads(raw_text)
-            if not script.get("beats") or not isinstance(script["beats"], list):
-                raise ValueError("Model returned JSON without a valid 'beats' list")
-            script["_model"] = model_name
-            return script
-        except Exception as exc:
-            print(f"[brain] {model_name} failed: {exc}")
-            last_error = exc
+        for attempt in range(2):
+            try:
+                print(f"[brain] Generating script with {model_name}...", flush=True)
+                resp = _http_json(url, payload=payload, timeout=90)
+                parts = resp["candidates"][0]["content"]["parts"]
+                raw_text = "".join(p.get("text", "") for p in parts).strip()
+                if raw_text.startswith("```"):
+                    raw_text = raw_text.strip("`")
+                    if raw_text.lower().startswith("json"):
+                        raw_text = raw_text[4:].strip()
+                script = json.loads(raw_text)
+                if not script.get("beats") or not isinstance(script["beats"], list):
+                    raise ValueError("Model returned JSON without a valid 'beats' list")
+                script["_model"] = model_name
+                return script
+            except Exception as exc:
+                print(f"[brain] {model_name} attempt {attempt + 1} failed: {exc}", flush=True)
+                last_error = exc
+                if "HTTP 503" in str(exc) or "HTTP 502" in str(exc):
+                    time.sleep(2)
+                    continue
+                break
 
     raise RuntimeError(f"All Gemini text models failed. Last error: {last_error}")

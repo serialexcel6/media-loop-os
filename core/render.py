@@ -1,12 +1,13 @@
-"""Render Engine: builds 1080x1920 vertical MP4 with safe-zone ASS subtitles and QA."""
+"""Render Engine: builds 1080x1920 vertical MP4 with modern interactive word-highlighted ASS captions."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import subprocess
-import textwrap
 from typing import Any
+
+from core.subtitles import WordTiming, align_words, group_word_chunks
 
 
 def _format_ass_time(seconds: float) -> str:
@@ -21,43 +22,16 @@ def _format_ass_time(seconds: float) -> str:
 
 
 def _escape_ass_text(text: str) -> str:
-    cleaned = text.replace("\\", "\\\\").replace("{", "(").replace("}", ")")
-    return cleaned.strip()
+    return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").strip()
 
 
-def _wrap_for_vertical(text: str, width: int = 22) -> str:
-    lines = textwrap.wrap(text.strip(), width=width, break_long_words=False)
-    return r"\N".join(_escape_ass_text(line) for line in lines)
-
-
-def allocate_beat_timings(beats: list[dict[str, Any]], total_duration: float) -> list[tuple[float, float, dict[str, Any]]]:
-    """Allocates proportional timestamps across beats based on spoken word/char weight."""
-    weights: list[float] = []
-    for beat in beats:
-        narration = str(beat.get("narration") or beat.get("on_screen_text") or "")
-        # Weight by character count + slight pause bonus per beat
-        weights.append(max(12.0, float(len(narration)) + 14.0))
-
-    total_weight = sum(weights)
-    cursor = 0.0
-    timed: list[tuple[float, float, dict[str, Any]]] = []
-    for idx, (beat, w) in enumerate(zip(beats, weights)):
-        seg_dur = (w / total_weight) * total_duration
-        start = cursor
-        end = total_duration if idx == len(beats) - 1 else cursor + seg_dur
-        timed.append((start, end, beat))
-        cursor = end
-    return timed
-
-
-def build_ass_file(
+def build_interactive_ass(
     ass_path: Path,
     brand_label: str,
-    title: str,
-    timed_beats: list[tuple[float, float, dict[str, Any]]],
+    chunks: list[list[WordTiming]],
     total_duration: float,
 ) -> None:
-    """Creates a 1080x1920 safe-zone ASS subtitle script (Cyrillic + Latin UTF-8)."""
+    """Creates 1080x1920 safe-zone ASS file with live word-by-word highlight + clean compact header."""
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -67,27 +41,44 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: BrandTag,DejaVu Sans,34,&H00A8B3CF,&H000000FF,&H00000000,&H64000000,1,0,0,0,100,100,2,0,1,2,0,8,90,90,170,1
-Style: HookCard,DejaVu Sans,74,&H005CE1E6,&H000000FF,&H000B0F19,&H80000000,1,0,0,0,100,100,0,0,1,5,2,5,90,150,260,1
-Style: BeatText,DejaVu Sans,68,&H00FFFFFF,&H000000FF,&H000B0F19,&H80000000,1,0,0,0,100,100,0,0,1,5,2,5,90,150,260,1
-Style: StepNum,DejaVu Sans,32,&H007A869A,&H000000FF,&H00000000,&H64000000,1,0,0,0,100,100,2,0,1,2,0,2,90,150,390,1
+Style: BrandTag,DejaVu Sans,26,&H009AA8C7,&H000000FF,&H00000000,&H64000000,1,0,0,0,100,100,3,0,1,2,0,8,100,100,150,1
+Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,90,90,260,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    # ASS colors are &HBBGGRR: bright gold #FFD166 -> &H0066D1FF, crisp white -> &H00FFFFFF
+    active_open = r"{\c&H0066D1FF&\fscx108\fscy108}"
+    active_close = r"{\c&H00FFFFFF&\fscx100\fscy100}"
+
     events: list[str] = []
     end_all = _format_ass_time(total_duration)
-    top_label = _escape_ass_text(f"{brand_label.upper()}  •  {title[:42]}")
-    events.append(f"Dialogue: 0,0:00:00.00,{end_all},BrandTag,,0,0,0,,{{\\fad(250,250)}}{top_label}")
+    safe_brand = _escape_ass_text(brand_label.upper()[:24])
+    events.append(f"Dialogue: 0,0:00:00.00,{end_all},BrandTag,,0,0,0,,{{\\fad(250,250)}}{safe_brand}")
 
-    total_beats = len(timed_beats)
-    for idx, (start, end, beat) in enumerate(timed_beats):
-        style = "HookCard" if idx == 0 else "BeatText"
-        text = _wrap_for_vertical(str(beat.get("on_screen_text", "")), width=20)
-        t0 = _format_ass_time(start)
-        t1 = _format_ass_time(end)
-        events.append(f"Dialogue: 1,{t0},{t1},{style},,0,0,0,,{{\\fad(160,120)}}{text}")
-        events.append(f"Dialogue: 0,{t0},{t1},StepNum,,0,0,0,,{idx + 1} / {total_beats}")
+    for chunk_idx, chunk in enumerate(chunks):
+        next_chunk_start = chunks[chunk_idx + 1][0].start if chunk_idx + 1 < len(chunks) else total_duration
+        for word_idx, word in enumerate(chunk):
+            w_start = word.start
+            if word_idx + 1 < len(chunk):
+                w_end = max(w_start + 0.08, chunk[word_idx + 1].start)
+            else:
+                w_end = min(next_chunk_start, max(word.end + 0.15, w_start + 0.12))
+                w_end = max(w_start + 0.08, w_end)
+
+            styled_words: list[str] = []
+            for j, item in enumerate(chunk):
+                escaped = _escape_ass_text(item.text)
+                if j == word_idx:
+                    styled_words.append(f"{active_open}{escaped}{active_close}")
+                else:
+                    styled_words.append(escaped)
+
+            line_text = " ".join(styled_words)
+            fade = r"{\fad(80,0)}" if word_idx == 0 else ""
+            events.append(
+                f"Dialogue: 1,{_format_ass_time(w_start)},{_format_ass_time(w_end)},Caption,,0,0,0,,{fade}{line_text}"
+            )
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
@@ -96,25 +87,33 @@ def render_vertical_video(
     audio_wav: Path,
     output_mp4: Path,
     brand_label: str,
+    brand_language: str,
     script: dict[str, Any],
     duration: float,
+    allow_whisper: bool = True,
 ) -> dict[str, Any]:
-    """Renders 1080x1920 H.264/AAC MP4 with animated progress bar & ASS subtitles, then runs QA."""
+    """Renders 1080x1920 H.264/AAC MP4 with word-highlighted ASS captions & Render QA."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     ass_path = output_mp4.with_suffix(".ass")
 
-    beats = script["beats"]
-    timed_beats = allocate_beat_timings(beats, duration)
-    build_ass_file(ass_path, brand_label, str(script.get("title", "")), timed_beats, duration)
+    narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
+    words, align_method = align_words(
+        audio_wav=audio_wav,
+        narration_text=narration_text,
+        language=brand_language,
+        total_duration=duration,
+        allow_whisper=allow_whisper,
+    )
+    chunks = group_word_chunks(words, max_words=3, max_chars=20)
+    build_interactive_ass(ass_path, brand_label, chunks, duration)
 
-    # Escape path for FFmpeg filtergraph (colon/backslash safety)
     ass_filter_path = str(ass_path).replace("\\", "/").replace(":", r"\:")
     total_dur = duration + 0.4
 
-    # Clean dark editorial canvas + subtle accent top bar + animated progress bar + ASS subtitles
+    # Clean dark editorial canvas + centered animated progress bar + interactive word-highlighted captions
     vf = (
-        f"drawbox=x=90:y=235:w=900:h=4:color=0x1F2937@0.9:t=fill,"
-        f"drawbox=x=90:y=235:w='min(900,900*t/{total_dur:.2f})':h=4:color=0x5CE1E6@0.95:t=fill,"
+        f"drawbox=x=100:y=205:w=880:h=4:color=0x1E293B@0.95:t=fill,"
+        f"drawbox=x=100:y=205:w='min(880,880*t/{total_dur:.2f})':h=4:color=0xFFD166@0.95:t=fill,"
         f"ass='{ass_filter_path}'"
     )
 
@@ -124,7 +123,7 @@ def render_vertical_video(
         "-f",
         "lavfi",
         "-i",
-        f"color=c=0x0B0F19:s=1080x1920:r=30:d={total_dur:.2f}",
+        f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}",
         "-i",
         str(audio_wav),
         "-vf",
@@ -136,7 +135,7 @@ def render_vertical_video(
         "-preset",
         "veryfast",
         "-crf",
-        "22",
+        "21",
         "-pix_fmt",
         "yuv420p",
         "-c:a",
@@ -153,7 +152,10 @@ def render_vertical_video(
         str(output_mp4),
     ]
     subprocess.run(cmd, check=True)
-    return verify_render_qa(output_mp4, expected_duration=duration)
+    qa = verify_render_qa(output_mp4, expected_duration=duration)
+    qa["subtitle_method"] = align_method
+    qa["subtitle_chunks"] = len(chunks)
+    return qa
 
 
 def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""MediaLoop OS Vertical Slice Pipeline: Brand -> Brain -> TTS -> Render -> Telegram."""
+"""MediaLoop OS Pipeline (Stage 2.1): Brand -> Brain -> Pure TTS -> Word-Level Subtitles -> Telegram."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
         "beats": [
             {
                 "on_screen_text": "Твій мозок не лінується — він економить енергію.",
-                "narration": "Твій мозок не лінується — він економить енергію.",
+                "narration": "Твій мозок не лінується, він просто економить енергію.",
             },
             {
                 "on_screen_text": "Невизначеність спалює більше ресурсу, ніж важка дія.",
@@ -37,7 +37,7 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
                 "narration": "Щойно ти зменшуєш перший крок до двох хвилин, опір зникає.",
             },
         ],
-        "caption": "Короткий тест вертикального зрізу MediaLoop OS: український текст, субтитри та аудіо.",
+        "caption": "Тест Stage 2.1: чистий TTS без вступу та інтерактивні пословні субтитри.",
         "hashtags": ["#медіа", "#продуктивність", "#мислення"],
         "qa_passed": True,
         "qa_notes": "Dry-run fixture passed.",
@@ -45,7 +45,7 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
     }
     wav_path = out_dir / "dry_run_voice.wav"
     sample_rate = 24000
-    duration = 6.0
+    duration = 7.0
     frames = bytearray()
     for i in range(int(sample_rate * duration)):
         sample = int(4000 * math.sin(2 * math.pi * 220 * i / sample_rate))
@@ -59,10 +59,11 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run MediaLoop OS Stage 1 Vertical Slice.")
+    parser = argparse.ArgumentParser(description="Run MediaLoop OS Vertical Slice Pipeline.")
     parser.add_argument("--brand", default="channel-01-uk", help="Brand folder slug under brands/")
     parser.add_argument("--topic", required=True, help="Topic or angle for the short video")
     parser.add_argument("--voice", default="", help="Optional Gemini TTS voice override (e.g. Charon, Kore)")
+    parser.add_argument("--job-id", default="", help="Optional job ID from Cloudflare Worker")
     parser.add_argument("--output-dir", default="build", help="Directory for output artifacts")
     parser.add_argument("--dry-run", action="store_true", help="Run offline render & QA test without API calls")
     args = parser.parse_args()
@@ -71,10 +72,10 @@ def main() -> int:
     out_dir = (repo_root / args.output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    job_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    job_id = args.job_id.strip() or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     brand = load_brand(repo_root, args.brand)
     voice_name = args.voice.strip() or brand.default_voice
-    print(f"[pipeline] Job {job_id} | brand={brand.slug} | lang={brand.language} | voice={voice_name}")
+    print(f"[pipeline] Job {job_id} | brand={brand.slug} | lang={brand.language} | voice={voice_name}", flush=True)
 
     if args.dry_run:
         script, audio_wav, duration = _create_dry_run_fixture(out_dir)
@@ -88,7 +89,7 @@ def main() -> int:
 
         if not script.get("qa_passed", True):
             reason = script.get("loop_interruption_reason") or script.get("qa_notes") or "Editorial QA failed"
-            print(f"[pipeline] LOOP INTERRUPTED: {reason}")
+            print(f"[pipeline] LOOP INTERRUPTED: {reason}", flush=True)
             tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
             tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
             if tg_token and tg_chat:
@@ -104,10 +105,12 @@ def main() -> int:
         audio_wav=audio_wav,
         output_mp4=output_mp4,
         brand_label=brand.slug,
+        brand_language=brand.language,
         script=script,
         duration=duration,
+        allow_whisper=not args.dry_run,
     )
-    print(f"[pipeline] Render QA passed: {json.dumps(qa_info)}")
+    print(f"[pipeline] Render QA passed: {json.dumps(qa_info)}", flush=True)
 
     if not args.dry_run:
         tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -123,7 +126,10 @@ def main() -> int:
             script=script,
             qa_info=qa_info,
         )
-        print(f"[pipeline] Telegram delivery ok={resp.get('ok')} message_id={resp.get('result', {}).get('message_id')}")
+        print(
+            f"[pipeline] Telegram delivery ok={resp.get('ok')} message_id={resp.get('result', {}).get('message_id')}",
+            flush=True,
+        )
 
     return 0
 
