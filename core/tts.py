@@ -215,7 +215,7 @@ def probe_duration(media_path: Path) -> float:
 
 
 def _trim_trailing_tts_static(wav_path: Path) -> None:
-    """Detects and removes Gemini TTS end-of-stream 0dBFS digital static/hiss burst and applies a clean 40ms fade-out."""
+    """Safely trims ONLY true 0dBFS Gemini TTS end-of-stream digital clipping static and pads 200ms lead / 300ms tail silence."""
     import math
     import struct
 
@@ -231,9 +231,10 @@ def _trim_trailing_tts_static(wav_path: Path) -> None:
     if n < sr:
         return
 
-    # Scan the last 0.8s in 20ms windows for a trailing static/clipping burst (high peak + high zero-crossing rate)
+    # Scan the last 0.60s in 20ms windows ONLY for true full-scale 0dBFS digital static bursts
+    # (peak >= 30000 AND rms >= 7500). Never use ZCR/low-peak thresholds that could falsely clip crisp consonants.
     win = max(1, int(0.02 * sr))
-    scan_start = max(0, n - int(0.80 * sr))
+    scan_start = max(0, n - int(0.60 * sr))
     windows = []
     for pos in range(scan_start, n, win):
         chunk = samples[pos : min(n, pos + win)]
@@ -241,44 +242,51 @@ def _trim_trailing_tts_static(wav_path: Path) -> None:
             continue
         peak = max(abs(s) for s in chunk)
         rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
-        zcr = sum(1 for a, b in zip(chunk, chunk[1:]) if (a >= 0) != (b >= 0)) / max(1, len(chunk) - 1)
-        windows.append((pos, peak, rms, zcr))
+        windows.append((pos, peak, rms))
 
-    # Check if the final 0.35s contains a loud noise/clipping burst (peak >= 24000 or high-ZCR static)
-    tail_windows = [w for w in windows if w[0] >= n - int(0.35 * sr)]
-    has_burst = any((w[1] >= 24000 and w[2] >= 5000) or (w[3] >= 0.30 and w[2] >= 1500) for w in tail_windows)
+    def _is_digital_static(w: tuple[int, int, float]) -> bool:
+        return w[1] >= 30000 and w[2] >= 7500
+
+    # Require the 0dBFS burst to occur in the final 0.28s of the stream
+    tail_windows = [w for w in windows if w[0] >= n - int(0.28 * sr)]
+    has_burst = any(_is_digital_static(w) for w in tail_windows)
 
     cut_pos = n
     if has_burst:
-        # Walk backwards from the burst to find the quiet gap just before the static started
         first_burst_idx = next(
             i for i, w in enumerate(windows)
-            if w[0] >= n - int(0.45 * sr) and ((w[1] >= 24000 and w[2] >= 5000) or (w[3] >= 0.30 and w[2] >= 1500))
+            if w[0] >= n - int(0.35 * sr) and _is_digital_static(w)
         )
         cut_pos = windows[first_burst_idx][0]
-        # Back up slightly if the immediately preceding 20ms window is already rising into the burst
-        if first_burst_idx > 0 and windows[first_burst_idx - 1][2] < 600:
-            cut_pos = windows[first_burst_idx][0]
         print(
-            f"[tts] Trimmed Gemini TTS trailing static burst: {n / sr:.2f}s -> {cut_pos / sr:.2f}s "
+            f"[tts] Trimmed Gemini TTS trailing 0dBFS static burst: {n / sr:.2f}s -> {cut_pos / sr:.2f}s "
             f"(-{(n - cut_pos) / sr * 1000:.0f}ms)",
             flush=True,
         )
 
     trimmed = samples[:cut_pos]
-    # Apply smooth 40ms linear fade-out + 120ms clean silence pad so audio never pops/clips at EOF
-    fade_len = min(len(trimmed), int(0.04 * sr))
-    for i in range(fade_len):
-        factor = (fade_len - 1 - i) / max(1, fade_len)
-        idx = len(trimmed) - fade_len + i
+
+    # Gentle 15ms fade-in at start + 30ms fade-out at end to eliminate clicks/pops
+    fade_in_len = min(len(trimmed), int(0.015 * sr))
+    for i in range(fade_in_len):
+        trimmed[i] = int(trimmed[i] * (i / max(1, fade_in_len)))
+
+    fade_out_len = min(len(trimmed), int(0.030 * sr))
+    for i in range(fade_out_len):
+        factor = (fade_out_len - 1 - i) / max(1, fade_out_len)
+        idx = len(trimmed) - fade_out_len + i
         trimmed[idx] = int(trimmed[idx] * factor)
-    trimmed.extend([0] * int(0.12 * sr))
+
+    # Pad 200ms clean silence at start (prevents AAC/loudnorm/iOS first-syllable clipping)
+    # and 300ms clean silence at end (lets final word breathe cleanly)
+    lead_pad = [0] * int(0.20 * sr)
+    tail_pad = [0] * int(0.30 * sr)
+    padded = lead_pad + trimmed + tail_pad
 
     with wave.open(str(wav_path), "wb") as wf:
         wf.setparams(params)
-        wf.setnframes(len(trimmed))
-        wf.writeframes(struct.pack(f"<{len(trimmed)}h", *trimmed))
-
+        wf.setnframes(len(padded))
+        wf.writeframes(struct.pack(f"<{len(padded)}h", *padded))
 
 def _write_audio_bytes_as_wav(raw_bytes: bytes, output_wav: Path) -> None:
     """Writes RIFF WAV directly if header is present, otherwise wraps raw 24kHz mono 16-bit PCM, then trims any trailing static burst."""
