@@ -12,15 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unpack stage1-3-worker.zip if present
+      - name: Unpack stage2-2-unified.zip if present
         run: |
-          if [ -f "stage1-3-worker.zip" ]; then
-            unzip -o stage1-3-worker.zip
-            git rm -f stage1-3-worker.zip
+          if [ -f "stage2-2-unified.zip" ]; then
+            unzip -o stage2-2-unified.zip
+            git rm -f stage2-2-unified.zip
             git config user.name "media-loop-os[bot]"
             git config user.email "bot@media-loop-os.local"
-            git add worker
-            git commit -m "feat(stage1.3): add Cloudflare Worker mobile hub and D1 schema" || true
+            git add core worker STATE.md
+            git commit -m "feat(stage2.2): unified TG/YT/TikTok SEO publisher and Drive masters" || true
             git push
           fi
 
@@ -31,13 +31,15 @@ jobs:
       - name: Install Wrangler
         run: npm install -g wrangler@latest
 
-      - name: Provision D1, Deploy Worker, and Register Telegram Webhook
+      - name: Deploy Worker and Register Telegram Webhook
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
         run: |
           python3 - << 'EOF'
           import json
@@ -56,32 +58,20 @@ jobs:
                   raise RuntimeError(f"Command failed: {' '.join(cmd)}")
               return res.stdout
 
-          # 1. Find or create D1 database
           dbs = json.loads(run(["wrangler", "d1", "list", "--json"]))
           db = next((d for d in dbs if d.get("name") == "media-loop-os-db"), None)
-          if db:
-              db_id = db["uuid"]
-              print(f"Found existing D1 database: {db_id}")
-          else:
-              out = run(["wrangler", "d1", "create", "media-loop-os-db"])
-              m = re.search(r'database_id\s*=\s*"([0-9a-f-]+)"', out)
-              if not m:
-                  raise RuntimeError(f"Could not parse D1 database_id from:\n{out}")
-              db_id = m.group(1)
-              print(f"Created new D1 database: {db_id}")
+          if not db:
+              raise RuntimeError("D1 database media-loop-os-db not found")
+          db_id = db["uuid"]
 
-          # 2. Inject database_id into wrangler.toml (runner-only, never committed)
           toml_path = Path("worker/wrangler.toml")
           toml_path.write_text(
               toml_path.read_text(encoding="utf-8").replace("__D1_DATABASE_ID__", db_id),
               encoding="utf-8",
           )
 
-          # 3. Apply idempotent D1 schema
           run(["wrangler", "d1", "execute", "media-loop-os-db", "--remote", "--file=worker/schema.sql", "--config=worker/wrangler.toml"])
-          print("D1 schema applied.")
 
-          # 4. Deploy Worker
           deploy_out = run(["wrangler", "deploy", "--config=worker/wrangler.toml"])
           url_match = re.search(r"https://[a-zA-Z0-9._-]+\.workers\.dev", deploy_out)
           if not url_match:
@@ -89,7 +79,6 @@ jobs:
           worker_url = url_match.group(0)
           print(f"Worker deployed: {worker_url}")
 
-          # 5. Push runtime secrets to Worker
           webhook_secret = secrets.token_hex(24)
           secret_values = {
               "TELEGRAM_BOT_TOKEN": os.environ["TELEGRAM_BOT_TOKEN"].strip(),
@@ -97,11 +86,14 @@ jobs:
               "TELEGRAM_WEBHOOK_SECRET": webhook_secret,
               "GH_DISPATCH_TOKEN": os.environ["GH_DISPATCH_TOKEN"].strip(),
           }
+          for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET"):
+              val = os.environ.get(opt, "").strip()
+              if val:
+                  secret_values[opt] = val
+
           for key, val in secret_values.items():
               run(["wrangler", "secret", "put", key, "--config=worker/wrangler.toml"], input_text=val)
-          print("Worker secrets configured.")
 
-          # 6. Register Telegram Webhook
           tg_url = f"https://api.telegram.org/bot{secret_values['TELEGRAM_BOT_TOKEN']}/setWebhook"
           payload = json.dumps({
               "url": f"{worker_url}/telegram/webhook",
