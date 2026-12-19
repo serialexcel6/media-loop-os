@@ -260,8 +260,29 @@ def _trim_trailing_tts_static(wav_path: Path) -> None:
 
     trimmed = samples[:cut_pos]
 
-    # Gentle 15ms fade-in at start + 30ms fade-out at end to eliminate clicks/pops
-    fade_in_len = min(len(trimmed), int(0.015 * sr))
+    # Clean leading dead silence and strip isolated sub-120ms false-start breath/click glitches before speech onset
+    win_ms = int(0.020 * sr)  # 20ms analysis window
+    if win_ms > 0 and len(trimmed) > win_ms * 15:
+        lead_rms = []
+        scan_limit = min(len(trimmed), int(1.2 * sr))
+        for pos in range(0, scan_limit - win_ms, win_ms):
+            seg = trimmed[pos : pos + win_ms]
+            r = math.sqrt(sum(x * x for x in seg) / len(seg)) / 32768.0
+            lead_rms.append((pos, r))
+        speech_thr = 0.012
+        # Find first sustained speech (>= 3 consecutive 20ms windows = 60ms above threshold)
+        start_cut = 0
+        for i in range(len(lead_rms) - 2):
+            if lead_rms[i][1] >= speech_thr and lead_rms[i + 1][1] >= speech_thr and lead_rms[i + 2][1] >= speech_thr:
+                # Back up 20ms so the initial consonant attack is never clipped
+                start_cut = max(0, lead_rms[i][0] - win_ms)
+                break
+        if start_cut > 0:
+            print(f"[tts] Cleaned leading silence/micro-glitch: -{start_cut / sr * 1000:.0f}ms", flush=True)
+            trimmed = trimmed[start_cut:]
+
+    # Gentle 35ms fade-in at start + 30ms fade-out at end to eliminate clicks/pops
+    fade_in_len = min(len(trimmed), int(0.035 * sr))
     for i in range(fade_in_len):
         trimmed[i] = int(trimmed[i] * (i / max(1, fade_in_len)))
 

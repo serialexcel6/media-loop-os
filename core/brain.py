@@ -150,7 +150,7 @@ Return ONLY valid JSON with this exact schema:
     {{
       "on_screen_text": "Punchy kinetic caption for screen (max 9 words, {brand.language})",
       "narration": "Natural spoken sentence for TTS voiceover ({brand.language})",
-      "visual_prompt": "Detailed cinematic English image/video prompt tailored freshly to THIS specific topic and beat (choose authentic setting, era, color palette, lighting, subject, and framing that fit the topic—never default to generic dark noir; STRICTLY NO clocks, watches, stopwatches, dials, numbers, screens, books with text, or letters)"
+      "visual_prompt": "Detailed cinematic English image prompt tailored freshly to THIS beat (prefer atmospheric wide/medium shots, human silhouettes from behind or in shadow/side-profile, dramatic architecture, light beams, rain on glass, mirrors, or symbolic objects; STRICTLY NO isolated close-ups of hands/palms/fingers/necks, NO uncanny frontal AI face close-ups, NO clocks, watches, numbers, screens, or text)"
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
@@ -176,7 +176,8 @@ Return ONLY valid JSON with this exact schema:
 
 STRICT RULES:
 1. {"Create 8 to 10 deep analytical beats total. Total narration length: 95 to 125 words (around 42-55 seconds spoken), diving deeper into the psychological mechanism and real-world example." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 75 words (around 24-35 seconds spoken)."}
-2. Every beat MUST have a unique, vivid English `visual_prompt` matching that exact sentence (never repeat the same scene; NEVER depict clocks, watches, stopwatches, dials, calendars, signs, or any object with numbers/letters — use hourglasses, light beams, architecture, shadows, chess pieces, nature, or silhouettes instead).
+2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden psychological turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one.
+2b. CINEMATIC VISUAL FRAMING (MANDATORY): Every beat MUST have a unique, vivid English `visual_prompt` matching that exact beat. STRICTLY FORBID isolated close-ups of hands, palms, fingers, necks, or direct frontal AI portrait close-ups (they create uncanny artifacts). Prefer silhouettes from behind or side-profile in shadow, medium/wide atmospheric compositions, dramatic architecture, light and shadow geometry, mirrors, rain, chess pieces, or symbolic objects. NEVER depict clocks, watches, numbers, screens, or text.
 3. `key_points` MUST have 4 to 5 sharp, self-contained points suitable for an 8-10s T1 editorial card.
 4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").

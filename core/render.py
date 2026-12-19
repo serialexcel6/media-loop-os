@@ -48,6 +48,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
+Style: BrandMark,DejaVu Sans,34,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,72,72,135,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -90,6 +91,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             continue
         events.append(
             f"Dialogue: 1,{_format_ass_time(w_start)},{_format_ass_time(w_end)},Caption,,0,0,0,,{fade}{line_text}"
+        )
+
+    clean_brand = _escape_ass_text(str(brand_label or "").strip().upper())
+    if clean_brand and clean_brand not in ("DEFAULT", "NONE"):
+        brand_end = _format_ass_time(max(1.0, total_duration + 0.35))
+        events.insert(
+            0,
+            f"Dialogue: 0,0:00:00.00,{brand_end},BrandMark,,0,0,0,,{{\fad(300,400)}}{clean_brand}",
         )
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")

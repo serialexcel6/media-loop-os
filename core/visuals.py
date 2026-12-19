@@ -14,9 +14,10 @@ from typing import Any
 CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
 QUALITY_GUARD_SUFFIX = (
-    ", vertical 9:16 high-craft editorial cinematography, rich authentic lighting and texture, "
-    "clean composition, no text, no letters, no numbers, no clocks, no watches, no stopwatches, "
-    "no dials, no screens with text, no watermark, no logos, no distorted hands"
+    ", vertical 9:16 high-craft editorial cinematography, 35mm film grain, rich authentic lighting and texture, "
+    "cinematic wide or medium atmospheric framing, no isolated close-up of hands or palms or fingers, "
+    "no close-up necks, no plastic AI faces, no uncanny frontal portraits, no text, no letters, no numbers, "
+    "no clocks, no watches, no stopwatches, no dials, no screens with text, no watermark, no logos"
 )
 
 

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -77,6 +78,13 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         return None
 
 
+
+
+def _brand_watermark_label(brand) -> str:
+    cfg = brand.config or {}
+    raw = str(cfg.get("watermark") or cfg.get("display_name") or brand.slug or "").strip()
+    cleaned = re.sub(r"\s+\d+\.\d+$", "", raw).strip()
+    return cleaned.upper() if cleaned else str(brand.slug or "").upper()
 
 def _extract_preview_thumb_b64(media_path: Path, out_dir: Path) -> str:
     """Extracts a compact 360px JPEG cover thumbnail as base64 (<=45KB) for Vault preview cards."""
@@ -452,7 +460,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
         output_clean_mp4=output_clean_mp4,
-        brand_label=brand.slug,
+        brand_label=_brand_watermark_label(brand),
         brand_language=brand.language,
         script=script,
         duration=duration,
@@ -842,7 +850,7 @@ def main() -> int:
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
         output_clean_mp4=output_clean_mp4,
-        brand_label=brand.slug,
+        brand_label=_brand_watermark_label(brand),
         brand_language=brand.language,
         script=script,
         duration=duration,
