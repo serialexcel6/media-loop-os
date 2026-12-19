@@ -1,4 +1,4 @@
--- MediaLoop OS minimal operational D1 schema (8 tables, 100% brand-agnostic)
+-- MediaLoop OS operational D1 schema (10 tables, 100% brand-agnostic)
 
 CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
@@ -76,6 +76,41 @@ CREATE TABLE IF NOT EXISTS analytics_videos (
   UNIQUE(brand_slug, platform, video_id)
 );
 
+CREATE TABLE IF NOT EXISTS competitors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  brand_slug TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'youtube',
+  handle TEXT NOT NULL,
+  channel_id TEXT NOT NULL DEFAULT '',
+  channel_title TEXT NOT NULL DEFAULT '',
+  subscribers INTEGER NOT NULL DEFAULT 0,
+  median_views INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(brand_slug, platform, handle)
+);
+
+CREATE TABLE IF NOT EXISTS competitor_outliers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  brand_slug TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'youtube',
+  handle TEXT NOT NULL,
+  video_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  published_at TEXT,
+  duration_sec INTEGER NOT NULL DEFAULT 0,
+  views INTEGER NOT NULL DEFAULT 0,
+  likes INTEGER NOT NULL DEFAULT 0,
+  comments INTEGER NOT NULL DEFAULT 0,
+  median_views INTEGER NOT NULL DEFAULT 0,
+  outlier_score REAL NOT NULL DEFAULT 1.0,
+  analysis_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(brand_slug, platform, video_id)
+);
+
 CREATE TABLE IF NOT EXISTS morning_pages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   digest_date TEXT NOT NULL,
@@ -90,4 +125,5 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('youtube_privacy', 'unlisted');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('active_brand', 'channel-01-uk');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('active_brand', 'default');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('ui_lang', 'en');

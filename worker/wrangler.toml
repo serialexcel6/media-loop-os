@@ -5,7 +5,7 @@ compatibility_date = "2026-12-01"
 [vars]
 GITHUB_OWNER = "serialexcel6"
 GITHUB_REPO = "media-loop-os"
-DEFAULT_BRAND = "channel-01-uk"
+DEFAULT_BRAND = "default"
 DEFAULT_VOICE = "Algenib"
 
 [triggers]

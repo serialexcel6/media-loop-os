@@ -16,6 +16,7 @@ from typing import Any
 import wave
 
 from core.analytics import run_sync_analytics
+from core.competitors import run_discover_competitors, run_sync_competitors
 from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import (
@@ -204,7 +205,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
     if not job:
         raise RuntimeError(f"Job {job_id} not found in D1 for remix_music")
 
-    brand_slug = str(job.get("brand_slug") or "channel-01-uk")
+    brand_slug = str(job.get("brand_slug") or "default")
     topic = str(job.get("topic") or "")
     voice_name = str(job.get("voice") or "Algenib")
     script = json.loads(job.get("script_json") or "{}")
@@ -293,7 +294,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     if not job:
         raise RuntimeError(f"Job {job_id} not found in D1 for repair")
 
-    brand_slug = str(job.get("brand_slug") or "channel-01-uk")
+    brand_slug = str(job.get("brand_slug") or "default")
     topic = str(job.get("topic") or "")
     voice_name = str(job.get("voice") or "Algenib")
     script = json.loads(job.get("script_json") or "{}")
@@ -509,14 +510,14 @@ def _ensure_full_script(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run MediaLoop OS Pipeline.")
-    parser.add_argument("--brand", default="channel-01-uk", help="Brand folder slug under brands/")
+    parser.add_argument("--brand", default="default", help="Brand folder slug under brands/")
     parser.add_argument("--topic", default="", help="Topic or angle for the content")
     parser.add_argument("--voice", default="", help="Optional Gemini TTS voice override")
     parser.add_argument("--job-id", default="", help="Optional job ID from Cloudflare Worker")
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -544,6 +545,10 @@ def main() -> int:
         return _run_sync_brands()
     if mode == "sync_analytics":
         return run_sync_analytics(args.brand)
+    if mode == "sync_competitors":
+        return run_sync_competitors(args.brand)
+    if mode == "discover_competitors":
+        return run_discover_competitors(args.brand)
     if mode == "remix_music":
         return _run_remix_music(job_id, out_dir)
     if mode == "repair":

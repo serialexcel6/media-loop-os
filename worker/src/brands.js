@@ -10,9 +10,11 @@ export async function getActiveBrand(env) {
   try {
     const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'active_brand'`).first();
     const val = String(row?.value || "").trim();
-    if (val) return val;
+    if (val && val !== "default") return val;
+    const first = await env.DB.prepare(`SELECT slug FROM brands WHERE status = 'active' ORDER BY slug ASC LIMIT 1`).first();
+    if (first?.slug) return String(first.slug).trim();
   } catch {}
-  return env.DEFAULT_BRAND || "channel-01-uk";
+  return env.DEFAULT_BRAND || "default";
 }
 
 export async function setActiveBrand(env, slug) {

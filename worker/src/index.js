@@ -3,7 +3,7 @@
  * Routes HTTP API, Private Brand Cartridges API, Telegram Webhook, Commands, Callbacks, Signals, and Dual Cron.
  */
 
-import { BOT_MENU_COMMANDS, MAIN_REPLY_KEYBOARD, tgApi } from "./telegram.js";
+import { BOT_MENU_COMMANDS, MAIN_REPLY_KEYBOARD, UPDATE_WORKFLOW, dispatchWorkflow, sendText, tgApi } from "./telegram.js";
 import {
   buildLimitsReport,
   buildMorningPage,
@@ -24,6 +24,15 @@ import {
   sendVaultList,
 } from "./vault.js";
 import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
+import {
+  handleAddCompetitorCommand,
+  handleCompetitorsCallback,
+  handleCompetitorsCommand,
+  handleDelCompetitorCommand,
+  listCompetitors,
+  upsertCompetitorScan,
+} from "./competitors.js";
+import { getUiLang, handleLangCallback, handleLangCommand, t } from "./i18n.js";
 import {
   getTopAnalyticsVideos,
   handleAnalyticsCallback,
@@ -67,7 +76,10 @@ async function handleCommand(env, ctx, chatId, text) {
       "• <code>/new тема</code> — питч + выбор формата (T1–T5)",
       "• <code>/brand</code> — 🎛 сменить канал / проверить синхронизацию",
       "• <code>/sync_brands</code> — 🔄 обновить каналы из Google Drive",
-      "• <code>/analytics</code> — 📈 топ-ролики и обучение на аналитике",
+      "• <code>/analytics</code> — 📈 analytics & top videos",
+      "• <code>/competitors</code> — 🕵️ competitor Outlier Intelligence",
+      "• <code>/update_os</code> — ⬆️ 1-click OS update from Google Drive",
+      "• <code>/lang</code> — 🌐 UI language (en / uk / ru)",
       "• <code>/status</code> | <code>/limits</code> | <code>/yt_mode</code>",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -101,6 +113,37 @@ async function handleCommand(env, ctx, chatId, text) {
 
   if (trimmed.startsWith("/log_tt")) {
     await handleLogTikTokCommand(env, chatId, trimmed);
+    return;
+  }
+
+  if (trimmed === "🕵️ Конкуренты" || trimmed === "🕵️ Competitors" || trimmed.startsWith("/competitors")) {
+    await handleCompetitorsCommand(env, chatId);
+    return;
+  }
+
+  if (trimmed.startsWith("/add_comp")) {
+    await handleAddCompetitorCommand(env, chatId, trimmed);
+    return;
+  }
+
+  if (trimmed.startsWith("/del_comp")) {
+    await handleDelCompetitorCommand(env, chatId, trimmed);
+    return;
+  }
+
+  if (trimmed.startsWith("/lang")) {
+    await handleLangCommand(env, chatId, trimmed);
+    return;
+  }
+
+  if (trimmed.startsWith("/update_os")) {
+    const lang = await getUiLang(env);
+    const disp = await dispatchWorkflow(env, UPDATE_WORKFLOW, { filename: "", deploy_worker: true });
+    if (!disp.ok) {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ ${t(lang, "update_failed")}: ${disp.error}`);
+      return;
+    }
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⬆️ ${t(lang, "update_started")}`);
     return;
   }
 
@@ -201,6 +244,10 @@ async function handleCommand(env, ctx, chatId, text) {
             { text: "📡 3 свежие темы", callback_data: "discover_signals:3" },
             { text: "📊 Лимиты", callback_data: "show_limits:open" },
           ],
+          [
+            { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
+            { text: "⬆️ Обновить OS (Drive)", callback_data: "os_update:run" },
+          ],
         ],
       },
     });
@@ -263,6 +310,26 @@ async function handleCallback(env, ctx, callbackQuery) {
     return;
   }
 
+  if (await handleCompetitorsCallback(env, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
+
+  if (await handleLangCallback(env, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
+
+  if (action === "os_update") {
+    const lang = await getUiLang(env);
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "⬆️ Updating..." });
+    const disp = await dispatchWorkflow(env, UPDATE_WORKFLOW, { filename: "", deploy_worker: true });
+    if (!disp.ok) {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ ${t(lang, "update_failed")}: ${disp.error}`);
+      return;
+    }
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⬆️ ${t(lang, "update_started")}`);
+    return;
+  }
+
   if (action === "discover_signals") {
     await handleSignalsCallback(env, ctx, chatId, callbackQuery, jobId);
     return;
@@ -295,7 +362,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
@@ -322,6 +389,20 @@ export default {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const body = await request.json();
       const res = await upsertAnalytics(env, body);
+      return Response.json(res);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/competitors") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
+      const competitors = await listCompetitors(env, brand);
+      return Response.json({ ok: true, brand_slug: brand, competitors });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/competitors/sync") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json();
+      const res = await upsertCompetitorScan(env, body);
       return Response.json(res);
     }
 

@@ -105,7 +105,7 @@ export async function runScheduledPublications(env) {
 
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: j.job_id,
-      brand: j.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+      brand: j.brand_slug || env.DEFAULT_BRAND || "default",
     });
     if (dispatch.ok) {
       await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
@@ -218,7 +218,7 @@ export async function handleFixVoiceCommand(env, chatId, trimmed) {
     tier: String(meta.tier || "t4"),
     job_id: job.job_id,
     topic: job.topic || "",
-    brand: job.brand_slug || "channel-01-uk",
+    brand: job.brand_slug || "default",
     voice: voiceArg,
   });
   if (!dispatch.ok) {
@@ -265,7 +265,7 @@ export async function handleFixSceneCommand(env, chatId, trimmed) {
   ).bind(JSON.stringify(script), JSON.stringify(meta), nowIso(), job.job_id).run();
 
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
-    brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+    brand: job.brand_slug || env.DEFAULT_BRAND || "default",
     topic: job.topic || "repair",
     voice: job.voice || env.DEFAULT_VOICE || "Algenib",
     job_id: job.job_id,
@@ -340,7 +340,7 @@ export async function handleFixTextCommand(env, chatId, trimmed) {
   ).bind(JSON.stringify(script), JSON.stringify(meta), nowIso(), job.job_id).run();
 
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
-    brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+    brand: job.brand_slug || env.DEFAULT_BRAND || "default",
     topic: job.topic || "repair",
     voice: job.voice || env.DEFAULT_VOICE || "Algenib",
     job_id: job.job_id,
@@ -392,7 +392,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     }
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: jobId,
-      brand: existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
+      brand: existingJob.brand_slug || env.DEFAULT_BRAND || "default",
     });
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,

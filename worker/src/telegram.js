@@ -4,14 +4,15 @@
 
 export const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
 export const PUBLISH_WORKFLOW = "stage2-publish.yml";
+export const UPDATE_WORKFLOW = "apply-drive-update.yml";
 
 export const MAIN_REPLY_KEYBOARD = {
   keyboard: [
     [{ text: "🎬 Новый ролик" }, { text: "📡 Темы дня" }],
     [{ text: "📦 Хранилище" }, { text: "🗑 Мусорка" }],
-    [{ text: "📈 Аналитика" }, { text: "📊 Лимиты" }],
-    [{ text: "📋 Статус" }, { text: "📁 Папки и музыка" }],
-    [{ text: "🙈 Скрыть меню" }],
+    [{ text: "📈 Аналитика" }, { text: "🕵️ Конкуренты" }],
+    [{ text: "📋 Статус" }, { text: "📊 Лимиты" }],
+    [{ text: "📁 Папки и музыка" }, { text: "🙈 Скрыть меню" }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -20,7 +21,11 @@ export const MAIN_REPLY_KEYBOARD = {
 export const BOT_MENU_COMMANDS = [
   { command: "menu", description: "Открыть панель кнопок" },
   { command: "signals", description: "📡 Найти 3 свежие темы дня" },
-  { command: "analytics", description: "📈 Аналитика канала и топ-ролики" },
+  { command: "analytics", description: "📈 Channel analytics & top videos" },
+  { command: "competitors", description: "🕵️ Competitor Outlier Intelligence" },
+  { command: "add_comp", description: "➕ Track competitor: /add_comp @handle" },
+  { command: "update_os", description: "⬆️ 1-click OS update from Google Drive" },
+  { command: "lang", description: "🌐 Switch bot UI language (en/uk/ru)" },
   { command: "log_tt", description: "🎵 Записать метрики TikTok вручную" },
   { command: "new", description: "Создать контент: /new <тема>" },
   { command: "brand", description: "🎛 Активный канал / сменить бренд" },
