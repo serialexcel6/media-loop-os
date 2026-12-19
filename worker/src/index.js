@@ -443,7 +443,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.1" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.2" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
@@ -477,7 +477,7 @@ export default {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
       const competitors = await listCompetitors(env, brand);
-      return Response.json({ ok: true, brand_slug: brand, competitors });
+      return Response.json({ ok: true, brand_slug: brand, ui_lang: await getUiLang(env), competitors });
     }
 
     if (request.method === "POST" && url.pathname === "/api/competitors/sync") {
@@ -498,7 +498,7 @@ export default {
     if (brandMatch && request.method === "GET") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const profile = await getBrandProfile(env, brandMatch[1]);
-      return Response.json({ ok: true, brand: profile });
+      return Response.json({ ok: true, ui_lang: await getUiLang(env), brand: profile });
     }
 
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {

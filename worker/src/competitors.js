@@ -1,5 +1,5 @@
 /**
- * MediaLoop OS — Stage 4.1 Brand-Agnostic Competitor Intelligence & Outlier Engine
+ * MediaLoop OS — Stage 4.1.2 Brand-Agnostic Competitor Intelligence & 1-Tap Management UI
  * Tracks per-project competitors in D1, computes Outlier Scores, and injects top
  * breakthrough hook patterns into /signals and /new prompts.
  */
@@ -14,6 +14,10 @@ function normalizeHandle(raw) {
   if (!s) return "";
   if (!s.startsWith("@")) s = `@${s}`;
   return s.slice(0, 64);
+}
+
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString("ru-RU").replace(/\u00a0/g, " ");
 }
 
 export async function listCompetitors(env, brandSlug) {
@@ -160,44 +164,95 @@ export async function buildCompetitorsDashboard(env, brandSlug, lang) {
   const outliers = await getTopCompetitorOutliers(env, profile.slug, 5);
 
   if (!comps.length) {
-    return `🕵️ <b>${escapeHtml(t(lang, "comp_header"))}: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)\n\n${escapeHtml(t(lang, "comp_empty"))}`;
+    return {
+      count: 0,
+      text: `🕵️ <b>${escapeHtml(t(lang, "comp_header"))}: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)\n\n${escapeHtml(t(lang, "comp_empty"))}`,
+    };
   }
 
   const lines = [
     `🕵️ <b>${escapeHtml(t(lang, "comp_header"))}: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)`,
     "",
-    `<b>Tracked (${comps.length}):</b>`,
+    `<b>${escapeHtml(t(lang, "comp_tracked"))} (${comps.length}):</b>`,
   ];
   for (const c of comps.slice(0, 12)) {
-    const med = c.median_views > 0 ? ` • med ${Number(c.median_views).toLocaleString("en-US")}` : "";
+    const med = c.median_views > 0 ? ` • ${t(lang, "comp_median_short")} ~${fmtNum(c.median_views)}` : "";
     lines.push(`• <code>${escapeHtml(c.handle)}</code>${med}`);
   }
 
   if (outliers.length) {
-    lines.push("", "🔥 <b>Top Outliers (Outlier Score = views / channel median):</b>");
+    lines.push("", `🔥 <b>${escapeHtml(t(lang, "comp_top_outliers"))}:</b>`);
     outliers.forEach((o, i) => {
       lines.push(
-        `${i + 1}. <b>${Number(o.outlier_score).toFixed(1)}x</b> (${Number(o.views).toLocaleString("en-US")} vs ${Number(o.median_views).toLocaleString("en-US")}) ${escapeHtml(o.handle)} — ${escapeHtml(String(o.title).slice(0, 58))}`
+        `${i + 1}. <b>${Number(o.outlier_score).toFixed(1)}×</b> (${fmtNum(o.views)} / ${fmtNum(o.median_views)}) ${escapeHtml(o.handle)} — ${escapeHtml(String(o.title).slice(0, 58))}`
       );
     });
   }
 
-  lines.push("", "<i>Add:</i> <code>/add_comp @handle</code> | <i>Remove:</i> <code>/del_comp @handle</code>");
-  return lines.join("\n");
+  return { count: comps.length, text: lines.join("\n") };
+}
+
+export async function sendCompetitorsManager(env, chatId, lang) {
+  const active = await getActiveBrand(env);
+  const comps = await listCompetitors(env, active);
+  const header = `📋 <b>${escapeHtml(t(lang, "comp_manage_title"))}</b> (<code>${escapeHtml(active)}</code>)`;
+  if (!comps.length) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: `${header}\n\n${escapeHtml(t(lang, "comp_manage_empty"))}`,
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" },
+            { text: t(lang, "btn_add_comp_manual"), callback_data: "comp_add_help:show" },
+          ],
+          [{ text: t(lang, "btn_back_comp"), callback_data: "comp_open:dashboard" }],
+        ],
+      },
+    });
+    return;
+  }
+
+  const keyboard = comps.slice(0, 15).map((c) => [
+    {
+      text: `${t(lang, "btn_del_prefix")} ${c.handle}`,
+      callback_data: `comp_del:${c.handle}`,
+    },
+  ]);
+  keyboard.push([
+    { text: t(lang, "btn_add_comp_manual"), callback_data: "comp_add_help:show" },
+    { text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" },
+  ]);
+  keyboard.push([{ text: t(lang, "btn_back_comp"), callback_data: "comp_open:dashboard" }]);
+
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: `${header}\n\n${escapeHtml(t(lang, "comp_manage_hint"))}`,
+    parse_mode: "HTML",
+    reply_markup: { inline_keyboard: keyboard },
+  });
 }
 
 export async function handleCompetitorsCommand(env, chatId) {
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
-  const text = await buildCompetitorsDashboard(env, active, lang);
+  const { count, text } = await buildCompetitorsDashboard(env, active, lang);
+  const manageLabel = count > 0 ? `${t(lang, "btn_manage_comp")} (${count})` : t(lang, "btn_manage_comp");
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text,
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: t(lang, "btn_scan_comp"), callback_data: "comp_scan:run" }],
-        [{ text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" }],
+        [
+          { text: t(lang, "btn_scan_comp"), callback_data: "comp_scan:run" },
+          { text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" },
+        ],
+        [
+          { text: manageLabel, callback_data: "comp_manage:list" },
+          { text: t(lang, "btn_add_comp_manual"), callback_data: "comp_add_help:show" },
+        ],
       ],
     },
   });
@@ -208,7 +263,11 @@ export async function handleAddCompetitorCommand(env, chatId, trimmed) {
   const arg = trimmed.replace(/^\/add_comp(@\S+)?\s*/i, "").trim();
   const handle = normalizeHandle(arg);
   if (!handle) {
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "comp_usage"));
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: t(lang, "comp_usage"),
+      parse_mode: "HTML",
+    });
     return;
   }
   const active = await getActiveBrand(env);
@@ -218,7 +277,12 @@ export async function handleAddCompetitorCommand(env, chatId, trimmed) {
     text: `✅ ${escapeHtml(t(lang, "comp_added"))} <b>${escapeHtml(active)}</b>: <code>${escapeHtml(handle)}</code>`,
     parse_mode: "HTML",
     reply_markup: {
-      inline_keyboard: [[{ text: t(lang, "btn_scan_comp"), callback_data: "comp_scan:run" }]],
+      inline_keyboard: [
+        [
+          { text: t(lang, "btn_scan_comp"), callback_data: "comp_scan:run" },
+          { text: t(lang, "btn_manage_comp"), callback_data: "comp_manage:list" },
+        ],
+      ],
     },
   });
 }
@@ -246,19 +310,45 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
     return true;
   }
 
+  if (action === "comp_manage") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    await sendCompetitorsManager(env, chatId, lang);
+    return true;
+  }
+
+  if (action === "comp_add_help") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: t(lang, "comp_usage"),
+      parse_mode: "HTML",
+    });
+    return true;
+  }
+
   if (action === "comp_add") {
     const saved = await addCompetitor(env, active, arg);
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: saved ? `Added ${saved}` : "Invalid" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: saved ? `✅ ${saved}` : "Invalid" });
     if (saved) {
       await sendText(token, chatId, `✅ ${t(lang, "comp_added")} ${active}: ${saved}`);
     }
     return true;
   }
 
+  if (action === "comp_del") {
+    const ok = await removeCompetitor(env, active, arg);
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: ok ? `🗑 ${arg}` : t(lang, "comp_not_found"),
+    });
+    await sendCompetitorsManager(env, chatId, lang);
+    return true;
+  }
+
   if (action === "comp_scan" || action === "comp_discover") {
     const mode = action === "comp_scan" ? "sync_competitors" : "discover_competitors";
     const msgKey = action === "comp_scan" ? "comp_scan_started" : "comp_discover_started";
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Started" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
       topic: mode,
