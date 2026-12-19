@@ -211,7 +211,12 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
 
-    tiktok_file_id = str(video_meta.get("tiktok_file_id") or "")
+    tiktok_file_id = str(
+        video_meta.get("tiktok_file_id")
+        or video_meta.get("tiktok_drive_file_id")
+        or (video_meta.get("drive_file_id") if not video_meta.get("music_track") else "")
+        or ""
+    )
     if not tiktok_file_id:
         send_alert(tg_token, tg_chat, f"⚠️ Для Job {job_id} нет чистой дорожки без музыки на Drive — нажми 🔄 Перегенерировать.")
         return 1
@@ -253,6 +258,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
     )
     qa_info = verify_render_qa(music_mp4, expected_duration=duration)
     video_meta.update(qa_info)
+    video_meta["tiktok_file_id"] = tiktok_file_id
     video_meta["music_track"] = new_track_name
     video_meta["music_volume_pct"] = vol_pct
     video_meta["keep_same_track"] = False
