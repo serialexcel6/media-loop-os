@@ -6,7 +6,7 @@ on:
       brand:
         description: "Brand slug"
         required: true
-        default: "channel-01-uk"
+        default: ""
       topic:
         description: "Topic"
         required: false
@@ -20,7 +20,7 @@ on:
         required: false
         default: ""
       mode:
-        description: "pitch | render | remix_music | t5_kit | t5_assemble | sync_brands | full"
+        description: "pitch | render | remix_music | t5_kit | t5_assemble | sync_brands | sync_analytics | full"
         required: false
         default: "full"
       tier:
@@ -40,14 +40,14 @@ jobs:
         run: |
           MODE="${{ github.event.inputs.mode || 'full' }}"
           TIER="${{ github.event.inputs.tier || 't3' }}"
-          if [ "$MODE" != "pitch" ] && [ "$MODE" != "t5_kit" ]; then
+          if [ "$MODE" != "pitch" ] && [ "$MODE" != "t5_kit" ] && [ "$MODE" != "sync_brands" ] && [ "$MODE" != "sync_analytics" ]; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
           fi
-          if [ "$TIER" = "t1" ] || [ "$TIER" = "t2" ]; then
+          if [ "$MODE" != "sync_brands" ] && [ "$MODE" != "sync_analytics" ] && ([ "$TIER" = "t1" ] || [ "$TIER" = "t2" ]); then
             pip install -q pillow
           fi
-          if [ "$MODE" != "pitch" ] && [ "$MODE" != "remix_music" ] && [ "$MODE" != "t5_kit" ] && [ "$TIER" != "t1" ] && [ "$TIER" != "t2" ]; then
+          if [ "$MODE" != "pitch" ] && [ "$MODE" != "remix_music" ] && [ "$MODE" != "t5_kit" ] && [ "$MODE" != "sync_brands" ] && [ "$MODE" != "sync_analytics" ] && [ "$TIER" != "t1" ] && [ "$TIER" != "t2" ]; then
             pip install -q faster-whisper
           fi
       - name: Run MediaLoop OS Pipeline
@@ -64,7 +64,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          python3 -m core.pipeline --brand "${{ github.event.inputs.brand || 'channel-01-uk' }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Algenib' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
+          python3 -m core.pipeline --brand "${{ github.event.inputs.brand }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Algenib' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
       - name: Notify Telegram on failure
         if: failure()
         env:
