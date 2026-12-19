@@ -265,7 +265,6 @@ def run_breakout_hunter(brand_slug: str) -> int:
 
     ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
     profile = ctx.get("brand") or {}
-    strategist_name, auditor_name, critic_name = _get_agent_names(profile)
     breakouts = hunt_micro_channel_breakouts(yt_token, profile)
 
     if breakouts:
@@ -323,6 +322,7 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
 
     ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
     profile = ctx.get("brand") or {}
+    strategist_name, auditor_name, critic_name = _get_agent_names(profile)
     videos = ctx.get("videos") or []
     audience = ctx.get("audience_profile") or {}
     outliers = ctx.get("competitor_outliers") or []

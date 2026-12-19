@@ -550,7 +550,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.6.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.6.1" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -619,7 +619,7 @@ export default {
     }
 
     if (request.method === "GET" && url.pathname === "/api/strategy/context") {
-      if (!isAuthorizedWorkerRequest(request, env)) return new Response("Unauthorized", { status: 401 });
+      if (!isAuthorizedInternal(request, env)) return new Response("Unauthorized", { status: 401 });
       const brandSlug = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
       const brand = await getBrandProfile(env, brandSlug);
       const vidsRes = await env.DB.prepare(
@@ -655,7 +655,7 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/api/strategy/save") {
-      if (!isAuthorizedWorkerRequest(request, env)) return new Response("Unauthorized", { status: 401 });
+      if (!isAuthorizedInternal(request, env)) return new Response("Unauthorized", { status: 401 });
       const body = await request.json().catch(() => ({}));
       const brandSlug = String(body.brand_slug || (await getActiveBrand(env))).trim();
       if (body.strategy && typeof body.strategy === "object") {

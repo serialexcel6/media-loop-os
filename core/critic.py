@@ -43,6 +43,8 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any)
         return script
 
     brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "brand")
+    agents_cfg = getattr(brand, "council_agents", None) or {}
+    critic_name = str(agents_cfg.get("critic") or "Изюм").strip() if isinstance(agents_cfg, dict) else "Изюм"
     lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "same language as script")
     tone = getattr(brand, "tone", "sharp, grounded, zero clickbait")
     forbidden = getattr(brand, "forbidden_phrases", "")
