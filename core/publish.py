@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 from pathlib import Path
@@ -225,7 +226,8 @@ def main() -> int:
                             send_alert(
                                 tg_token,
                                 tg_chat,
-                                f"🎵 Подпись для черновика TikTok (скопируй и вставь):\n\n{copy_text}",
+                                f"🎵 <b>Подпись для черновика TikTok</b> <i>(нажми на блок, чтобы скопировать)</i>:\n\n<pre>{html.escape(copy_text)}</pre>",
+                                parse_mode="HTML",
                             )
                     except Exception as exc:
                         errors.append(("tt", f"TikTok Черновики: {exc}"))
@@ -261,8 +263,13 @@ def main() -> int:
     reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
     send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
 
-    final_status = "published" if not errors else "partial_error"
-    _worker_request("POST", f"/api/jobs/{job_id}/status", {"status": final_status})
+    cur_status = str(job.get("status") or "").strip().lower()
+    if only == "tiktok" and cur_status in ("vault", "scheduled"):
+        # Keep video available in Vault / Queue for YouTube & Telegram publishing
+        pass
+    else:
+        final_status = "published" if not errors else "partial_error"
+        _worker_request("POST", f"/api/jobs/{job_id}/status", {"status": final_status})
     return 0
 
 

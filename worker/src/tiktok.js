@@ -401,8 +401,8 @@ export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
     `• Scopes: <code>${TIKTOK_SCOPES}</code>`,
     "",
     "<b>Как загружать глубинную статистику (удержание, досмотры, сохранения):</b>",
-    "• <b>1 ролик быстро:</b> просто отправь 1–2 скриншота экрана «Подробнее» прямо сюда в чат бота.",
-    "• <b>Пачка роликов (60+ шт):</b> закинь CSV и/или скриншоты в Google Drive → <code>06-ANALYTICS/inbox/</code> и нажми /sync_analytics.",
+    "• <b>Аналитика из TikTok Studio:</b> закинь .zip / .csv выгрузки в Google Drive → <code>06-ANALYTICS/inbox/</code> и нажми /sync_analytics.",
+    "• <b>Черновики TikTok:</b> видео отправляются прямо в Inbox TikTok через <code>video.upload</code> (режим настраивается в ⚙️ Система → 🎵 Режим TikTok).",
   ];
 
   const keyboard = [];
