@@ -243,17 +243,17 @@ def upload_job_bundle(
 
     if tiktok_clean_mp4 and tiktok_clean_mp4.is_file():
         try:
+            # Keep clean voice-only stem inside 03-SOURCES for instant 10s music/volume remixing
             tt_info = upload_file_to_folder(
                 access_token,
                 tiktok_clean_mp4,
-                folder_id=masters_proj_id,
-                remote_name=f"{base} [TikTok-NoMusic].mp4",
+                folder_id=sources_proj_id,
+                remote_name="stem_nomusic.mp4",
                 mime_type="video/mp4",
             )
             master_info["tiktok_id"] = tt_info["id"]
-            master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
         except Exception as exc:
-            print(f"[gdrive] TikTok clean master upload warning: {exc}", flush=True)
+            print(f"[gdrive] Clean remix stem upload warning: {exc}", flush=True)
 
     return master_info
 

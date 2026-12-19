@@ -464,7 +464,7 @@ def send_tiktok_publish_kit(
     vol = music.get("volume_pct") or "10%"
 
     if drive_url:
-        label = "📁 Папка со слайдами (скачать для TikTok / IG):" if is_carousel else "📁 Видео-оригинал (скачать для TikTok):"
+        label = "📁 Папка со слайдами (скачать для TikTok / IG):" if is_carousel else "📥 Готовое видео (с музыкой 10%):"
         drive_block = (
             f"<b>1. {label}</b>\n"
             f'<a href="{html.escape(drive_url)}">Открыть на Google Drive</a>\n\n'
@@ -476,14 +476,20 @@ def send_tiktok_publish_kit(
     step_music = "3" if drive_url else "2"
     kit_title = "TikTok / IG Carousel Kit" if is_carousel else "TikTok Publish Kit"
 
+    music_block = ""
+    if is_carousel:
+        music_block = (
+            f"\n\n<b>{step_music}. 🎵 Музыка для TikTok:</b>\n"
+            f"• Трек: <code>{html.escape(str(track))}</code>\n"
+            f"• Настроение: {html.escape(str(mood))}\n"
+            f"• Громкость: {html.escape(str(vol))}"
+        )
+
     msg = (
         f"📱 <b>{kit_title}</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
         f"{drive_block}"
-        f"<b>{step_desc}. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
-        f"<pre>{html.escape(copy_block)}</pre>\n\n"
-        f"<b>{step_music}. 🎵 Музыка для TikTok:</b>\n"
-        f"• Трек: <code>{html.escape(str(track))}</code>\n"
-        f"• Настроение: {html.escape(str(mood))}\n"
-        f"• Громкость: {html.escape(str(vol))}"
+        f"<b>{step_desc}. Описание + хэштеги</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
+        f"<pre>{html.escape(copy_block)}</pre>"
+        f"{music_block}"
     )
     send_alert(bot_token, chat_id, msg, parse_mode="HTML", disable_web_page_preview=True)

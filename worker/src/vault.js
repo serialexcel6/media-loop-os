@@ -53,58 +53,170 @@ export async function sendIdeasList(env, chatId) {
   }
 }
 
-export async function sendVaultList(env, chatId) {
+async function sendVaultCard(env, chatId, job, captionHtml, replyMarkup) {
   const token = env.TELEGRAM_BOT_TOKEN;
-  const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status IN ('vaulted', 'scheduled') ORDER BY updated_at DESC LIMIT 8`
-  ).all();
-  const ideaRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first();
-  const ideaCount = Number(ideaRow?.cnt || 0);
-  const ideasBtn = {
-    inline_keyboard: [[{ text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" }]],
-  };
-  const list = rows?.results || [];
-  if (!list.length) {
-    await tgApi(token, "sendMessage", {
+  let meta = {};
+  try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
+
+  if (meta.preview_photo_file_id) {
+    const res = await tgApi(token, "sendPhoto", {
       chat_id: chatId,
-      text: "📦 Хранилище готовых роликов пока пустое.\n\nЧтобы отложить готовый ролик на потом — нажми «📦 В хранилище» под любым превью.",
-      reply_markup: ideasBtn,
+      photo: meta.preview_photo_file_id,
+      caption: captionHtml,
+      parse_mode: "HTML",
+      reply_markup: replyMarkup,
     });
-    return;
+    if (res && res.ok) return;
   }
+
+  if (meta.preview_thumb_b64) {
+    try {
+      const binStr = atob(meta.preview_thumb_b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      const fd = new FormData();
+      fd.append("chat_id", String(chatId));
+      fd.append("caption", captionHtml);
+      fd.append("parse_mode", "HTML");
+      fd.append("reply_markup", JSON.stringify(replyMarkup));
+      fd.append("photo", new Blob([bytes], { type: "image/jpeg" }), "preview.jpg");
+      const resp = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok) {
+        const photos = data.result?.photo || [];
+        if (photos.length) {
+          meta.preview_photo_file_id = photos[photos.length - 1].file_id;
+          delete meta.preview_thumb_b64;
+          await env.DB.prepare(`UPDATE jobs SET video_meta_json = ? WHERE job_id = ?`)
+            .bind(JSON.stringify(meta), job.job_id)
+            .run();
+        }
+        return;
+      }
+    } catch (err) {
+      console.error("[vault] sendPhoto multipart fallback:", String(err));
+    }
+  }
+
   await tgApi(token, "sendMessage", {
     chat_id: chatId,
-    text: `📦 Хранилище готовых роликов (${list.length}):`,
-    reply_markup: ideasBtn,
+    text: captionHtml,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    reply_markup: replyMarkup,
   });
+}
+
+export async function sendVaultList(env, chatId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const schedRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'scheduled'`).first();
+  const readyRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted'`).first();
+  const ideaRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first();
+  const schedCount = Number(schedRow?.cnt || 0);
+  const readyCount = Number(readyRow?.cnt || 0);
+  const ideaCount = Number(ideaRow?.cnt || 0);
+
+  const hubText =
+    `📦 <b>Хранилище</b>\n\n` +
+    `• ⏰ В очереди: <b>${schedCount}</b>\n` +
+    `• 📦 Готовые ролики: <b>${readyCount}</b>\n` +
+    `• 💡 Банк идей: <b>${ideaCount}</b>\n\n` +
+    `Выбери раздел:`;
+
+  await tgApi(token, "sendMessage", {
+    chat_id: chatId,
+    text: hubText,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: `⏰ Очередь (${schedCount})`, callback_data: "vault_tab:scheduled" },
+          { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
+        ],
+        [
+          { text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" },
+        ],
+      ],
+    },
+  });
+}
+
+export async function sendVaultTab(env, chatId, tab) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const isQueue = tab === "scheduled";
+  const rows = await env.DB.prepare(
+    isQueue
+      ? `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC LIMIT 10`
+      : `SELECT * FROM jobs WHERE status = 'vaulted' ORDER BY updated_at DESC LIMIT 10`
+  ).all();
+  const list = rows?.results || [];
+  if (!list.length) {
+    await sendText(
+      token,
+      chatId,
+      isQueue
+        ? "⏰ Очередь публикаций пока пуста.\n\nОткрой «📦 Готовые» и нажми «⏰ Запланировать» под нужным видео."
+        : "📦 Банк готовых роликов пока пуст.\n\nЧтобы отложить готовый ролик — нажми «📦 В хранилище» под любым превью."
+    );
+    return;
+  }
+
+  await sendText(
+    token,
+    chatId,
+    isQueue ? `⏰ Очередь публикаций (${list.length}):` : `📦 Готовые ролики (${list.length}):`
+  );
+
   for (const j of list) {
     let script = {};
     let meta = {};
     try { script = JSON.parse(j.script_json || "{}"); } catch {}
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    const title = script.title || j.topic || j.job_id;
+    const title = String(script.title || j.topic || j.job_id);
     const tier = String(meta.tier || "t4").toUpperCase();
+    const icon = isQueue ? "⏰" : "🎬";
     const schedLine =
-      j.status === "scheduled" && meta.scheduled_utc
-        ? `\n⏰ Запланировано: ${formatKyivFromIso(meta.scheduled_utc)}`
+      isQueue && meta.scheduled_utc
+        ? `\n📅 <b>${escapeHtml(formatKyivFromIso(meta.scheduled_utc))}</b>`
         : "";
-    const driveLine = meta.drive_url ? `\n🔗 ${meta.drive_url}` : "";
-    await tgApi(token, "sendMessage", {
-      chat_id: chatId,
-      text: `🎬 [${tier}] ${title}\nJob: ${j.job_id}${schedLine}${driveLine}`,
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
-            { text: "⏰ Запланировать", callback_data: `vault_sched_menu:${j.job_id}` },
+    const driveLine = meta.drive_url
+      ? `\n🔗 <a href="${escapeHtml(meta.drive_url)}">Открыть видео на Google Drive</a>`
+      : "";
+    const captionHtml =
+      `${icon} <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>` +
+      `${schedLine}${driveLine}\n` +
+      `<code>Job: ${escapeHtml(j.job_id)}</code>`;
+
+    const replyMarkup = isQueue
+      ? {
+          inline_keyboard: [
+            [
+              { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
+              { text: "⏰ Перенести", callback_data: `vault_sched_menu:${j.job_id}` },
+            ],
+            [
+              { text: "📱 Для TikTok", callback_data: `vault_tiktok_kit:${j.job_id}` },
+              { text: "↩️ Снять с очереди", callback_data: `vault_unschedule:${j.job_id}` },
+            ],
           ],
-          [
-            { text: "📱 Для TikTok", callback_data: `vault_tiktok_kit:${j.job_id}` },
-            { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
+        }
+      : {
+          inline_keyboard: [
+            [
+              { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
+              { text: "⏰ Запланировать", callback_data: `vault_sched_menu:${j.job_id}` },
+            ],
+            [
+              { text: "📱 Для TikTok", callback_data: `vault_tiktok_kit:${j.job_id}` },
+              { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
+            ],
           ],
-        ],
-      },
-    });
+        };
+
+    await sendVaultCard(env, chatId, j, captionHtml, replyMarkup);
   }
 }
 
@@ -476,6 +588,35 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     return true;
   }
 
+  if (action === "vault_tab") {
+    const label = jobId === "scheduled" ? "⏰ Очередь" : "📦 Готовые ролики";
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: label });
+    await sendVaultTab(env, chatId, jobId);
+    return true;
+  }
+
+  if (action === "vault_unschedule") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    delete meta.scheduled_utc;
+    await env.DB.prepare(
+      `UPDATE jobs SET status = 'vaulted', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), jobId).run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "↩️ Снято с очереди" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await sendText(token, chatId, `↩️ Ролик ${jobId} снят с очереди и возвращён в «📦 Готовые ролики».`);
+    return true;
+  }
+
   if (action === "save_idea") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
@@ -577,24 +718,29 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     let meta = {};
     try { script = JSON.parse(existingJob.script_json || "{}"); } catch {}
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
-    const driveUrl = String(meta.tiktok_drive_url || meta.drive_url || "").trim();
+    const isCarousel = String(meta.tier || "").toLowerCase() === "t2";
+    const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
     const seo = String(script.tiktok_seo_caption || script.caption || "").trim();
     const hashtags = (Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags : (Array.isArray(script.hashtags) ? script.hashtags : [])).join(" ").trim();
     const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
     const music = script.tiktok_music || {};
     const track = String(music.track || "Спокойный инструментальный фон");
     const vol = String(music.volume_pct || "10%");
+    const linkLabel = isCarousel ? "📁 Папка со слайдами:" : "📥 Готовое видео (с музыкой 10%):";
     const linkLine = driveUrl
-      ? `<b>1. 📥 Чистое видео без музыки:</b>\n<a href="${escapeHtml(driveUrl)}">Открыть файл на Google Диске</a>\n\n`
+      ? `<b>1. ${linkLabel}</b>\n<a href="${escapeHtml(driveUrl)}">Открыть файл на Google Диске</a>\n\n`
       : "";
     const stepCap = driveUrl ? "2" : "1";
     const stepMus = driveUrl ? "3" : "2";
+    const musicLine = isCarousel
+      ? `\n\n<b>${stepMus}. 🎵 Музыка:</b> <code>${escapeHtml(track)}</code> (${escapeHtml(vol)})`
+      : "";
     const kitHtml =
       `📱 <b>TikTok Kit</b> (Job: <code>${escapeHtml(jobId)}</code>)\n\n` +
       linkLine +
       `<b>${stepCap}. Описание + хэштеги</b> <i>(нажми, чтобы скопировать)</i>:\n` +
-      `<pre>${escapeHtml(copyBlock || script.title || "")}</pre>\n\n` +
-      `<b>${stepMus}. 🎵 Музыка:</b> <code>${escapeHtml(track)}</code> (${escapeHtml(vol)})`;
+      `<pre>${escapeHtml(copyBlock || script.title || "")}</pre>` +
+      musicLine;
 
     meta.tiktok_kit_sent = true;
     await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`)

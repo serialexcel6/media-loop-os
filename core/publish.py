@@ -151,7 +151,7 @@ def main() -> int:
         # --- VIDEO PATH (T1, T3, T5) ---
         drive_file_id = video_meta.get("drive_file_id", "")
         drive_url = video_meta.get("drive_url", "")
-        tiktok_drive_url = video_meta.get("tiktok_drive_url") or drive_url
+        tiktok_drive_url = drive_url or video_meta.get("tiktok_drive_url") or ""
         readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
 
         master_mp4: Path | None = None

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime, timezone
 import json
 import math
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import struct
 import sys
@@ -73,6 +76,39 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         print(f"[pipeline] Worker API warning ({method} {path}): {exc}", flush=True)
         return None
 
+
+
+def _extract_preview_thumb_b64(media_path: Path, out_dir: Path) -> str:
+    """Extracts a compact 360px JPEG cover thumbnail as base64 (<=45KB) for Vault preview cards."""
+    if not media_path or not media_path.is_file() or not shutil.which("ffmpeg"):
+        return ""
+    thumb_jpg = out_dir / "vault_preview_thumb.jpg"
+    ext = media_path.suffix.lower()
+    try:
+        if ext in (".png", ".jpg", ".jpeg", ".webp"):
+            cmd = [
+                "ffmpeg", "-y", "-i", str(media_path),
+                "-vf", "scale=360:-2", "-q:v", "6",
+                str(thumb_jpg),
+            ]
+            subprocess.run(cmd, check=True, capture_output=True, timeout=20)
+        else:
+            for seek_s in ("1.5", "0.2"):
+                cmd = [
+                    "ffmpeg", "-y", "-ss", seek_s, "-i", str(media_path),
+                    "-vframes", "1", "-vf", "scale=360:-2", "-q:v", "6",
+                    str(thumb_jpg),
+                ]
+                res = subprocess.run(cmd, capture_output=True, timeout=20)
+                if res.returncode == 0 and thumb_jpg.is_file() and thumb_jpg.stat().st_size > 1024:
+                    break
+        if thumb_jpg.is_file():
+            raw = thumb_jpg.read_bytes()
+            if 512 <= len(raw) <= 45000:
+                return base64.b64encode(raw).decode("ascii")
+    except Exception as exc:
+        print(f"[pipeline] Preview thumbnail warning (non-fatal): {exc}", flush=True)
+    return ""
 
 def _register_job_in_worker(
     job_id: str,
@@ -266,6 +302,10 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
     up_info = upload_single_master(g_token, brand_slug, str(script.get("title", "")), job_id, music_mp4)
     video_meta["drive_file_id"] = up_info["id"]
     video_meta["drive_url"] = up_info["webViewLink"]
+    thumb_b64 = _extract_preview_thumb_b64(music_mp4, out_dir)
+    if thumb_b64:
+        video_meta["preview_thumb_b64"] = thumb_b64
+        video_meta.pop("preview_photo_file_id", None)
 
     resp = send_video_for_approval(
         bot_token=tg_token,
@@ -459,8 +499,10 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["drive_url"] = drive_info["webViewLink"]
     if drive_info.get("tiktok_id"):
         qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
-    if drive_info.get("tiktok_webViewLink"):
-        qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+    thumb_b64 = _extract_preview_thumb_b64(output_mp4, out_dir)
+    if thumb_b64:
+        qa_info["preview_thumb_b64"] = thumb_b64
+        qa_info.pop("preview_photo_file_id", None)
 
     resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
     msg_id = resp.get("result", {}).get("message_id")
@@ -698,6 +740,9 @@ def main() -> int:
                     qa_info["audio_file_id"] = drive_info["audio_file_id"]
                 if drive_info.get("scenes_folder_id"):
                     qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
+            thumb_b64 = _extract_preview_thumb_b64(card_png, out_dir) or _extract_preview_thumb_b64(output_mp4, out_dir)
+            if thumb_b64:
+                qa_info["preview_thumb_b64"] = thumb_b64
             resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -731,6 +776,10 @@ def main() -> int:
                 qa_info["carousel_file_ids"] = up["file_ids"]
                 qa_info["drive_file_id"] = up["folder_id"]
                 qa_info["drive_url"] = up["folder_url"]
+            if slide_paths:
+                thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
+                if thumb_b64:
+                    qa_info["preview_thumb_b64"] = thumb_b64
             resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -841,6 +890,9 @@ def main() -> int:
         except Exception as exc:
             print(f"[pipeline] Google Drive upload warning (continuing): {exc}", flush=True)
 
+        thumb_b64 = _extract_preview_thumb_b64(output_mp4, out_dir)
+        if thumb_b64:
+            qa_info["preview_thumb_b64"] = thumb_b64
         if not tg_token or not tg_chat:
             raise RuntimeError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
         resp = send_video_for_approval(
