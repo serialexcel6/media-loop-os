@@ -11,7 +11,7 @@ Modeled on a closed-loop architecture:
 - `ROADMAP.md` — Stage-by-stage checklist with acceptance criteria.
 - `core/` — Topic-agnostic engine code (English only, zero hardcoded brand/topic logic).
 - `brands/_template/` — Cloneable 8-file Knowledge Layer template. Copy this folder to launch a new channel.
-- `brands/channel-01-uk/` — First channel workspace (Ukrainian content, niche TBD).
+- `brands/<slug>/` — Per-channel Knowledge Layer workspace (stored privately in Google Drive or locally; never committed to the public repo).
 
 ## Launching a New Channel
 1. Copy `brands/_template/` to `brands/<your-channel-slug>/`.

@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from core.gdrive import ensure_project_tree, get_google_access_token, upload_file_to_folder
+from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
 from core.tiktok_analytics import format_audience_brief, ingest_drive_analytics_inbox, sync_tiktok_display_api
 
@@ -413,8 +413,8 @@ def save_analytics_to_project_drive(
         md_path = tmp / f"self_learning_{today}.md"
         json_path.write_text(json.dumps(json_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         md_path.write_text(md_text, encoding="utf-8")
-        j_info = upload_file_to_folder(access_token, json_path, folder_id, json_path.name, "application/json")
-        m_info = upload_file_to_folder(access_token, md_path, folder_id, md_path.name, "text/markdown")
+        j_info = upsert_file_in_folder(access_token, json_path, folder_id, json_path.name, "application/json")
+        m_info = upsert_file_in_folder(access_token, md_path, folder_id, md_path.name, "text/markdown")
     return {"json_url": j_info.get("webViewLink", ""), "md_url": m_info.get("webViewLink", "")}
 
 

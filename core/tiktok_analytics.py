@@ -5,7 +5,6 @@ Layer 2: Drive 06-ANALYTICS/inbox/ batch ingestion (TikTok Studio .zip & .csv ex
 
 from __future__ import annotations
 
-import base64
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -29,7 +28,6 @@ from core.gdrive import (
     move_file_to_folder,
 )
 
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 CSV_EXTS = (".csv", ".tsv")
 ZIP_EXTS = (".zip",)
 
@@ -489,62 +487,6 @@ def parse_tiktok_zip(
     return videos, audience, csv_count
 
 
-def parse_tiktok_screenshot_gemini(file_path: Path) -> dict[str, Any] | None:
-    """Optional OCR fallback if an image is explicitly placed in 06-ANALYTICS/inbox/."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Missing GEMINI_API_KEY for screenshot OCR")
-
-    ext = file_path.suffix.lower()
-    mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
-    b64 = base64.b64encode(file_path.read_bytes()).decode("ascii")
-
-    prompt = (
-        "You are a precision OCR extractor for TikTok analytics images (English, Ukrainian, or Russian UI). "
-        "Extract EVERY visible metric into strict JSON. Use 0 or null when a metric is NOT visible (never invent values).\n"
-        "Return ONLY valid JSON with schema:\n"
-        '{"is_tiktok_analytics": true, "screen_type": "overview|retention|viewers|unknown", '
-        '"title": "", "published_date": null, "duration_sec": 0, "views": 0, "likes": 0, "comments": 0, '
-        '"shares": 0, "saves": 0, "reach": 0, "avg_watch_sec": 0.0, "total_watch_sec": 0.0, "full_watch_rate": 0.0, '
-        '"retention": {"sec_3_pct": null, "sec_10_pct": null, "drop_point_sec": null, "summary": ""}, '
-        '"traffic_sources": {"for_you": null, "profile": null, "search": null, "following": null, "sound": null, "other": null}, '
-        '"demographics": {"top_countries": [], "gender": {}, "top_ages": []}}'
-    )
-
-    req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}",
-        data=json.dumps(
-            {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {"text": prompt},
-                            {"inlineData": {"mimeType": mime, "data": b64}},
-                        ],
-                    }
-                ],
-                "generationConfig": {
-                    "temperature": 0.1,
-                    "responseMimeType": "application/json",
-                },
-            }
-        ).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "MediaLoopOS/4.2"},
-    )
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    raw = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")
-    raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.IGNORECASE).strip()
-    start, end = raw.find("{"), raw.rfind("}")
-    if start != -1 and end > start:
-        raw = raw[start : end + 1]
-    parsed = json.loads(raw)
-    if not parsed.get("is_tiktok_analytics", True):
-        return None
-    return parsed
-
-
 def _merge_video_record(base: dict[str, Any], inc: dict[str, Any]) -> dict[str, Any]:
     out = dict(base)
     if inc.get("title") and len(str(inc["title"])) > len(str(out.get("title", ""))):
@@ -623,7 +565,6 @@ def ingest_drive_analytics_inbox(
 
     merged_by_id: dict[str, dict[str, Any]] = {}
     audience_profile: dict[str, Any] = {}
-    last_screenshot_vid: str | None = None
     processed_count = 0
     csv_tables = 0
     error_count = 0
@@ -634,7 +575,7 @@ def ingest_drive_analytics_inbox(
             fid = str(f.get("id", ""))
             fname = str(f.get("name", "file"))
             ext = Path(fname).suffix.lower()
-            if ext not in ZIP_EXTS and ext not in CSV_EXTS and ext not in IMAGE_EXTS:
+            if ext not in ZIP_EXTS and ext not in CSV_EXTS:
                 continue
             local_path = tmp / f"{fid[:8]}_{fname}"
             try:
@@ -648,7 +589,6 @@ def ingest_drive_analytics_inbox(
                     for k, v in z_aud.items():
                         if v:
                             audience_profile[k] = v
-                    last_screenshot_vid = None
                 elif ext in CSV_EXTS:
                     raw_text = local_path.read_text(encoding="utf-8-sig", errors="replace")
                     c_vids, c_aud = parse_tiktok_csv_text(raw_text, existing_videos, filename_hint=fname)
@@ -659,41 +599,6 @@ def ingest_drive_analytics_inbox(
                     for k, v in c_aud.items():
                         if v:
                             audience_profile[k] = v
-                    last_screenshot_vid = None
-                elif ext in IMAGE_EXTS:
-                    extracted = parse_tiktok_screenshot_gemini(local_path)
-                    time.sleep(0.5)
-                    if extracted:
-                        title = str(extracted.get("title") or "").strip()
-                        views = int(_parse_number(extracted.get("views")))
-                        pub = extracted.get("published_date") or None
-                        if not title and last_screenshot_vid and last_screenshot_vid in merged_by_id:
-                            vid = last_screenshot_vid
-                            final_title = merged_by_id[vid]["title"]
-                        else:
-                            vid, final_title = _match_video_id(title, existing_videos, pub, views)
-                            last_screenshot_vid = vid
-                        rec = {
-                            "platform": "tiktok",
-                            "video_id": vid,
-                            "title": final_title[:240],
-                            "published_at": pub,
-                            "duration_sec": int(_parse_duration_sec(extracted.get("duration_sec"))),
-                            "views": views,
-                            "likes": int(_parse_number(extracted.get("likes"))),
-                            "comments": int(_parse_number(extracted.get("comments"))),
-                            "shares": int(_parse_number(extracted.get("shares"))),
-                            "saves": int(_parse_number(extracted.get("saves"))),
-                            "reach": int(_parse_number(extracted.get("reach"))),
-                            "avg_watch_sec": round(_parse_duration_sec(extracted.get("avg_watch_sec")), 2),
-                            "total_watch_sec": round(_parse_duration_sec(extracted.get("total_watch_sec")), 2),
-                            "full_watch_rate": round(_parse_number(extracted.get("full_watch_rate")), 2),
-                            "retention_json": extracted.get("retention") or {},
-                            "traffic_sources_json": extracted.get("traffic_sources") or {},
-                            "demographics_json": extracted.get("demographics") or {},
-                            "source": "screenshot",
-                        }
-                        merged_by_id[vid] = _merge_video_record(merged_by_id[vid], rec) if vid in merged_by_id else rec
 
                 processed_count += 1
                 try:

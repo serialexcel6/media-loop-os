@@ -65,7 +65,6 @@ import {
 } from "./brands.js";
 import {
   getFreshTikTokToken,
-  handleTelegramPhotoInsight,
   handleTikTokOAuthCallback,
   handleTikTokOAuthStart,
   handleTikTokSetupCommand,
@@ -530,7 +529,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.2.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.3.4" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -703,9 +702,7 @@ export default {
 
       const chatId = String(update.message?.chat?.id || "");
       if (chatId && chatId === String(env.TELEGRAM_CHAT_ID)) {
-        if (update.message?.photo?.length) {
-          await handleTelegramPhotoInsight(env, ctx, chatId, update.message);
-        } else if (update.message?.text) {
+        if (update.message?.text) {
           await handleCommand(env, ctx, chatId, update.message.text, request.url);
         }
       }

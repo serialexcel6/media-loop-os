@@ -188,6 +188,46 @@ def upload_file_to_folder(
         raise RuntimeError(f"Google Drive upload HTTP {exc.code}: {err[:400]}") from exc
 
 
+
+def upsert_file_in_folder(
+    access_token: str,
+    file_path: Path,
+    folder_id: str,
+    remote_name: str,
+    mime_type: str,
+) -> dict[str, str]:
+    """Updates an existing same-named file in folder_id in place, or uploads a new one if absent."""
+    safe_name = remote_name.replace("'", "\\'")
+    q = f"name='{safe_name}' and '{folder_id}' in parents and trashed=false"
+    url = f"https://www.googleapis.com/drive/v3/files?q={urllib.parse.quote(q)}&fields=files(id,name,webViewLink)&pageSize=5"
+    found = _drive_json(access_token, url).get("files", [])
+    if not found:
+        return upload_file_to_folder(access_token, file_path, folder_id, remote_name, mime_type)
+
+    file_id = str(found[0]["id"])
+    req = urllib.request.Request(
+        f"https://www.googleapis.com/upload/drive/v3/files/{file_id}?uploadType=media&fields=id,webViewLink",
+        data=file_path.read_bytes(),
+        method="PATCH",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": mime_type,
+            "User-Agent": "MediaLoopOS/4.3",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+            print(f"[gdrive] Updated '{remote_name}' -> id={info['id']}", flush=True)
+            return {
+                "id": str(info["id"]),
+                "name": remote_name,
+                "webViewLink": str(info.get("webViewLink", f"https://drive.google.com/file/d/{info['id']}/view")),
+            }
+    except urllib.error.HTTPError as exc:
+        err = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Google Drive update HTTP {exc.code}: {err[:400]}") from exc
+
 def upload_job_bundle(
     access_token: str,
     brand_slug: str,
