@@ -49,7 +49,7 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any)
 
     try:
         # Round 1: Independent Editorial Critic
-        critic_prompt = f"""You are a ruthless Senior Editorial Critic for {brand_name}.
+        critic_prompt = f"""You are {critic_name}, a ruthless, nitpicky Senior Editorial Critic for {brand_name}.
 You did NOT write this script. Your job is to catch weak hooks, cliches, filler words, or off-tone lines BEFORE it wastes rendering time.
 
 BRAND RULES:
@@ -76,7 +76,7 @@ Return ONLY valid JSON:
         review = _gemini_json(api_key, critic_prompt)
         score = int(review.get("score") or 8)
         objections = review.get("objections") or []
-        print(f"[critic] Round 1 score={score}/10 verdict={review.get('verdict')} objections={len(objections)}", flush=True)
+        print(f"[{critic_name}] Round 1 score={score}/10 verdict={review.get('verdict')} objections={len(objections)}", flush=True)
 
         if score >= 8 and str(review.get("verdict", "")).lower() != "revise":
             script["_critic_score"] = score
@@ -85,7 +85,7 @@ Return ONLY valid JSON:
 
         # Round 2: Author responds to Critic & sharpens the script (strictly preserving schema & beat count)
         refine_prompt = f"""You are the Lead Scriptwriter for {brand_name} ({lang_name}).
-The Editorial Critic reviewed your draft and gave it {score}/10.
+The Editorial Critic ({critic_name}) tore into your draft and gave it {score}/10.
 
 CRITIC OBJECTIONS:
 {json.dumps(objections, ensure_ascii=False)}
@@ -108,12 +108,12 @@ Return ONLY the complete refined JSON object."""
         if isinstance(refined, dict) and isinstance(refined.get("beats"), list) and len(refined["beats"]) == len(script["beats"]):
             refined["_critic_score"] = max(score, 8)
             refined["_critic_verdict"] = f"refined_from_{score}"
-            print(f"[critic] Round 2 refined script cleanly (original {score}/10 -> consensus passed)", flush=True)
+            print(f"[{critic_name}] Round 2 refined script cleanly (original {score}/10 -> consensus passed)", flush=True)
             return refined
 
         script["_critic_score"] = score
         script["_critic_verdict"] = "kept_original"
         return script
     except Exception as exc:
-        print(f"[critic] Non-fatal critique warning (using original script): {exc}", flush=True)
+        print(f"[{critic_name}] Non-fatal critique warning (using original script): {exc}", flush=True)
         return script

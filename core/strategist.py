@@ -265,6 +265,7 @@ def run_breakout_hunter(brand_slug: str) -> int:
 
     ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
     profile = ctx.get("brand") or {}
+    strategist_name, auditor_name, critic_name = _get_agent_names(profile)
     breakouts = hunt_micro_channel_breakouts(yt_token, profile)
 
     if breakouts:
@@ -302,6 +303,15 @@ def run_breakout_hunter(brand_slug: str) -> int:
             ],
         )
     return 0
+
+
+def _get_agent_names(brand: dict[str, Any] | None) -> tuple[str, str, str]:
+    cfg = (brand or {}).get("council_agents") if isinstance(brand, dict) else None
+    cfg = cfg if isinstance(cfg, dict) else {}
+    strategist = str(cfg.get("strategist") or "Стратег").strip()
+    auditor = str(cfg.get("auditor") or "Коля").strip()
+    critic = str(cfg.get("critic") or "Изюм").strip()
+    return strategist, auditor, critic
 
 
 def run_council_debate(brand_slug: str, silent: bool = False) -> int:
@@ -372,8 +382,8 @@ Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's la
     print("[council] Round 1B: Auditor & Critic challenging Strategist...", flush=True)
     challenge = _call_gemini_role(
         f"""You are TWO independent strict reviewers in a 3-agent Council:
-1. LOOP AUDITOR (facts & execution only): Audit real D1 execution logs vs previous directives. Did the pipeline actually execute prior directives, or is it repeating the same topics/stalling? Give an honest Loop Health Score (1-10) and concrete red flags.
-2. EDITORIAL CRITIC (retention & brand quality): Ruthlessly challenge the Strategist's new draft proposal below — call out generic clichés, weak hooks, audience blind spots, or unverified assumptions.
+1. LOOP AUDITOR "{auditor_name}" (facts, control & execution): Audit real D1 execution logs vs previous directives. Check whether everything was actually done, tested, and learned, or if the pipeline is repeating topics/stalling. Give an honest Loop Health Score (1-10) and concrete red flags.
+2. EDITORIAL CRITIC "{critic_name}" (relentless, nitpicky quality critic): Ruthlessly tear apart the Strategist's draft proposal below — call out weak hooks, generic clichés, audience blind spots, or unverified assumptions.
 
 PREVIOUS CONSENSUS DIRECTIVES:
 {json.dumps(prev_strategy.get("next_week_directives", []), ensure_ascii=False)}
@@ -402,9 +412,9 @@ Return ONLY valid JSON (in Russian):
     # --- ROUND 2: FINAL CONSENSUS (Strategist responds to Auditor & Critic) ---
     print("[council] Round 2: Reaching final consensus...", flush=True)
     consensus = _call_gemini_role(
-        f"""You are chairing Round 2 (Final Consensus) of the 3-agent MediaLoop OS Council (Strategist + Loop Auditor + Editorial Critic).
-Reconcile the Strategist's draft with the Auditor's factual red flags and the Critic's objections.
-Drop weak ideas, sharpen hooks, incorporate valid counter-proposals, and summarize what the agents debated and agreed on.
+        f"""You are chairing Round 2 (Final Consensus) of the 3-agent MediaLoop OS Council ({strategist_name} + Loop Auditor {auditor_name} + Editorial Critic {critic_name}).
+Reconcile {strategist_name}'s draft with {auditor_name}'s factual red flags and {critic_name}'s ruthless objections.
+Drop weak ideas, sharpen hooks, incorporate valid counter-proposals, and in debate_highlights refer to the agents by name ({auditor_name}, {critic_name}, {strategist_name}) so the owner sees who caught what.
 
 STRATEGIST DRAFT:
 {json.dumps(strategist_draft, ensure_ascii=False)}
@@ -471,10 +481,10 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                 "## Round 1 — Strategist Initial Thesis",
                 str(strategist_draft.get("thesis", "")),
                 "",
-                "## Round 1 — Auditor & Critic Objections",
-                f"**Auditor Verdict:** {challenge.get('auditor_verdict', '')}",
-                *[f"- [Auditor Flag] {x}" for x in (challenge.get("auditor_red_flags") or [])],
-                *[f"- [Critic Objection] {x}" for x in (challenge.get("critic_objections") or [])],
+                f"## Round 1 — {auditor_name} (Auditor) & {critic_name} (Critic) Objections",
+                f"**{auditor_name} (Auditor) Verdict:** {challenge.get('auditor_verdict', '')}",
+                *[f"- [{auditor_name}] {x}" for x in (challenge.get("auditor_red_flags") or [])],
+                *[f"- [{critic_name}] {x}" for x in (challenge.get("critic_objections") or [])],
                 "",
                 "## Agreed Audience A/B Experiments",
                 *[
@@ -504,7 +514,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         health = consensus.get("loop_health_score", "—")
         blocks = [
             f"🏛 <b>Совет ИИ ({_esc(brand_slug)}) • Петля: {health}/10</b>",
-            f"<i>Стратег ↔ Аудитор ↔ Критик • {today}</i>",
+            f"<i>🧠 {_esc(strategist_name)} ↔ 🔎 {_esc(auditor_name)} (аудитор) ↔ ✂️ {_esc(critic_name)} (критик) • {today}</i>",
             "",
             _esc(consensus.get("executive_summary", "")),
         ]
@@ -512,7 +522,10 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         if debates:
             blocks.append("\n<b>💬 О чём спорили и к чему пришли:</b>\n" + "\n".join(f"• {_esc(d)}" for d in debates[:3]))
         if consensus.get("auditor_verdict"):
-            blocks.append(f"\n<b>🔎 Аудитор петли:</b> {_esc(consensus.get('auditor_verdict'))}")
+            blocks.append(f"\n<b>🔎 {_esc(auditor_name)} (аудитор):</b> {_esc(consensus.get('auditor_verdict'))}")
+        top_critic = (challenge.get("critic_objections") or [])
+        if top_critic:
+            blocks.append(f"<b>✂️ {_esc(critic_name)} (критик):</b> {_esc(top_critic[0])}")
         exps = consensus.get("audience_experiments") or []
         if exps:
             blocks.append(
