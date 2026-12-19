@@ -14,7 +14,7 @@ on:
       voice:
         description: "Gemini TTS voice"
         required: false
-        default: "Charon"
+        default: "Algenib"
       job_id:
         description: "Job ID from Worker"
         required: false
@@ -24,7 +24,7 @@ on:
         required: false
         default: "full"
       tier:
-        description: "t1 | t2 | t3 | t5"
+        description: "t1 | t2 | t3 | t4 | t5"
         required: false
         default: "t3"
 
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Install system & Python dependencies
         run: |
           MODE="${{ github.event.inputs.mode || 'full' }}"
@@ -63,7 +63,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          python3 -m core.pipeline --brand "${{ github.event.inputs.brand || 'channel-01-uk' }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Charon' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
+          python3 -m core.pipeline --brand "${{ github.event.inputs.brand || 'channel-01-uk' }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Algenib' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
       - name: Notify Telegram on failure
         if: failure()
         env:

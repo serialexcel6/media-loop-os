@@ -12,18 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unpack stage2-2-unified.zip if present
-        run: |
-          if [ -f "stage2-2-unified.zip" ]; then
-            unzip -o stage2-2-unified.zip
-            git rm -f stage2-2-unified.zip
-            git config user.name "media-loop-os[bot]"
-            git config user.email "bot@media-loop-os.local"
-            git add core worker STATE.md
-            git commit -m "feat(stage2.4): fast research pitch and T1-T5 production ladder" || true
-            git push
-          fi
-
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
