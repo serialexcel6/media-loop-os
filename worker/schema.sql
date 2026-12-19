@@ -1,4 +1,4 @@
--- MediaLoop OS minimal operational D1 schema (7 tables, 100% brand-agnostic)
+-- MediaLoop OS minimal operational D1 schema (8 tables, 100% brand-agnostic)
 
 CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
@@ -54,6 +54,26 @@ CREATE TABLE IF NOT EXISTS analytics_daily (
   comments INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(brand_slug, platform, metric_date)
+);
+
+CREATE TABLE IF NOT EXISTS analytics_videos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  brand_slug TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  video_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  published_at TEXT,
+  duration_sec INTEGER NOT NULL DEFAULT 0,
+  views INTEGER NOT NULL DEFAULT 0,
+  likes INTEGER NOT NULL DEFAULT 0,
+  comments INTEGER NOT NULL DEFAULT 0,
+  shares INTEGER NOT NULL DEFAULT 0,
+  saves INTEGER NOT NULL DEFAULT 0,
+  voice TEXT NOT NULL DEFAULT '',
+  tier TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(brand_slug, platform, video_id)
 );
 
 CREATE TABLE IF NOT EXISTS morning_pages (
