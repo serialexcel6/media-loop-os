@@ -104,7 +104,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
-    yt_token = get_google_access_token("YOUTUBE_REFRESH_TOKEN") or g_token
+    yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("YOUTUBE_REFRESH_TOKEN") or g_token
 
     published_targets: list[str] = []
     errors: list[tuple[str, str]] = []

@@ -219,12 +219,13 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     """Syncs YouTube channel metrics to Cloudflare D1 and reports summary to Telegram."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    g_token = get_google_access_token()
-    if not g_token:
-        raise RuntimeError("Missing Google OAuth token for sync_analytics")
+    yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("GOOGLE_REFRESH_TOKEN")
+    g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
+    if not yt_token:
+        raise RuntimeError("Missing YT_REFRESH_TOKEN / GOOGLE_REFRESH_TOKEN for sync_analytics")
 
     try:
-        ch_summary, videos = fetch_youtube_channel_videos(g_token, max_results=30)
+        ch_summary, videos = fetch_youtube_channel_videos(yt_token, max_results=30)
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         if exc.code == 403 and ("insufficient" in body.lower() or "scope" in body.lower()):
@@ -259,7 +260,8 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     )
     drive_saved = {}
     try:
-        drive_saved = save_analytics_to_project_drive(g_token, brand_slug, today, ch_summary, videos, daily)
+        if g_token:
+            drive_saved = save_analytics_to_project_drive(g_token, brand_slug, today, ch_summary, videos, daily)
     except Exception as exc:
         print(f"[analytics] Drive 06-ANALYTICS save warning (continuing): {exc}", flush=True)
     print(
