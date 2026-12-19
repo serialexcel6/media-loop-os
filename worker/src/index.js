@@ -15,7 +15,10 @@ import {
 import {
   buildLimitsReport,
   buildMorningPage,
+  getTikTokPublishMode,
   getYoutubePrivacy,
+  handleTtModeCallback,
+  handleTtModeCommand,
   handleLimitsCallback,
   handleYtModeCallback,
   handleYtModeCommand,
@@ -75,11 +78,13 @@ async function sendSystemHub(env, chatId) {
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
   const ytMode = await getYoutubePrivacy(env);
+  const ttMode = await getTikTokPublishMode(env);
   const text = [
     t(lang, "sys_title"),
     "",
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
     `• ${t(lang, "sys_yt")}: <code>${ytMode}</code>`,
+    `• Режим TikTok: <code>${ttMode === "inbox" ? "черновики" : "выкл"}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
   ].join("\n");
 
@@ -99,6 +104,7 @@ async function sendSystemHub(env, chatId) {
         ],
         [
           { text: t(lang, "sys_btn_yt"), callback_data: "sys_open:yt_mode" },
+          { text: "🎵 Режим TikTok", callback_data: "sys_open:tt_mode" },
         ],
         [
           { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
@@ -360,6 +366,11 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
+  if (trimmed.startsWith("/tt_mode")) {
+    await handleTtModeCommand(env, chatId, trimmed);
+    return;
+  }
+
   if (trimmed.startsWith("/schedule")) {
     await handleScheduleCommand(env, chatId, trimmed);
     return;
@@ -427,6 +438,8 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await sendStatusMessage(env, chatId);
     } else if (jobId === "yt_mode") {
       await handleYtModeCommand(env, chatId, "/yt_mode");
+    } else if (jobId === "tt_mode") {
+      await handleTtModeCommand(env, chatId, "/tt_mode");
     } else if (jobId === "tiktok") {
       await handleTikTokSetupCommand(env, chatId, requestUrl);
     } else if (jobId === "folders") {
@@ -495,6 +508,11 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
+  if (action === "tt_mode_set") {
+    await handleTtModeCallback(env, chatId, callbackQuery, jobId);
+    return;
+  }
+
   if (await handleVaultCallback(env, chatId, callbackQuery, action, jobId)) {
     return;
   }
@@ -558,6 +576,12 @@ export default {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const ytMode = await getYoutubePrivacy(env);
       return Response.json({ ok: true, youtube_privacy: ytMode });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/settings/tiktok_mode") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const ttMode = await getTikTokPublishMode(env);
+      return Response.json({ ok: true, tiktok_mode: ttMode });
     }
 
     if (request.method === "GET" && url.pathname === "/api/brands") {

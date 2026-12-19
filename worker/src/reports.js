@@ -188,3 +188,58 @@ export async function handleLimitsCallback(env, chatId, cb) {
     },
   });
 }
+
+export async function getTikTokPublishMode(env) {
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_publish_mode'`).first();
+    const val = String(row?.value || "").trim().toLowerCase();
+    return val === "off" ? "off" : "inbox";
+  } catch {
+    return "inbox";
+  }
+}
+
+export async function setTikTokPublishMode(env, mode) {
+  const clean = String(mode || "").trim().toLowerCase() === "off" ? "off" : "inbox";
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_publish_mode', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(clean).run();
+  return clean;
+}
+
+export async function handleTtModeCommand(env, chatId, trimmed) {
+  const arg = trimmed.replace(/^\/tt_mode\s*/i, "").trim().toLowerCase();
+  if (arg === "inbox" || arg === "off") {
+    const saved = await setTikTokPublishMode(env, arg);
+    const label = saved === "inbox" ? "📥 Черновики (автозагрузка в Inbox)" : "⏸ Выкл (только вручную из Хранилища)";
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим TikTok обновлён: ${label}`);
+    return;
+  }
+  const cur = await getTikTokPublishMode(env);
+  const curLabel = cur === "inbox" ? "📥 Черновики (автозагрузка в Inbox)" : "⏸ Выкл (только вручную из Хранилища)";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: `🎵 Режим публикации TikTok\nСейчас: ${curLabel}\n\nВыбери режим:`,
+    reply_markup: {
+      inline_keyboard: [[
+        { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
+        { text: "⏸ Выкл", callback_data: "tt_mode_set:off" },
+      ]],
+    },
+  });
+}
+
+export async function handleTtModeCallback(env, chatId, cb, modeArg) {
+  const saved = await setTikTokPublishMode(env, modeArg);
+  const label = saved === "inbox" ? "📥 Черновики (автозагрузка в Inbox)" : "⏸ Выкл (только вручную из Хранилища)";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+    callback_query_id: cb.id,
+    text: saved === "inbox" ? "📥 TikTok: Черновики" : "⏸ TikTok: Выкл",
+  });
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
+    chat_id: chatId,
+    message_id: cb.message.message_id,
+    text: `✅ Режим TikTok обновлён: ${label}`,
+  });
+}

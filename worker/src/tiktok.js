@@ -14,7 +14,7 @@ const TIKTOK_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/";
 const TIKTOK_TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/";
 const TIKTOK_USER_INFO_URL =
   "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url,follower_count,following_count,likes_count,video_count";
-const TIKTOK_SCOPES = "user.info.basic,user.info.stats,video.list";
+const TIKTOK_SCOPES = "user.info.basic,user.info.stats,video.list,video.upload";
 
 function renderLegalHtml(title, bodyHtml) {
   return new Response(
@@ -109,6 +109,24 @@ export function getWorkerBaseUrl(env, requestUrl = "") {
   return "https://media-loop-os-hub.workers.dev";
 }
 
+
+export async function getTikTokCredentials(env) {
+  let clientKey = String(env.TIKTOK_CLIENT_KEY || "").trim();
+  let clientSecret = String(env.TIKTOK_CLIENT_SECRET || "").trim();
+  if (!clientKey || !clientSecret) {
+    try {
+      const rows = await env.DB.prepare(
+        `SELECT key, value FROM settings WHERE key IN ('tiktok_client_key', 'tiktok_client_secret')`
+      ).all();
+      for (const r of rows?.results || []) {
+        if (r.key === "tiktok_client_key" && !clientKey) clientKey = String(r.value || "").trim();
+        if (r.key === "tiktok_client_secret" && !clientSecret) clientSecret = String(r.value || "").trim();
+      }
+    } catch {}
+  }
+  return { clientKey, clientSecret };
+}
+
 export async function getTikTokAccount(env, brandSlug) {
   try {
     return await env.DB.prepare(`SELECT * FROM tiktok_accounts WHERE brand_slug = ?`).bind(brandSlug).first();
@@ -120,7 +138,7 @@ export async function getTikTokAccount(env, brandSlug) {
 export async function handleTikTokOAuthStart(request, env) {
   const url = new URL(request.url);
   const brandSlug = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
-  const clientKey = String(env.TIKTOK_CLIENT_KEY || "").trim();
+  const { clientKey } = await getTikTokCredentials(env);
   if (!clientKey) {
     return renderLegalHtml(
       "TikTok Not Configured",
@@ -155,8 +173,7 @@ export async function handleTikTokOAuthCallback(request, env) {
     return renderLegalHtml("Invalid OAuth State", "<p>The authorization link expired or is invalid. Please request a fresh link in Telegram via /tiktok.</p>");
   }
 
-  const clientKey = String(env.TIKTOK_CLIENT_KEY || "").trim();
-  const clientSecret = String(env.TIKTOK_CLIENT_SECRET || "").trim();
+  const { clientKey, clientSecret } = await getTikTokCredentials(env);
   const baseUrl = getWorkerBaseUrl(env, request.url);
   const redirectUri = `${baseUrl}/auth/tiktok/callback`;
 
@@ -286,8 +303,7 @@ export async function getFreshTikTokToken(env, brandSlug) {
     };
   }
 
-  const clientKey = String(env.TIKTOK_CLIENT_KEY || "").trim();
-  const clientSecret = String(env.TIKTOK_CLIENT_SECRET || "").trim();
+  const { clientKey, clientSecret } = await getTikTokCredentials(env);
   if (!clientKey || !clientSecret || !row.refresh_token) {
     return { ok: false, connected: true, error: "Missing TikTok client credentials or refresh_token" };
   }
@@ -364,13 +380,14 @@ export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
   const active = await getActiveBrand(env);
   const acc = await getTikTokAccount(env, active);
   const baseUrl = getWorkerBaseUrl(env, requestUrl);
-  const hasCreds = Boolean(env.TIKTOK_CLIENT_KEY && env.TIKTOK_CLIENT_SECRET);
+  const { clientKey, clientSecret } = await getTikTokCredentials(env);
+  const hasCreds = Boolean(clientKey && clientSecret);
 
   const statusLine = acc?.access_token
     ? `✅ Подключён: <b>${escapeHtml(acc.display_name || acc.open_id)}</b> (👥 ${Number(acc.follower_count || 0).toLocaleString("ru-RU")} | 🎬 ${acc.video_count || 0})`
     : hasCreds
       ? "🟡 Ключи добавлены — нажми кнопку ниже, чтобы авторизовать Personal-аккаунт."
-      : "⚪ Не подключён (нужно добавить <code>TIKTOK_CLIENT_KEY</code> и <code>TIKTOK_CLIENT_SECRET</code> в GitHub Secrets).";
+      : "⚪ Не подключён. Отправь боту: <code>/set_tt_keys ClientKey ClientSecret</code>";
 
   const lines = [
     `🎵 <b>TikTok Personal Hybrid Analytics</b> (<code>${escapeHtml(active)}</code>)`,

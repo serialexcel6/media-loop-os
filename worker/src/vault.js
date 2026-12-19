@@ -198,7 +198,7 @@ export async function sendVaultTab(env, chatId, tab) {
               { text: "⏰ Перенести", callback_data: `vault_sched_menu:${j.job_id}` },
             ],
             [
-              { text: "📱 Для TikTok", callback_data: `vault_tiktok_kit:${j.job_id}` },
+              { text: "🎵 В черновики TikTok", callback_data: `vault_tiktok_draft:${j.job_id}` },
               { text: "↩️ Снять с очереди", callback_data: `vault_unschedule:${j.job_id}` },
             ],
           ],
@@ -210,7 +210,7 @@ export async function sendVaultTab(env, chatId, tab) {
               { text: "⏰ Запланировать", callback_data: `vault_sched_menu:${j.job_id}` },
             ],
             [
-              { text: "📱 Для TikTok", callback_data: `vault_tiktok_kit:${j.job_id}` },
+              { text: "🎵 В черновики TikTok", callback_data: `vault_tiktok_draft:${j.job_id}` },
               { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
             ],
           ],
@@ -715,7 +715,39 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     return true;
   }
 
-  if (action === "vault_tiktok_kit") {
+  if (action === "vault_tiktok_draft") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    const isCarousel = String(meta.tier || "").toLowerCase() === "t2";
+    if (!isCarousel) {
+      const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+        job_id: jobId,
+        only: "tiktok",
+      });
+      await tgApi(token, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: dispatch.ok ? "🎵 Отправляю в черновики TikTok..." : "⚠️ Ошибка запуска",
+      });
+      if (dispatch.ok) {
+        await sendText(
+          token,
+          chatId,
+          `🎵 Загружаю видео (Job: ${jobId}) в черновики TikTok (Inbox)... Обычно занимает 20–40 сек.`
+        );
+      } else {
+        await sendText(token, chatId, `⚠️ Не удалось отправить в TikTok: ${dispatch.error}`);
+      }
+      return true;
+    }
+    // Fall through to carousel kit for T2 photo carousels
+  }
+
+  if (action === "vault_tiktok_kit" || action === "vault_tiktok_draft") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });

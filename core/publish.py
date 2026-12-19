@@ -19,6 +19,7 @@ from core.telegram_handoff import (
     send_media_group,
     send_tiktok_publish_kit,
 )
+from core.tiktok_publish import upload_video_to_tiktok_inbox
 from core.youtube_pub import upload_youtube_short
 
 
@@ -196,22 +197,51 @@ def main() -> int:
                 errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
 
         if only in ("all", "tiktok"):
-            if only == "all" and video_meta.get("tiktok_kit_sent"):
-                published_targets.append("✅ TikTok: черновик уже подготовлен — можно публиковать!")
-            else:
+            tt_mode = "inbox"
+            if only == "all":
                 try:
-                    send_tiktok_publish_kit(
-                        bot_token=tg_token,
-                        chat_id=tg_chat,
-                        script=script,
-                        job_id=job_id,
-                        drive_url=tiktok_drive_url,
-                        is_carousel=False,
-                    )
-                    published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
-                except Exception as exc:
-                    errors.append(("tt", f"TikTok Kit: {exc}"))
+                    st_tt = _worker_request("GET", "/api/settings/tiktok_mode")
+                    tt_mode = str(st_tt.get("tiktok_mode") or "inbox").strip().lower()
+                except Exception:
+                    tt_mode = "inbox"
+            if only == "all" and tt_mode == "off":
+                published_targets.append("⏭ TikTok: пропущен (режим Выкл в ⚙️ Система)")
+            else:
+                brand_slug = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
 
+                tt_uploaded = False
+                if master_mp4:
+                    try:
+                        tt_info = upload_video_to_tiktok_inbox(brand_slug, master_mp4)
+                        tt_uploaded = True
+                        published_targets.append(
+                            f"✅ TikTok Черновики (Inbox): загружено ({tt_info['size_mb']} MB) — проверь пуш в приложении TikTok!"
+                        )
+                        # Send copy-ready caption + hashtags for 1-tap paste in TikTok
+                        seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
+                        tags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or []).strip()
+                        copy_text = "\n\n".join(x for x in (seo, tags) if x)
+                        if copy_text and tg_token and tg_chat:
+                            send_alert(
+                                tg_token,
+                                tg_chat,
+                                f"🎵 Подпись для черновика TikTok (скопируй и вставь):\n\n{copy_text}",
+                            )
+                    except Exception as exc:
+                        errors.append(("tt", f"TikTok Черновики: {exc}"))
+                if not tt_uploaded and not (only == "all" and video_meta.get("tiktok_kit_sent")):
+                    try:
+                        send_tiktok_publish_kit(
+                            bot_token=tg_token,
+                            chat_id=tg_chat,
+                            script=script,
+                            job_id=job_id,
+                            drive_url=tiktok_drive_url,
+                            is_carousel=False,
+                        )
+                        published_targets.append("📎 TikTok резерв: ссылка на Drive + SEO отправлена в чат")
+                    except Exception as exc:
+                        errors.append(("tt", f"TikTok Kit: {exc}"))
     report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
     if published_targets:
         report_lines.append("\n".join(published_targets))
