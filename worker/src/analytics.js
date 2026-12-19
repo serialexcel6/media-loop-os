@@ -1,11 +1,13 @@
 /**
- * MediaLoop OS — Stage 4 Closed Analytics Loop & Conveyor Slot Engine
- * Tracks per-video YouTube & TikTok metrics in Cloudflare D1, feeds winning patterns
+ * MediaLoop OS — Stage 4.2 Closed Analytics Loop & Conveyor Slot Engine
+ * Tracks per-video YouTube & TikTok metrics (basic + deep retention/watch-time/saves/FYP)
+ * in Cloudflare D1, detects view spikes on older videos, feeds winning & losing patterns
  * directly back into /signals and /new prompts, and powers /analytics & /log_tt.
  */
 
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { getTikTokAccount, handleTikTokSetupCommand } from "./tiktok.js";
 
 const CONVEYOR_SLOTS = {
   1: {
@@ -58,31 +60,113 @@ export function getTodayConveyorHint(now = new Date()) {
   return CONVEYOR_SLOTS[dow] || CONVEYOR_SLOTS[1];
 }
 
+function safeParseJson(raw, fallback = {}) {
+  if (!raw) return fallback;
+  if (typeof raw === "object") return raw;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function mergeJsonObjects(existingRaw, incomingRaw) {
+  const existing = safeParseJson(existingRaw, {});
+  const incoming = safeParseJson(incomingRaw, {});
+  const merged = { ...existing };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === null || v === undefined || v === "") continue;
+    if (Array.isArray(v) && v.length === 0) continue;
+    if (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0) continue;
+    merged[k] = v;
+  }
+  return JSON.stringify(merged);
+}
+
 export async function upsertAnalytics(env, payload) {
   const brandSlug = String(payload?.brand_slug || (await getActiveBrand(env))).trim();
   const videos = Array.isArray(payload?.videos) ? payload.videos : [];
   let upsertedVideos = 0;
+  const spikes = [];
+  const nowMs = Date.now();
 
   for (const v of videos) {
     const platform = String(v?.platform || "youtube").trim().toLowerCase();
     const videoId = String(v?.video_id || "").trim();
     if (!videoId) continue;
 
+    const existing = await env.DB.prepare(
+      `SELECT views, prev_views, published_at, spike_alerted_at,
+              retention_json, traffic_sources_json, demographics_json, source
+       FROM analytics_videos WHERE brand_slug = ? AND platform = ? AND video_id = ?`
+    )
+      .bind(brandSlug, platform, videoId)
+      .first()
+      .catch(() => null);
+
+    const newViews = Math.max(0, Number(v.views) || 0);
+    const oldViews = existing ? Math.max(0, Number(existing.views) || 0) : 0;
+    const prevViews = existing ? (newViews > oldViews ? oldViews : Math.max(0, Number(existing.prev_views) || 0)) : newViews;
+
+    // Spike detection for older TikTok/YouTube videos (>48h old) that suddenly surge in views
+    let spikeAlertedAt = existing?.spike_alerted_at || null;
+    if (existing && platform === "tiktok" && oldViews > 0 && newViews > oldViews) {
+      const delta = newViews - oldViews;
+      const pct = (delta / oldViews) * 100;
+      const pubMs = existing.published_at ? Date.parse(existing.published_at) : 0;
+      const ageHours = pubMs ? (nowMs - pubMs) / 3600000 : 999;
+      const lastAlertMs = spikeAlertedAt ? Date.parse(String(spikeAlertedAt).replace(" ", "T") + "Z") : 0;
+      const hoursSinceAlert = lastAlertMs ? (nowMs - lastAlertMs) / 3600000 : 999;
+
+      if (ageHours >= 48 && hoursSinceAlert >= 48 && ((delta >= 500 && pct >= 25) || delta >= 2000)) {
+        spikeAlertedAt = new Date(nowMs).toISOString();
+        spikes.push({
+          video_id: videoId,
+          title: String(v.title || "").slice(0, 100),
+          old_views: oldViews,
+          new_views: newViews,
+          delta,
+          pct: Math.round(pct),
+        });
+      }
+    }
+
+    const retentionStr = mergeJsonObjects(existing?.retention_json, v.retention_json);
+    const trafficStr = mergeJsonObjects(existing?.traffic_sources_json, v.traffic_sources_json);
+    const demoStr = mergeJsonObjects(existing?.demographics_json, v.demographics_json);
+    const incomingSource = String(v.source || "api").trim();
+    const mergedSource =
+      existing?.source && existing.source !== incomingSource ? "hybrid" : incomingSource;
+
     await env.DB.prepare(
       `INSERT INTO analytics_videos (
          brand_slug, platform, video_id, title, url, published_at,
-         duration_sec, views, likes, comments, shares, saves, voice, tier, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         duration_sec, views, likes, comments, shares, saves, voice, tier,
+         avg_watch_sec, total_watch_sec, full_watch_rate, reach,
+         retention_json, traffic_sources_json, demographics_json,
+         source, prev_views, spike_alerted_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
          title = CASE WHEN excluded.title != '' THEN excluded.title ELSE analytics_videos.title END,
          url = CASE WHEN excluded.url != '' THEN excluded.url ELSE analytics_videos.url END,
          published_at = COALESCE(excluded.published_at, analytics_videos.published_at),
          duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE analytics_videos.duration_sec END,
-         views = excluded.views,
-         likes = excluded.likes,
-         comments = excluded.comments,
-         shares = excluded.shares,
-         saves = excluded.saves,
+         views = CASE WHEN excluded.views > 0 THEN MAX(excluded.views, analytics_videos.views) ELSE analytics_videos.views END,
+         likes = CASE WHEN excluded.likes > 0 THEN MAX(excluded.likes, analytics_videos.likes) ELSE analytics_videos.likes END,
+         comments = CASE WHEN excluded.comments > 0 THEN MAX(excluded.comments, analytics_videos.comments) ELSE analytics_videos.comments END,
+         shares = CASE WHEN excluded.shares > 0 THEN MAX(excluded.shares, analytics_videos.shares) ELSE analytics_videos.shares END,
+         saves = CASE WHEN excluded.saves > 0 THEN MAX(excluded.saves, analytics_videos.saves) ELSE analytics_videos.saves END,
+         avg_watch_sec = CASE WHEN excluded.avg_watch_sec > 0 THEN excluded.avg_watch_sec ELSE analytics_videos.avg_watch_sec END,
+         total_watch_sec = CASE WHEN excluded.total_watch_sec > 0 THEN MAX(excluded.total_watch_sec, analytics_videos.total_watch_sec) ELSE analytics_videos.total_watch_sec END,
+         full_watch_rate = CASE WHEN excluded.full_watch_rate > 0 THEN excluded.full_watch_rate ELSE analytics_videos.full_watch_rate END,
+         reach = CASE WHEN excluded.reach > 0 THEN MAX(excluded.reach, analytics_videos.reach) ELSE analytics_videos.reach END,
+         retention_json = excluded.retention_json,
+         traffic_sources_json = excluded.traffic_sources_json,
+         demographics_json = excluded.demographics_json,
+         source = excluded.source,
+         prev_views = excluded.prev_views,
+         spike_alerted_at = COALESCE(excluded.spike_alerted_at, analytics_videos.spike_alerted_at),
          updated_at = datetime('now')`
     )
       .bind(
@@ -93,13 +177,23 @@ export async function upsertAnalytics(env, payload) {
         String(v.url || "").slice(0, 300),
         v.published_at ? String(v.published_at) : null,
         Math.max(0, Number(v.duration_sec) || 0),
-        Math.max(0, Number(v.views) || 0),
+        newViews,
         Math.max(0, Number(v.likes) || 0),
         Math.max(0, Number(v.comments) || 0),
         Math.max(0, Number(v.shares) || 0),
         Math.max(0, Number(v.saves) || 0),
         String(v.voice || ""),
-        String(v.tier || "")
+        String(v.tier || ""),
+        Math.max(0, Number(v.avg_watch_sec) || 0),
+        Math.max(0, Number(v.total_watch_sec) || 0),
+        Math.max(0, Number(v.full_watch_rate) || 0),
+        Math.max(0, Number(v.reach) || 0),
+        retentionStr,
+        trafficStr,
+        demoStr,
+        mergedSource,
+        prevViews,
+        spikeAlertedAt
       )
       .run();
     upsertedVideos += 1;
@@ -131,13 +225,27 @@ export async function upsertAnalytics(env, payload) {
       .run();
   }
 
-  return { ok: true, brand_slug: brandSlug, upserted_videos: upsertedVideos };
+  return { ok: true, brand_slug: brandSlug, upserted_videos: upsertedVideos, spikes };
 }
 
-export async function getTopAnalyticsVideos(env, brandSlug, limit = 10) {
+export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform = "") {
   try {
+    if (platform) {
+      const res = await env.DB.prepare(
+        `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves,
+                avg_watch_sec, total_watch_sec, full_watch_rate, reach, retention_json, traffic_sources_json, source, updated_at
+         FROM analytics_videos
+         WHERE brand_slug = ? AND platform = ?
+         ORDER BY views DESC, likes DESC
+         LIMIT ?`
+      )
+        .bind(brandSlug, platform, limit)
+        .all();
+      return res?.results || [];
+    }
     const res = await env.DB.prepare(
-      `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves, updated_at
+      `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves,
+              avg_watch_sec, total_watch_sec, full_watch_rate, reach, retention_json, traffic_sources_json, source, updated_at
        FROM analytics_videos
        WHERE brand_slug = ?
        ORDER BY views DESC, likes DESC
@@ -151,39 +259,67 @@ export async function getTopAnalyticsVideos(env, brandSlug, limit = 10) {
   }
 }
 
+function formatDeepMetricsTag(r) {
+  const extras = [];
+  if (Number(r.avg_watch_sec) > 0) extras.push(`avg_watch=${Number(r.avg_watch_sec).toFixed(1)}s`);
+  if (Number(r.full_watch_rate) > 0) extras.push(`full_watch=${Number(r.full_watch_rate).toFixed(1)}%`);
+  if (Number(r.saves) > 0) extras.push(`saves=${r.saves}`);
+  const traffic = safeParseJson(r.traffic_sources_json, {});
+  if (Number(traffic.for_you) > 0) extras.push(`FYP=${Number(traffic.for_you).toFixed(0)}%`);
+  const ret = safeParseJson(r.retention_json, {});
+  if (ret.summary) extras.push(`retention="${String(ret.summary).slice(0, 75)}"`);
+  return extras.length ? ` | ${extras.join(", ")}` : "";
+}
+
 export async function getTopInsightsForPrompt(env, brandSlug) {
-  const rows = await getTopAnalyticsVideos(env, brandSlug, 12);
+  const rows = await getTopAnalyticsVideos(env, brandSlug, 25);
   if (!rows.length) {
     return "No live analytics synced yet. Rely on the Brand Passport patterns.";
   }
 
-  const top5 = rows.slice(0, 5);
-  const recentTitles = rows.map((r) => `- [${r.platform}] ${String(r.title || "").trim()}`).slice(0, 12);
-  const topLines = top5.map((r, i) => {
-    const eng = r.views > 0 ? (((Number(r.likes) + Number(r.saves) + Number(r.comments)) / Number(r.views)) * 100).toFixed(1) : "0.0";
+  const top6 = rows.slice(0, 6);
+  const recentTitles = rows.map((r) => `- [${r.platform}] ${String(r.title || "").trim()}`).slice(0, 18);
+  const topLines = top6.map((r, i) => {
+    const eng =
+      r.views > 0
+        ? (((Number(r.likes) + Number(r.saves) + Number(r.comments)) / Number(r.views)) * 100).toFixed(1)
+        : "0.0";
     const dur = r.duration_sec > 0 ? `${r.duration_sec}s` : "";
-    return `${i + 1}. "${String(r.title || "").slice(0, 85)}" (${r.platform}${dur ? `, ${dur}` : ""}) — ${r.views} views, ${r.likes} likes, ${r.saves} saves (${eng}% eng)`;
+    return `${i + 1}. "${String(r.title || "").slice(0, 85)}" (${r.platform}${dur ? `, ${dur}` : ""}) — ${r.views} views, ${r.likes} likes (${eng}% eng)${formatDeepMetricsTag(r)}`;
   });
 
-  return [
-    "LIVE CHANNEL ANALYTICS (Double down on winning hook structures & angles; DO NOT repeat already-published titles):",
+  const blocks = [
+    "LIVE CHANNEL ANALYTICS (Double down on high-retention, high-save hook structures & pacing; DO NOT repeat already-published titles):",
     "Top Performers:",
     ...topLines,
-    "Already Published (avoid verbatim overlap):",
-    ...recentTitles,
-  ].join("\n");
+  ];
+
+  if (rows.length >= 8) {
+    const bottom3 = rows.slice(-3);
+    blocks.push(
+      "Lower Performers (avoid similar weak hooks / drop-off patterns):",
+      ...bottom3.map(
+        (r) =>
+          `- "${String(r.title || "").slice(0, 80)}" (${r.platform}) — ${r.views} views${formatDeepMetricsTag(r)}`
+      )
+    );
+  }
+
+  blocks.push("Already Published (avoid verbatim overlap):", ...recentTitles);
+  return blocks.join("\n");
 }
 
 export async function getAnalyticsBriefLine(env, brandSlug) {
   try {
     const agg = await env.DB.prepare(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(views), 0) AS total_views, COALESCE(SUM(likes), 0) AS total_likes
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(views), 0) AS total_views, COALESCE(SUM(likes), 0) AS total_likes,
+              COALESCE(SUM(saves), 0) AS total_saves
        FROM analytics_videos WHERE brand_slug = ?`
     )
       .bind(brandSlug)
       .first();
     if (!agg || !agg.cnt) {
-      return "• Аналитика: пока нет данных (нажми /analytics → Обновить)";
+      return "• Аналитика: пока нет данных (нажми /analytics → Синхронизировать)";
     }
     const top = await env.DB.prepare(
       `SELECT title, views FROM analytics_videos WHERE brand_slug = ? ORDER BY views DESC LIMIT 1`
@@ -191,7 +327,8 @@ export async function getAnalyticsBriefLine(env, brandSlug) {
       .bind(brandSlug)
       .first();
     const topStr = top ? ` | Топ: «${String(top.title).slice(0, 32)}…» (${top.views})` : "";
-    return `• Аналитика (${agg.cnt} видео): ${Number(agg.total_views).toLocaleString("ru-RU")} просм., ${agg.total_likes} лайков${topStr}`;
+    const saveStr = agg.total_saves > 0 ? `, 🔖${agg.total_saves}` : "";
+    return `• Аналитика (${agg.cnt} видео): ${Number(agg.total_views).toLocaleString("ru-RU")} просм., ❤️${agg.total_likes}${saveStr}${topStr}`;
   } catch {
     return "• Аналитика: не синхронизирована (/analytics)";
   }
@@ -200,17 +337,21 @@ export async function getAnalyticsBriefLine(env, brandSlug) {
 export async function buildAnalyticsDashboard(env, brandSlug) {
   const profile = await getBrandProfile(env, brandSlug);
   const slot = getTodayConveyorHint();
-  const rows = await getTopAnalyticsVideos(env, profile.slug, 20);
+  const rows = await getTopAnalyticsVideos(env, profile.slug, 50);
+  const ttAcc = await getTikTokAccount(env, profile.slug);
+  const ttBadge = ttAcc?.access_token
+    ? `✅ TikTok подключён (${escapeHtml(ttAcc.display_name || "Personal")}, 👥 ${Number(ttAcc.follower_count || 0).toLocaleString("ru-RU")})`
+    : "⚪ TikTok API не подключён (/tiktok)";
 
   if (!rows.length) {
     return [
       `📈 <b>Аналитика канала: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)`,
       `📅 <b>Слот сегодня (${slot.dayRu}):</b> ${escapeHtml(slot.slotLabel)}`,
+      `🎵 ${ttBadge}`,
       "",
-      "В базе D1 пока нет метрик. Нажми <b>🔄 Обновить с YouTube</b> ниже, чтобы подтянуть просмотры и лайки со всех роликов канала.",
+      "В базе D1 пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>, чтобы подтянуть YouTube, TikTok API и файлы из <code>06-ANALYTICS/inbox/</code>.",
       "",
-      "<i>Для TikTok можно за 5 секунд записать статистику вручную:</i>",
-      "<code>/log_tt 4500 180 65 Название ролика</code>",
+      "<i>Быстрый способ для TikTok:</i> просто отправь скриншот экрана «Подробнее» прямо сюда в чат бота.",
     ].join("\n");
   }
 
@@ -219,38 +360,52 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
   let totalSaves = 0;
   let ytCount = 0;
   let ttCount = 0;
+  let deepCount = 0;
+  let fullWatchSum = 0;
+  let fullWatchCnt = 0;
+
   for (const r of rows) {
     totalViews += Number(r.views || 0);
     totalLikes += Number(r.likes || 0);
     totalSaves += Number(r.saves || 0);
     if (r.platform === "tiktok") ttCount += 1;
     else ytCount += 1;
+    if (Number(r.full_watch_rate) > 0 || Number(r.avg_watch_sec) > 0) {
+      deepCount += 1;
+    }
+    if (Number(r.full_watch_rate) > 0) {
+      fullWatchSum += Number(r.full_watch_rate);
+      fullWatchCnt += 1;
+    }
   }
   const avgViews = Math.round(totalViews / rows.length);
+  const avgFullWatch = fullWatchCnt > 0 ? ` | ✅ Ср. досмотр: <b>${(fullWatchSum / fullWatchCnt).toFixed(1)}%</b>` : "";
   const top5 = rows.slice(0, 5);
 
   const lines = [
     `📈 <b>Аналитика: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)`,
     `📅 <b>Слот сегодня (${slot.dayRu}):</b> ${escapeHtml(slot.slotLabel)}`,
+    `🎵 ${ttBadge}`,
     "",
-    `📊 Отслежено: <b>${rows.length}</b> видео (YT: ${ytCount} | TT: ${ttCount})`,
-    `👁 Всего: <b>${totalViews.toLocaleString("ru-RU")}</b> просм. | Ср.: <b>${avgViews.toLocaleString("ru-RU")}</b> | ❤️ ${totalLikes} | 🔖 ${totalSaves}`,
+    `📊 Отслежено: <b>${rows.length}</b> видео (YT: ${ytCount} | TT: ${ttCount} | с глубинкой: ${deepCount})`,
+    `👁 Всего: <b>${totalViews.toLocaleString("ru-RU")}</b> | Ср.: <b>${avgViews.toLocaleString("ru-RU")}</b> | ❤️ ${totalLikes} | 🔖 ${totalSaves}${avgFullWatch}`,
     "",
-    "🏆 <b>Топ-5 роликов (участвуют в обучении /signals и /new):</b>",
+    "🏆 <b>Топ-5 роликов (обучают /signals и /new):</b>",
   ];
 
   top5.forEach((r, idx) => {
     const icon = r.platform === "tiktok" ? "🎵" : "▶️";
     const dur = r.duration_sec > 0 ? ` (${r.duration_sec}с)` : "";
     const savesPart = r.saves > 0 ? ` • 🔖${r.saves}` : "";
+    const fwPart = Number(r.full_watch_rate) > 0 ? ` • ✅${Number(r.full_watch_rate).toFixed(0)}%` : "";
     lines.push(
-      `${idx + 1}. ${icon} <b>${Number(r.views).toLocaleString("ru-RU")}</b> • ❤️${r.likes}${savesPart}${dur} — ${escapeHtml(String(r.title).slice(0, 62))}`
+      `${idx + 1}. ${icon} <b>${Number(r.views).toLocaleString("ru-RU")}</b> • ❤️${r.likes}${savesPart}${fwPart}${dur} — ${escapeHtml(String(r.title).slice(0, 56))}`
     );
   });
 
   lines.push(
     "",
-    "<i>Записать ролик TikTok вручную:</i> <code>/log_tt просм лайки сохр Название</code>"
+    "<i>💡 Для 1 ролика: просто кинь скрин «Подробнее» сюда в чат. Для пачки: закинь в Drive → <code>06-ANALYTICS/inbox/</code> и нажми «Синхр. аналитику».</i>"
   );
   return lines.join("\n");
 }
@@ -264,8 +419,11 @@ export async function handleAnalyticsCommand(env, chatId) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "🔄 Обновить с YouTube", callback_data: "analytics_sync:youtube" }],
-        [{ text: "📡 3 темы на основе аналитики", callback_data: "discover_signals:3" }],
+        [{ text: "🔄 Синхр. аналитику (YT + TT + Inbox)", callback_data: "analytics_sync:all" }],
+        [
+          { text: "🎵 TikTok API", callback_data: "tiktok_setup:open" },
+          { text: "📡 3 темы по аналитике", callback_data: "discover_signals:3" },
+        ],
       ],
     },
   });
@@ -289,7 +447,7 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
   await sendText(
     env.TELEGRAM_BOT_TOKEN,
     chatId,
-    `🔄 Собираю свежую статистику YouTube для ${active} в Cloudflare D1 (~10–15 сек)...`
+    `🔄 Запустил синхронизацию аналитики для ${active}: YouTube + TikTok Display API + разбор 06-ANALYTICS/inbox/ (обычно 15–40 сек)...`
   );
 }
 
@@ -300,7 +458,7 @@ export async function handleLogTikTokCommand(env, chatId, trimmed) {
   if (!m) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: "Формат команды:\n<code>/log_tt просмотры лайки сохранения Название ролика</code>\n\nПример:\n<code>/log_tt 5400 310 95 Название вашего ролика</code>",
+      text: "Формат команды:\n<code>/log_tt просмотры лайки сохранения Название ролика</code>\n\nИли просто отправь скриншот экрана «Подробнее» прямо сюда в чат!",
       parse_mode: "HTML",
     });
     return;
@@ -323,6 +481,7 @@ export async function handleLogTikTokCommand(env, chatId, trimmed) {
         views,
         likes,
         saves,
+        source: "manual",
         published_at: new Date().toISOString(),
       },
     ],
@@ -340,7 +499,7 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
   if (action === "analytics_sync") {
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: "🔄 Обновляю аналитику YouTube...",
+      text: "🔄 Запускаю синхронизацию аналитики...",
     });
     await handleSyncAnalyticsCommand(env, chatId);
     return true;
@@ -351,6 +510,14 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
       text: "📈 Аналитика",
     });
     await handleAnalyticsCommand(env, chatId);
+    return true;
+  }
+  if (action === "tiktok_setup") {
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: "🎵 TikTok API",
+    });
+    await handleTikTokSetupCommand(env, chatId);
     return true;
   }
   return false;

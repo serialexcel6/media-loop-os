@@ -600,7 +600,7 @@ def main() -> int:
     if mode == "sync_brands":
         return _run_sync_brands()
     if mode == "sync_analytics":
-        return run_sync_analytics(args.brand)
+        return run_sync_analytics(args.brand, silent=(str(args.topic or "").strip() == "sync_analytics_cron"))
     if mode == "sync_competitors":
         return run_sync_competitors(args.brand)
     if mode == "discover_competitors":

@@ -1,9 +1,10 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 4.1.1 Clean iPhone UX)
- * Routes HTTP API, Private Brand Cartridges API, Telegram Webhook, Commands, Callbacks, Signals, and Dual Cron.
+ * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 4.2 Personal Hybrid TikTok Analytics)
+ * Routes HTTP API, Legal Pages, TikTok OAuth2, Private Brand Cartridges API, Telegram Webhook (text + photos), and Dual Cron.
  */
 
 import {
+  RENDER_WORKFLOW,
   UPDATE_WORKFLOW,
   dispatchWorkflow,
   getBotMenuCommands,
@@ -59,6 +60,16 @@ import {
   listBrands,
   upsertSyncedBrands,
 } from "./brands.js";
+import {
+  getFreshTikTokToken,
+  handleTelegramPhotoInsight,
+  handleTikTokOAuthCallback,
+  handleTikTokOAuthStart,
+  handleTikTokSetupCommand,
+  servePrivacyPolicy,
+  serveTermsOfService,
+  updateTikTokProfileStats,
+} from "./tiktok.js";
 
 async function sendSystemHub(env, chatId) {
   const lang = await getUiLang(env);
@@ -88,16 +99,17 @@ async function sendSystemHub(env, chatId) {
         ],
         [
           { text: t(lang, "sys_btn_yt"), callback_data: "sys_open:yt_mode" },
+          { text: "🎵 TikTok API", callback_data: "sys_open:tiktok" },
+        ],
+        [
           { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
-        ],
-        [
           { text: t(lang, "sys_btn_trash"), callback_data: "sys_open:trash" },
-          { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
         ],
         [
+          { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
-          { text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" },
         ],
+        [{ text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" }],
       ],
     },
   });
@@ -113,6 +125,7 @@ async function sendFoldersMessage(env, chatId) {
     `• <a href="https://drive.google.com/drive/my-drive">🎛 Brand Passport & Design: PROJECTS/${active}/01-BRAND/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">🎵 Channel Music: PROJECTS/${active}/04-MUSIC/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox: PROJECTS/${active}/05-FLOW-INBOX/</a>`,
+    `• <a href="https://drive.google.com/drive/my-drive">📥 Analytics Inbox (CSV / Screenshots): PROJECTS/${active}/06-ANALYTICS/inbox/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">📈 Self-Learning Archive: PROJECTS/${active}/06-ANALYTICS/</a>`,
     `• <a href="https://labs.google/flow">🎬 Google Flow Studio (Nano Banana / Veo 3.1)</a>`,
     `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (logs & runs)</a>`,
@@ -146,7 +159,7 @@ async function sendStatusMessage(env, chatId) {
   });
 }
 
-async function handleCommand(env, ctx, chatId, text) {
+async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
   const trimmed = text.trim();
   const lang = await getUiLang(env);
 
@@ -180,6 +193,11 @@ async function handleCommand(env, ctx, chatId, text) {
 
   if (isKeyboardMatch(trimmed, "kb_system") || trimmed.startsWith("/system")) {
     await sendSystemHub(env, chatId);
+    return;
+  }
+
+  if (trimmed.startsWith("/tiktok")) {
+    await handleTikTokSetupCommand(env, chatId, requestUrl);
     return;
   }
 
@@ -344,7 +362,7 @@ async function handleCommand(env, ctx, chatId, text) {
   });
 }
 
-async function handleCallback(env, ctx, callbackQuery) {
+async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   const chatId = String(callbackQuery.message?.chat?.id || "");
   if (chatId !== String(env.TELEGRAM_CHAT_ID)) {
     return;
@@ -371,6 +389,8 @@ async function handleCallback(env, ctx, callbackQuery) {
       await sendStatusMessage(env, chatId);
     } else if (jobId === "yt_mode") {
       await handleYtModeCommand(env, chatId, "/yt_mode");
+    } else if (jobId === "tiktok") {
+      await handleTikTokSetupCommand(env, chatId, requestUrl);
     } else if (jobId === "folders") {
       await sendFoldersMessage(env, chatId);
     } else if (jobId === "trash") {
@@ -454,7 +474,37 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.9" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.2.0" });
+    }
+
+    // Public legal & TikTok Login Kit OAuth endpoints
+    if (request.method === "GET" && url.pathname === "/privacy") {
+      return servePrivacyPolicy();
+    }
+    if (request.method === "GET" && url.pathname === "/terms") {
+      return serveTermsOfService();
+    }
+    if (request.method === "GET" && url.pathname === "/auth/tiktok/start") {
+      return handleTikTokOAuthStart(request, env);
+    }
+    if (request.method === "GET" && url.pathname === "/auth/tiktok/callback") {
+      return handleTikTokOAuthCallback(request, env);
+    }
+
+    // Internal authenticated TikTok & Analytics endpoints for GitHub Actions
+    if (request.method === "GET" && url.pathname === "/api/tiktok/token") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
+      const res = await getFreshTikTokToken(env, brand);
+      return Response.json(res);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/tiktok/profile") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json();
+      const brand = body.brand_slug || (await getActiveBrand(env));
+      const res = await updateTikTokProfileStats(env, brand, body.profile || {});
+      return Response.json(res);
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
@@ -482,6 +532,15 @@ export default {
       const body = await request.json();
       const res = await upsertAnalytics(env, body);
       return Response.json(res);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/analytics/videos") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
+      const platform = url.searchParams.get("platform") || "";
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 120));
+      const videos = await getTopAnalyticsVideos(env, brand, limit, platform);
+      return Response.json({ ok: true, brand_slug: brand, videos });
     }
 
     if (request.method === "GET" && url.pathname === "/api/competitors") {
@@ -567,14 +626,16 @@ export default {
       if (!update) return Response.json({ ok: true });
 
       if (update.callback_query) {
-        await handleCallback(env, ctx, update.callback_query);
+        await handleCallback(env, ctx, update.callback_query, request.url);
         return Response.json({ ok: true });
       }
 
-      if (update.message?.text) {
-        const chatId = String(update.message.chat?.id || "");
-        if (chatId === String(env.TELEGRAM_CHAT_ID)) {
-          await handleCommand(env, ctx, chatId, update.message.text);
+      const chatId = String(update.message?.chat?.id || "");
+      if (chatId && chatId === String(env.TELEGRAM_CHAT_ID)) {
+        if (update.message?.photo?.length) {
+          await handleTelegramPhotoInsight(env, ctx, chatId, update.message);
+        } else if (update.message?.text) {
+          await handleCommand(env, ctx, chatId, update.message.text, request.url);
         }
       }
       return Response.json({ ok: true });
@@ -588,6 +649,17 @@ export default {
     if (event?.cron && event.cron !== "0 5 * * *") {
       return;
     }
+    const active = await getActiveBrand(env);
+    // Daily automated Layer-1 analytics sync (YouTube + TikTok Display API + Spike Detector + Inbox)
+    await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: active,
+      topic: "sync_analytics_cron",
+      voice: env.DEFAULT_VOICE || "Algenib",
+      job_id: `cron_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+      mode: "sync_analytics",
+      tier: "t4",
+    }).catch(() => {});
+
     const summary = await buildMorningPage(env);
     const today = new Date().toISOString().slice(0, 10);
     await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)

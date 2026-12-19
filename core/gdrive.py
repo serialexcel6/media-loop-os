@@ -144,6 +144,8 @@ def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
         top_ids[f"music_{mood_name}"] = ensure_folder(access_token, mood_name, parent_id=music_root)
     top_ids["flow_inbox"] = top_ids["05-FLOW-INBOX"]
     top_ids["analytics_root"] = top_ids["06-ANALYTICS"]
+    top_ids["analytics_inbox"] = ensure_folder(access_token, "inbox", parent_id=top_ids["06-ANALYTICS"])
+    top_ids["analytics_processed"] = ensure_folder(access_token, "processed", parent_id=top_ids["06-ANALYTICS"])
     return top_ids
 
 
@@ -316,7 +318,7 @@ MEDIA_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm", ".m4v")
 def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, str]]:
     """Lists non-folder files inside a Google Drive folder (requires drive.readonly for manual uploads)."""
     q = f"'{folder_id}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false"
-    params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType)", "pageSize": "100"})
+    params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType,createdTime)", "pageSize": "100"})
     res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{params}")
     return list(res.get("files", []))
 
@@ -621,3 +623,22 @@ def download_brand_fonts(access_token: str, brand_slug: str, dest_dir: Path) -> 
         download_file(access_token, str(ff["id"]), dest)
         downloaded.append(dest)
     return downloaded
+
+
+def move_file_to_folder(access_token: str, file_id: str, src_folder_id: str, dst_folder_id: str) -> dict[str, Any]:
+    """Moves a Drive file from src_folder_id to dst_folder_id (used for 06-ANALYTICS/inbox -> processed)."""
+    params = urllib.parse.urlencode(
+        {"addParents": dst_folder_id, "removeParents": src_folder_id, "fields": "id,parents"}
+    )
+    req = urllib.request.Request(
+        f"https://www.googleapis.com/drive/v3/files/{file_id}?{params}",
+        data=b"{}",
+        method="PATCH",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "User-Agent": "MediaLoopOS/4.2",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))

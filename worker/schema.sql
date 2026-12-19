@@ -1,4 +1,4 @@
--- MediaLoop OS operational D1 schema (10 tables, 100% brand-agnostic)
+-- MediaLoop OS operational D1 schema (11 tables, 100% brand-agnostic, Stage 4.2)
 
 CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
@@ -72,8 +72,35 @@ CREATE TABLE IF NOT EXISTS analytics_videos (
   saves INTEGER NOT NULL DEFAULT 0,
   voice TEXT NOT NULL DEFAULT '',
   tier TEXT NOT NULL DEFAULT '',
+  avg_watch_sec REAL NOT NULL DEFAULT 0,
+  total_watch_sec REAL NOT NULL DEFAULT 0,
+  full_watch_rate REAL NOT NULL DEFAULT 0,
+  reach INTEGER NOT NULL DEFAULT 0,
+  retention_json TEXT NOT NULL DEFAULT '{}',
+  traffic_sources_json TEXT NOT NULL DEFAULT '{}',
+  demographics_json TEXT NOT NULL DEFAULT '{}',
+  source TEXT NOT NULL DEFAULT 'api',
+  prev_views INTEGER NOT NULL DEFAULT 0,
+  spike_alerted_at TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(brand_slug, platform, video_id)
+);
+
+CREATE TABLE IF NOT EXISTS tiktok_accounts (
+  brand_slug TEXT PRIMARY KEY,
+  open_id TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT NOT NULL DEFAULT '',
+  access_token TEXT NOT NULL DEFAULT '',
+  refresh_token TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  refresh_expires_at TEXT,
+  scope TEXT NOT NULL DEFAULT '',
+  follower_count INTEGER NOT NULL DEFAULT 0,
+  following_count INTEGER NOT NULL DEFAULT 0,
+  likes_count INTEGER NOT NULL DEFAULT 0,
+  video_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS competitors (
