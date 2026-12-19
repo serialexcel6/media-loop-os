@@ -1,11 +1,14 @@
--- MediaLoop OS minimal operational D1 schema (6 tables, brand-agnostic)
+-- MediaLoop OS minimal operational D1 schema (7 tables, 100% brand-agnostic)
 
 CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
-  language TEXT NOT NULL DEFAULT 'uk',
+  language TEXT NOT NULL DEFAULT 'en',
   default_voice TEXT NOT NULL DEFAULT 'Algenib',
   status TEXT NOT NULL DEFAULT 'active',
+  config_json TEXT NOT NULL DEFAULT '{}',
+  design_md TEXT NOT NULL DEFAULT '',
+  synced_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -60,9 +63,6 @@ CREATE TABLE IF NOT EXISTS morning_pages (
   sent_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-INSERT OR IGNORE INTO brands (slug, display_name, language, default_voice)
-VALUES ('channel-01-uk', 'Channel 01 (UK)', 'uk', 'Algenib');
-
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -70,3 +70,4 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('youtube_privacy', 'unlisted');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('active_brand', 'channel-01-uk');
