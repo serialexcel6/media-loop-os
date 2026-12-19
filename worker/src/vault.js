@@ -12,6 +12,7 @@ import {
   sendText,
   tgApi,
 } from "./telegram.js";
+import { getScheduledJobsForBrand, pickBestSlotForJob, resolveBrandScheduleConfig, toUtcIsoFromLocal } from "./queue.js";
 
 export async function sendIdeasList(env, chatId) {
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -19,6 +20,16 @@ export async function sendIdeasList(env, chatId) {
     `SELECT * FROM jobs WHERE status = 'idea' ORDER BY updated_at DESC LIMIT 10`
   ).all();
   const list = rows?.results || [];
+  if (isQueue && list.length > 1) {
+    list.sort((a, b) => {
+      let ma = {}, mb = {};
+      try { ma = JSON.parse(a.video_meta_json || "{}"); } catch {}
+      try { mb = JSON.parse(b.video_meta_json || "{}"); } catch {}
+      const ta = ma.scheduled_utc ? Date.parse(ma.scheduled_utc) : Number.MAX_SAFE_INTEGER;
+      const tb = mb.scheduled_utc ? Date.parse(mb.scheduled_utc) : Number.MAX_SAFE_INTEGER;
+      return ta - tb;
+    });
+  }
   if (!list.length) {
     await sendText(
       token,
@@ -137,6 +148,7 @@ export async function sendVaultList(env, chatId) {
           { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
         ],
         [
+          { text: "📅 Календарь (14 дн.)", callback_data: "queue_view:14d" },
           { text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" },
         ],
       ],
@@ -796,25 +808,56 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
   }
 
   if (action === "vault_sched_menu") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Выбери время" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Подбираю слот..." });
+    const targetJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    const schedCfg = await resolveBrandScheduleConfig(env, targetJob?.brand_slug);
+    const scheduledJobs = await getScheduledJobsForBrand(env, schedCfg.brandSlug);
+    const best = targetJob ? pickBestSlotForJob(targetJob, scheduledJobs, schedCfg, 14) : null;
+
     const nowMs = Date.now();
-    const nowKyiv = new Date(nowMs + 2 * 3600 * 1000);
-    const todayStr = nowKyiv.toISOString().slice(0, 10);
-    const tomorrowStr = new Date(nowKyiv.getTime() + 86400 * 1000).toISOString().slice(0, 10);
-    const todaySlots = ["19:00", "19:30", "20:00"]
-      .filter((tStr) => Date.parse(`${todayStr}T${tStr}:00+02:00`) > nowMs)
+    const nowLocal = new Date(nowMs + schedCfg.tzOffset * 3600 * 1000);
+    const todayStr = nowLocal.toISOString().slice(0, 10);
+    const tomorrowStr = new Date(nowLocal.getTime() + 86400 * 1000).toISOString().slice(0, 10);
+
+    const rows = [];
+    if (best) {
+      const ddmm = `${best.dateStr.slice(8, 10)}.${best.dateStr.slice(5, 7)}`;
+      rows.push([
+        {
+          text: `✨ Авто-слот: ${best.dayShort} ${ddmm} • ${best.timeStr}`,
+          callback_data: `vault_sched_set:${jobId}|${best.dateStr}|${best.timeStr}`,
+        },
+      ]);
+    }
+    const todaySlots = schedCfg.quickSlots
+      .filter((tStr) => {
+        const iso = toUtcIsoFromLocal(todayStr, tStr, schedCfg.tzOffset);
+        return iso && Date.parse(iso) > nowMs + 5 * 60 * 1000;
+      })
       .map((tStr) => ({ text: `Сегодня ${tStr}`, callback_data: `vault_sched_set:${jobId}|${todayStr}|${tStr}` }));
-    const tomorrowSlots = ["19:00", "19:30", "20:00"].map((tStr) => ({
+    const tomorrowSlots = schedCfg.quickSlots.map((tStr) => ({
       text: `Завтра ${tStr}`,
       callback_data: `vault_sched_set:${jobId}|${tomorrowStr}|${tStr}`,
     }));
-    const rows = [];
     if (todaySlots.length) rows.push(todaySlots);
     rows.push(tomorrowSlots);
-    rows.push([{ text: "✏️ Ввести вручную", callback_data: `vault_sched_manual:${jobId}` }]);
+    rows.push([
+      { text: "📅 Календарь 14 дн.", callback_data: "queue_view:14d" },
+      { text: "✏️ Ввести вручную", callback_data: `vault_sched_manual:${jobId}` },
+    ]);
+
+    const hintLines = [
+      `⏰ Выбери время публикации (${escapeHtml(schedCfg.tzLabel)}) для <code>${escapeHtml(jobId)}</code>`,
+      `• Прайм-тайм: <b>${escapeHtml(schedCfg.primeTime)}</b> (${escapeHtml(schedCfg.primeSource)})`,
+    ];
+    if (best) {
+      const fmtNote = best.formatMatches ? "формат совпадает" : "ближайший свободный день";
+      const colNote = best.hasCollision ? "есть похожая тема рядом" : "без повтора тем";
+      hintLines.push(`• Авто-слот: ${best.dayShort} ${best.dateStr.slice(8, 10)}.${best.dateStr.slice(5, 7)} (${fmtNote}, ${colNote})`);
+    }
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `⏰ Выбери время публикации по Киеву для Job <code>${escapeHtml(jobId)}</code>:`,
+      text: hintLines.join("\n"),
       parse_mode: "HTML",
       reply_markup: { inline_keyboard: rows },
     });
@@ -844,12 +887,18 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     }
     let meta = {};
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
-    meta.scheduled_utc = new Date(`${dateStr}T${timeStr}:00+02:00`).toISOString();
+    const schedCfg = await resolveBrandScheduleConfig(env, existingJob.brand_slug);
+    const utcIso = toUtcIsoFromLocal(dateStr, timeStr, schedCfg.tzOffset);
+    if (!utcIso) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Ошибка времени" });
+      return true;
+    }
+    meta.scheduled_utc = utcIso;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `⏰ ${dateStr} ${timeStr}` });
-    await sendText(token, chatId, `⏰ Готово! Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев).`);
+    await sendText(token, chatId, `⏰ Готово! Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (${schedCfg.tzLabel}).`);
     return true;
   }
 

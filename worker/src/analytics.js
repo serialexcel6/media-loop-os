@@ -370,6 +370,16 @@ function formatAudienceBriefLine(aud) {
     .join(" | ");
 }
 
+export async function getWeeklyStrategy(env, brandSlug) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
+      .bind(`weekly_strategy:${brandSlug}`)
+      .first();
+    if (row?.value) return safeParseJson(row.value, null);
+  } catch {}
+  return null;
+}
+
 export async function getTopInsightsForPrompt(env, brandSlug) {
   const rows = await getTopAnalyticsVideos(env, brandSlug, 25);
   if (!rows.length) {
@@ -408,6 +418,22 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
   const audLine = formatAudienceBriefLine(aud);
   if (audLine) {
     blocks.push(`Audience Profile (TikTok Studio): ${audLine}`);
+  }
+  const strat = await getWeeklyStrategy(env, brandSlug);
+  if (strat && typeof strat === "object") {
+    const dirs = Array.isArray(strat.next_week_directives) ? strat.next_week_directives : [];
+    const exps = Array.isArray(strat.audience_experiments) ? strat.audience_experiments : [];
+    const opps = Array.isArray(strat.breakout_opportunities) ? strat.breakout_opportunities : [];
+    if (dirs.length || exps.length || opps.length) {
+      blocks.push("DEEP AI STRATEGIST DIRECTIVES (FOLLOW STRICTLY THIS WEEK):");
+      for (const d of dirs.slice(0, 5)) blocks.push(`- Directive: ${d}`);
+      for (const e of exps.slice(0, 3)) {
+        blocks.push(`- Audience A/B Test [${e.segment || ""} | ${e.format || ""}]: ${e.hypothesis || ""}`);
+      }
+      for (const o of opps.slice(0, 3)) {
+        blocks.push(`- Micro-Channel Breakout Angle: ${o.our_angle || ""}`);
+      }
+    }
   }
   blocks.push("Already Published (avoid verbatim overlap):", ...recentTitles);
   return blocks.join("\n");
@@ -535,8 +561,11 @@ export async function handleAnalyticsCommand(env, chatId) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "🔄 Синхр. аналитику (YT + TT + Inbox)", callback_data: "analytics_sync:all" }],
-        [{ text: "📡 Подобрать 3 темы по аналитике", callback_data: "discover_signals:3" }],
+        [
+          { text: "🔄 Синхр. аналитику", callback_data: "analytics_sync:all" },
+          { text: "🧠 ИИ-Стратегия", callback_data: "strategy_run:now" },
+        ],
+        [{ text: "📡 Подобрать 3 темы по стратегии", callback_data: "discover_signals:3" }],
       ],
     },
   });
@@ -634,4 +663,27 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
     return true;
   }
   return false;
+}
+
+export async function handleStrategyCommand(env, chatId) {
+  const active = await getActiveBrand(env);
+  const jobId = makeJobId();
+  const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+    brand: active,
+    topic: "weekly_strategy",
+    voice: "Algenib",
+    job_id: jobId,
+    mode: "weekly_strategy",
+    tier: "t4",
+  });
+  if (dispatch.ok) {
+    await sendText(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `🧠 Запускаю глубокого ИИ-Стратега (${active})...
+Анализирую топы, провалы, аудиторию (Ж/М), конкурентов и малые каналы-прорывы. Отчёт придёт через ~40–60 сек.`
+    );
+  } else {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить ИИ-Стратегию: ${dispatch.error}`);
+  }
 }

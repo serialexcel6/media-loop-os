@@ -36,6 +36,7 @@ import {
   sendVaultList,
   tryHandlePendingManualSchedule,
 } from "./vault.js";
+import { handleQueueCallback, sendQueueCalendar } from "./queue.js";
 import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
 import {
   handleAddCompetitorCommand,
@@ -51,6 +52,7 @@ import {
   handleAnalyticsCallback,
   handleAnalyticsCommand,
   handleLogTikTokCommand,
+  handleStrategyCommand,
   handleSyncAnalyticsCommand,
   upsertAnalytics,
 } from "./analytics.js";
@@ -259,6 +261,11 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
+  if (trimmed.startsWith("/strategy")) {
+    await handleStrategyCommand(env, chatId);
+    return;
+  }
+
   if (trimmed.startsWith("/sync_analytics")) {
     await handleSyncAnalyticsCommand(env, chatId);
     return;
@@ -370,6 +377,11 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
+  if (trimmed === "/queue" || trimmed.startsWith("/queue@")) {
+    await sendQueueCalendar(env, chatId);
+    return;
+  }
+
   if (trimmed.startsWith("/schedule")) {
     await handleScheduleCommand(env, chatId, trimmed);
     return;
@@ -468,6 +480,12 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
+  if (action === "strategy_run") {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "🧠 Запускаю ИИ-Стратегию..." });
+    await handleStrategyCommand(env, chatId);
+    return;
+  }
+
   if (await handleAnalyticsCallback(env, chatId, callbackQuery, action, jobId)) {
     return;
   }
@@ -512,6 +530,9 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
+  if (await handleQueueCallback(env, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
   if (await handleVaultCallback(env, chatId, callbackQuery, action, jobId)) {
     return;
   }
@@ -529,7 +550,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.3.4" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.5.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -595,6 +616,53 @@ export default {
       const body = await request.json();
       const count = await upsertSyncedBrands(env, body.brands || []);
       return Response.json({ ok: true, synced: count });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/strategy/context") {
+      if (!isAuthorizedWorkerRequest(request, env)) return new Response("Unauthorized", { status: 401 });
+      const brandSlug = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
+      const brand = await getBrandProfile(env, brandSlug);
+      const vidsRes = await env.DB.prepare(
+        `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves, avg_watch_sec, full_watch_rate
+         FROM analytics_videos WHERE brand_slug = ? ORDER BY views DESC LIMIT 60`
+      ).bind(brandSlug).all().catch(() => ({ results: [] }));
+      const audRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`audience_profile:${brandSlug}`).first().catch(() => null);
+      const outRes = await env.DB.prepare(
+        `SELECT handle, title, url, views, median_views, outlier_score, analysis_json
+         FROM competitor_outliers WHERE brand_slug = ? ORDER BY outlier_score DESC LIMIT 12`
+      ).bind(brandSlug).all().catch(() => ({ results: [] }));
+      const brkRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`breakouts:${brandSlug}`).first().catch(() => null);
+      let audience_profile = {};
+      let breakouts = [];
+      try { if (audRow?.value) audience_profile = JSON.parse(audRow.value); } catch {}
+      try { if (brkRow?.value) breakouts = JSON.parse(brkRow.value); } catch {}
+      return Response.json({
+        ok: true,
+        brand,
+        videos: vidsRes?.results || [],
+        audience_profile,
+        competitor_outliers: outRes?.results || [],
+        breakouts,
+      });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/strategy/save") {
+      if (!isAuthorizedWorkerRequest(request, env)) return new Response("Unauthorized", { status: 401 });
+      const body = await request.json().catch(() => ({}));
+      const brandSlug = String(body.brand_slug || (await getActiveBrand(env))).trim();
+      if (body.strategy && typeof body.strategy === "object") {
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+        ).bind(`weekly_strategy:${brandSlug}`, JSON.stringify(body.strategy)).run();
+      }
+      if (Array.isArray(body.breakouts)) {
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+        ).bind(`breakouts:${brandSlug}`, JSON.stringify(body.breakouts)).run();
+      }
+      return Response.json({ ok: true });
     }
 
     if (request.method === "POST" && url.pathname === "/api/analytics/sync") {
@@ -718,6 +786,17 @@ export default {
       return;
     }
     const active = await getActiveBrand(env);
+    // Weekly Sunday Deep AI Strategist run
+    if (new Date().getUTCDay() === 0) {
+      await dispatchWorkflow(env, RENDER_WORKFLOW, {
+        brand: active,
+        topic: "weekly_strategy_cron",
+        voice: "Algenib",
+        job_id: makeJobId(),
+        mode: "weekly_strategy",
+        tier: "t4",
+      });
+    }
     // Daily automated Layer-1 analytics sync (YouTube + TikTok Display API + Spike Detector + Inbox)
     await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,

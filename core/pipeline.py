@@ -21,6 +21,7 @@ import wave
 
 from core.analytics import run_sync_analytics
 from core.competitors import run_discover_competitors, run_sync_competitors
+from core.strategist import run_breakout_hunter, run_weekly_strategy
 from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import (
@@ -573,7 +574,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -605,6 +606,10 @@ def main() -> int:
         return run_sync_competitors(args.brand)
     if mode == "discover_competitors":
         return run_discover_competitors(args.brand)
+    if mode == "weekly_strategy":
+        return run_weekly_strategy(args.brand, silent=(str(args.topic or "").strip() == "weekly_strategy_cron"))
+    if mode == "breakout_hunter":
+        return run_breakout_hunter(args.brand)
     if mode == "remix_music":
         return _run_remix_music(job_id, out_dir)
     if mode == "repair":
