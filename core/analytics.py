@@ -542,7 +542,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     spikes = tt_res.get("spikes") or []
     if spikes and tg_token and tg_chat:
         spike_lines = "\n".join(
-            f"🔥 <b>{s['title'][:58]}</b>\n   {_fmt_num(s['old_views'])} → {_fmt_num(s['new_views'])} (+{_fmt_num(s['delta'])} / +{s['pct']}%)"
+            f"🔥 {s['title'][:58]}\n   {_fmt_num(s['old_views'])} → {_fmt_num(s['new_views'])} (+{_fmt_num(s['delta'])} / +{s['pct']}%)"
             for s in spikes[:5]
         )
         send_alert(
@@ -555,17 +555,17 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
 
     # 6. Clean iPhone-native summary message on manual /sync_analytics
     if tg_token and tg_chat and not silent:
-        blocks: list[str] = [f"✅ <b>Аналитика обновлена</b> (<code>{brand_slug}</code>)"]
+        blocks: list[str] = [f"✅ Аналитика обновлена ({brand_slug})"]
 
         if yt_videos:
             yt_lines = [
-                "▶️ <b>YouTube</b>",
+                "▶️ YouTube",
                 f"• {len(yt_videos)} видео • {_fmt_num(sum(v['views'] for v in yt_videos))} просм.",
                 f"• Подписчики: {_fmt_num(ch_summary.get('subscribers', 0))}",
             ]
             if yt_deep.get("ok") and yt_deep.get("enriched_count", 0) > 0:
                 yt_lines.append(
-                    f"• Ср. досмотр: <b>{yt_deep['avg_view_pct']:.0f}%</b> ({yt_deep['avg_view_sec']:.0f}с)"
+                    f"• Ср. досмотр: {yt_deep['avg_view_pct']:.0f}% ({yt_deep['avg_view_sec']:.0f}с)"
                 )
             elif yt_deep.get("needs_scope"):
                 yt_lines.append("• Глубинка: нужен scope yt-analytics.readonly")
@@ -579,7 +579,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             blocks.append(
                 "\n".join(
                     [
-                        "🎵 <b>TikTok</b>",
+                        "🎵 TikTok",
                         f"• {len(tt_vids)} видео • {_fmt_num(sum(v['views'] for v in tt_vids))} просм.",
                         f"• Подписчики: {_fmt_num(tt_subs)}",
                     ]
@@ -591,16 +591,16 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         if inbox_res["processed_files"] > 0:
             rem_note = f" (ещё {inbox_res['remaining_files']})" if inbox_res["remaining_files"] > 0 else ""
             blocks.append(
-                f"📥 <b>Drive Inbox:</b> {inbox_res['processed_files']} файл(ов) → обновлено {inbox_res['upserted_videos']} роликов{rem_note}"
+                f"📥 Drive Inbox: {inbox_res['processed_files']} файл(ов) → обновлено {inbox_res['upserted_videos']} роликов{rem_note}"
             )
 
         aud_lines = _format_audience_lines(inbox_res.get("audience_profile") or {})
         if aud_lines:
-            blocks.append("👥 <b>Аудитория (TikTok)</b>\n" + "\n".join(aud_lines))
+            blocks.append("👥 Аудитория (TikTok)\n" + "\n".join(aud_lines))
 
         yt_aud_lines = _format_audience_lines(yt_deep.get("yt_audience") or {})
         if yt_aud_lines:
-            blocks.append("👥 <b>Аудитория (YouTube)</b>\n" + "\n".join(yt_aud_lines))
+            blocks.append("👥 Аудитория (YouTube)\n" + "\n".join(yt_aud_lines))
 
         blocks.append("Открой /analytics для сводки или /signals для новых тем.")
         send_alert(tg_token, tg_chat, "\n\n".join(blocks))

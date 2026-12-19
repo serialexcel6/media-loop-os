@@ -536,7 +536,7 @@ export async function handleAnalyticsCommand(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [{ text: "🔄 Синхр. аналитику (YT + TT + Inbox)", callback_data: "analytics_sync:all" }],
-        [{ text: "📡 3 темы", callback_data: "discover_signals:3" }],
+        [{ text: "📡 Подобрать 3 темы по аналитике", callback_data: "discover_signals:3" }],
       ],
     },
   });
