@@ -581,7 +581,8 @@ def format_audience_brief(audience: dict[str, Any]) -> str:
             bits.append(f"{f_pct:.0f}% Ж / {m_pct:.0f}% М")
     terr = audience.get("top_territories") or []
     if terr:
-        top2 = ", ".join(f"{t['code']} {t['pct']:.0f}%" for t in terr[:3])
+        real_terr = [t for t in terr if str(t.get("code", "")).lower() != "others"] or terr
+        top2 = ", ".join(f"{t['code']} {t['pct']:.0f}%" for t in real_terr[:3])
         bits.append(f"🌍 {top2}")
     peaks = audience.get("peak_hours") or []
     if peaks:
@@ -694,8 +695,11 @@ def ingest_drive_analytics_inbox(
                         }
                         merged_by_id[vid] = _merge_video_record(merged_by_id[vid], rec) if vid in merged_by_id else rec
 
-                move_file_to_folder(access_token, fid, inbox_id, processed_id)
                 processed_count += 1
+                try:
+                    move_file_to_folder(access_token, fid, inbox_id, processed_id)
+                except Exception as move_exc:
+                    print(f"[tiktok:inbox] Move to processed/ skipped for {fname}: {move_exc}", flush=True)
             except Exception as exc:
                 error_count += 1
                 print(f"[tiktok:inbox] Failed on {fname}: {exc}", flush=True)

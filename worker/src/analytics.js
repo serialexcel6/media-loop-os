@@ -328,22 +328,46 @@ async function getAudienceProfile(env, brandSlug) {
   }
 }
 
-function formatAudienceBriefLine(aud) {
-  if (!aud || typeof aud !== "object") return "";
-  const bits = [];
+function formatAudienceLines(aud) {
+  if (!aud || typeof aud !== "object") return [];
+  const lines = [];
   const g = aud.gender_pct || {};
   const fPct = Number(g.Female || g.female || 0);
   const mPct = Number(g.Male || g.male || 0);
-  if (fPct > 0 || mPct > 0) bits.push(`${Math.round(fPct)}% Ж / ${Math.round(mPct)}% М`);
+  if (fPct > 0 || mPct > 0) {
+    lines.push(`• Пол: ${Math.round(fPct)}% Ж / ${Math.round(mPct)}% М`);
+  }
   const terr = Array.isArray(aud.top_territories) ? aud.top_territories : [];
-  if (terr.length) {
-    bits.push("🌍 " + terr.slice(0, 3).map((t) => `${t.code} ${Math.round(Number(t.pct || 0))}%`).join(", "));
+  const realTerr = terr.filter((t) => String(t.code || "").toLowerCase() !== "others");
+  const useTerr = realTerr.length ? realTerr : terr;
+  if (useTerr.length) {
+    lines.push(
+      "• Страны: " +
+        useTerr
+          .slice(0, 3)
+          .map((t) => `${t.code} ${Math.round(Number(t.pct || 0))}%`)
+          .join(", ")
+    );
   }
   const peaks = Array.isArray(aud.peak_hours) ? aud.peak_hours : [];
   if (peaks.length) {
-    bits.push("⏰ Пик: " + peaks.slice(0, 3).map((p) => `${String(p.hour).padStart(2, "0")}:00`).join(", "));
+    const hrs = peaks
+      .slice(0, 3)
+      .map((p) => Number(p.hour))
+      .sort((a, b) => a - b);
+    if (hrs.length >= 2 && hrs[hrs.length - 1] - hrs[0] === hrs.length - 1) {
+      lines.push(`• Пик: ${String(hrs[0]).padStart(2, "0")}:00 – ${String(hrs[hrs.length - 1]).padStart(2, "0")}:00`);
+    } else {
+      lines.push("• Пик: " + hrs.map((h) => `${String(h).padStart(2, "0")}:00`).join(", "));
+    }
   }
-  return bits.join(" | ");
+  return lines;
+}
+
+function formatAudienceBriefLine(aud) {
+  return formatAudienceLines(aud)
+    .map((l) => l.replace(/^•\s*/, ""))
+    .join(" | ");
 }
 
 export async function getTopInsightsForPrompt(env, brandSlug) {
@@ -419,21 +443,18 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
   const slot = getTodayConveyorHint();
   const rows = await getTopAnalyticsVideos(env, profile.slug, 200);
   const aud = await getAudienceProfile(env, profile.slug);
-  const audLine = formatAudienceBriefLine(aud);
   const ttAcc = await getTikTokAccount(env, profile.slug);
   const ttBadge = ttAcc?.access_token
-    ? `✅ TikTok подключён (${escapeHtml(ttAcc.display_name || "Personal")}, 👥 ${Number(ttAcc.follower_count || 0).toLocaleString("ru-RU")})`
-    : "⚪ TikTok API не подключён (/tiktok)";
+    ? `✅ TikTok: ${escapeHtml(ttAcc.display_name || "Personal")} (👥 ${Number(ttAcc.follower_count || 0).toLocaleString("ru-RU")})`
+    : "⚪ TikTok не подключён (/tiktok)";
 
   if (!rows.length) {
     return [
-      `📈 <b>Аналитика канала: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)`,
-      `📅 <b>Слот сегодня (${slot.dayRu}):</b> ${escapeHtml(slot.slotLabel)}`,
+      `📈 <b>${escapeHtml(profile.display_name)}</b>`,
+      `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
       `🎵 ${ttBadge}`,
       "",
-      "В базе D1 пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>, чтобы подтянуть YouTube, TikTok API и файлы из <code>06-ANALYTICS/inbox/</code>.",
-      "",
-      "<i>Выгрузки TikTok Studio (.zip / .csv)</i> закидывай в Drive → <code>06-ANALYTICS/inbox/</code> и нажимай «Синхр. аналитику».",
+      "В базе пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>.",
     ].join("\n");
   }
 
@@ -461,36 +482,48 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
     }
   }
   const avgViews = Math.round(totalViews / rows.length);
-  const avgFullWatch = fullWatchCnt > 0 ? ` | ✅ Ср. досмотр: <b>${(fullWatchSum / fullWatchCnt).toFixed(1)}%</b>` : "";
   const top5 = rows.slice(0, 5);
 
-  const lines = [
-    `📈 <b>Аналитика: ${escapeHtml(profile.display_name)}</b> (<code>${escapeHtml(profile.slug)}</code>)`,
-    `📅 <b>Слот сегодня (${slot.dayRu}):</b> ${escapeHtml(slot.slotLabel)}`,
-    `🎵 ${ttBadge}`,
-    "",
-    `📊 Отслежено: <b>${rows.length}</b> видео (YT: ${ytCount} | TT: ${ttCount} | с глубинкой: ${deepCount})`,
-    `👁 Всего: <b>${totalViews.toLocaleString("ru-RU")}</b> | Ср.: <b>${avgViews.toLocaleString("ru-RU")}</b> | ❤️ ${totalLikes} | 🔖 ${totalSaves}${avgFullWatch}`,
-    ...(audLine ? [`👥 Аудитория: ${escapeHtml(audLine)}`] : []),
-    "",
-    "🏆 <b>Топ-5 роликов (обучают /signals и /new):</b>",
-  ];
+  const blocks = [];
+  blocks.push(
+    [
+      `📈 <b>${escapeHtml(profile.display_name)}</b>`,
+      `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
+      `🎵 ${ttBadge}`,
+    ].join("\n")
+  );
 
+  const statsLines = [
+    `📊 <b>Сводка (${rows.length} видео)</b>`,
+    `• YouTube: ${ytCount} | TikTok: ${ttCount}`,
+    `• Просмотры: <b>${totalViews.toLocaleString("ru-RU")}</b> (ср. ${avgViews.toLocaleString("ru-RU")})`,
+    `• Лайки: ${totalLikes.toLocaleString("ru-RU")}` + (totalSaves > 0 ? ` | Сохр.: ${totalSaves}` : ""),
+  ];
+  if (deepCount > 0) {
+    const fwPart = fullWatchCnt > 0 ? ` (ср. досмотр ${(fullWatchSum / fullWatchCnt).toFixed(0)}%)` : "";
+    statsLines.push(`• С глубинкой: ${deepCount}${fwPart}`);
+  }
+  blocks.push(statsLines.join("\n"));
+
+  const audLines = formatAudienceLines(aud);
+  if (audLines.length) {
+    blocks.push(["👥 <b>Аудитория</b>", ...audLines].join("\n"));
+  }
+
+  const topLines = ["🏆 <b>Топ-5 роликов</b>"];
   top5.forEach((r, idx) => {
     const icon = r.platform === "tiktok" ? "🎵" : "▶️";
-    const dur = r.duration_sec > 0 ? ` (${r.duration_sec}с)` : "";
-    const savesPart = r.saves > 0 ? ` • 🔖${r.saves}` : "";
-    const fwPart = Number(r.full_watch_rate) > 0 ? ` • ✅${Number(r.full_watch_rate).toFixed(0)}%` : "";
-    lines.push(
-      `${idx + 1}. ${icon} <b>${Number(r.views).toLocaleString("ru-RU")}</b> • ❤️${r.likes}${savesPart}${fwPart}${dur} — ${escapeHtml(String(r.title).slice(0, 56))}`
+    const dur = r.duration_sec > 0 ? ` • ${r.duration_sec}с` : "";
+    const fw = Number(r.full_watch_rate) > 0 ? ` • ${Number(r.full_watch_rate).toFixed(0)}%` : "";
+    const cleanTitle = String(r.title || "").replace(/\s+/g, " ").trim().slice(0, 48);
+    topLines.push(
+      `${idx + 1}. ${icon} <b>${Number(r.views).toLocaleString("ru-RU")}</b> • ❤️ ${r.likes}${fw}${dur}\n   <i>${escapeHtml(cleanTitle)}</i>`
     );
   });
+  blocks.push(topLines.join("\n"));
 
-  lines.push(
-    "",
-    "<i>💡 Выгрузки TikTok Studio (.zip / .csv) закидывай в Drive → <code>06-ANALYTICS/inbox/</code> и нажимай «Синхр. аналитику».</i>"
-  );
-  return lines.join("\n");
+  blocks.push("<i>💡 Выгрузки TikTok Studio (.zip / .csv) → Drive / 06-ANALYTICS/inbox/</i>");
+  return blocks.join("\n\n");
 }
 
 export async function handleAnalyticsCommand(env, chatId) {

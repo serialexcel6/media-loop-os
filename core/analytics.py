@@ -1,8 +1,8 @@
-"""Stage 4.2 Unified Analytics Collector — YouTube + TikTok Display API v2 + Drive Inbox -> Cloudflare D1 Closed Loop (pure stdlib)."""
+"""Stage 4.2.5 Unified Analytics Collector — YouTube Data + YouTube Analytics API v2 + TikTok Display API v2 + Drive Inbox -> D1 (pure stdlib)."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -18,9 +18,28 @@ from core.telegram_handoff import send_alert
 from core.tiktok_analytics import format_audience_brief, ingest_drive_analytics_inbox, sync_tiktok_display_api
 
 
+def _fmt_num(n: int | float) -> str:
+    return f"{int(round(n)):,}".replace(",", " ")
+
+
 def _yt_get_json(access_token: str, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
     qs = urllib.parse.urlencode(params)
     url = f"https://www.googleapis.com/youtube/v3/{endpoint}?{qs}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "User-Agent": "MediaLoopOS/4.2",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _yt_analytics_get_json(access_token: str, params: dict[str, Any]) -> dict[str, Any]:
+    qs = urllib.parse.urlencode(params)
+    url = f"https://youtubeanalytics.googleapis.com/v2/reports?{qs}"
     req = urllib.request.Request(
         url,
         headers={
@@ -132,6 +151,142 @@ def fetch_youtube_channel_videos(access_token: str, max_results: int = 30) -> tu
     return channel_summary, videos
 
 
+def fetch_youtube_deep_analytics(
+    access_token: str,
+    yt_videos: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Pulls per-video retention (avg view duration, % viewed, shares) + channel demographics via YouTube Analytics API v2."""
+    end_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    start_date = (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
+    result: dict[str, Any] = {
+        "ok": False,
+        "needs_scope": False,
+        "enriched_count": 0,
+        "avg_view_pct": 0.0,
+        "avg_view_sec": 0.0,
+        "yt_audience": {},
+    }
+
+    try:
+        rep = _yt_analytics_get_json(
+            access_token,
+            {
+                "ids": "channel==MINE",
+                "startDate": start_date,
+                "endDate": end_date,
+                "metrics": "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,shares",
+                "dimensions": "video",
+                "sort": "-views",
+                "maxResults": 50,
+            },
+        )
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        if exc.code in (401, 403):
+            result["needs_scope"] = True
+            result["error"] = f"HTTP {exc.code}"
+        else:
+            result["error"] = f"HTTP {exc.code}: {body[:160]}"
+        print(f"[analytics:yt-deep] Unavailable ({exc.code}): {body[:200]}", flush=True)
+        return result
+    except Exception as exc:
+        result["error"] = str(exc)[:160]
+        print(f"[analytics:yt-deep] Warning: {exc}", flush=True)
+        return result
+
+    headers = [str(h.get("name", "")) for h in (rep.get("columnHeaders") or [])]
+    rows = rep.get("rows") or []
+    by_vid: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = dict(zip(headers, row))
+        vid = str(item.get("video", "")).strip()
+        if vid:
+            by_vid[vid] = item
+
+    enriched = 0
+    pct_sum = 0.0
+    sec_sum = 0.0
+    for v in yt_videos:
+        m = by_vid.get(v["video_id"])
+        if not m:
+            continue
+        avg_sec = float(m.get("averageViewDuration") or 0)
+        avg_pct = float(m.get("averageViewPercentage") or 0)
+        tot_sec = float(m.get("estimatedMinutesWatched") or 0) * 60.0
+        shares = int(m.get("shares") or 0)
+        if avg_sec > 0 or avg_pct > 0:
+            v["avg_watch_sec"] = round(avg_sec, 1)
+            v["full_watch_rate"] = round(avg_pct, 1)
+            v["total_watch_sec"] = round(tot_sec, 1)
+            if shares > 0:
+                v["shares"] = max(int(v.get("shares") or 0), shares)
+            v["source"] = "api+deep"
+            enriched += 1
+            pct_sum += avg_pct
+            sec_sum += avg_sec
+
+    yt_aud: dict[str, Any] = {}
+    # Optional channel demographics (gender & top countries)
+    try:
+        g_rep = _yt_analytics_get_json(
+            access_token,
+            {
+                "ids": "channel==MINE",
+                "startDate": start_date,
+                "endDate": end_date,
+                "metrics": "viewerPercentage",
+                "dimensions": "gender",
+            },
+        )
+        g_map: dict[str, float] = {}
+        for r in g_rep.get("rows") or []:
+            if len(r) >= 2:
+                key = "Female" if str(r[0]).lower() == "female" else ("Male" if str(r[0]).lower() == "male" else str(r[0]))
+                g_map[key] = round(float(r[1]), 1)
+        if g_map:
+            yt_aud["gender_pct"] = g_map
+    except Exception:
+        pass
+
+    try:
+        c_rep = _yt_analytics_get_json(
+            access_token,
+            {
+                "ids": "channel==MINE",
+                "startDate": start_date,
+                "endDate": end_date,
+                "metrics": "views",
+                "dimensions": "country",
+                "sort": "-views",
+                "maxResults": 5,
+            },
+        )
+        c_rows = c_rep.get("rows") or []
+        total_c = sum(float(r[1]) for r in c_rows if len(r) >= 2) or 1.0
+        terr = [
+            {"code": str(r[0]).upper(), "pct": round((float(r[1]) / total_c) * 100, 1)}
+            for r in c_rows
+            if len(r) >= 2 and float(r[1]) > 0
+        ]
+        if terr:
+            yt_aud["top_territories"] = terr
+    except Exception:
+        pass
+
+    result["ok"] = True
+    result["enriched_count"] = enriched
+    if enriched > 0:
+        result["avg_view_pct"] = round(pct_sum / enriched, 1)
+        result["avg_view_sec"] = round(sec_sum / enriched, 1)
+    result["yt_audience"] = yt_aud
+    print(
+        f"[analytics:yt-deep] Enriched {enriched}/{len(yt_videos)} YT videos "
+        f"(avg_pct={result['avg_view_pct']}%, avg_sec={result['avg_view_sec']}s)",
+        flush=True,
+    )
+    return result
+
+
 def _push_analytics_to_worker(payload: dict[str, Any]) -> dict[str, Any] | None:
     worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
     worker_secret = os.environ.get("WORKER_API_SECRET", "").strip()
@@ -194,7 +349,7 @@ def build_self_learning_markdown(
         if v.get("avg_watch_sec"):
             deep.append(f"avg_watch={v['avg_watch_sec']}s")
         if v.get("full_watch_rate"):
-            deep.append(f"full_watch={v['full_watch_rate']}%")
+            deep.append(f"avg_pct={v['full_watch_rate']}%")
         if v.get("saves"):
             deep.append(f"saves={v['saves']}")
         deep_str = f" | {', '.join(deep)}" if deep else ""
@@ -209,21 +364,19 @@ def build_self_learning_markdown(
                 f"- [{v.get('platform', 'yt')}] {v.get('title', '')} — {v.get('views', 0)} views, {v.get('likes', 0)} likes"
             )
     if audience_profile:
-        lines.extend(["", "## Audience Profile (TikTok Studio Export)"])
+        lines.extend(["", "## Audience Profile"])
         brief = format_audience_brief(audience_profile)
         if brief:
-            lines.append(f"- Summary: {brief}")
+            lines.append(f"- TikTok Studio: {brief}")
+        if audience_profile.get("youtube_audience"):
+            yt_brief = format_audience_brief(audience_profile["youtube_audience"])
+            if yt_brief:
+                lines.append(f"- YouTube Analytics: {yt_brief}")
         if audience_profile.get("viewers_summary"):
             vs = audience_profile["viewers_summary"]
             lines.append(
-                f"- Viewers: {vs.get('total_viewers', 0)} total "
+                f"- TikTok Viewers: {vs.get('total_viewers', 0)} total "
                 f"(New: {vs.get('new_viewers', 0)}, Returning: {vs.get('returning_viewers', 0)} / {vs.get('returning_pct', 0)}%)"
-            )
-        if audience_profile.get("overview_summary"):
-            ov = audience_profile["overview_summary"]
-            lines.append(
-                f"- Period Overview: {ov.get('video_views', 0)} views, {ov.get('profile_views', 0)} profile views, "
-                f"peak day {ov.get('peak_day', '')} ({ov.get('peak_day_views', 0)} views)"
             )
     lines.append("")
     return "\n".join(lines)
@@ -242,7 +395,9 @@ def save_analytics_to_project_drive(
     """Saves structured JSON + Markdown self-learning snapshot into MediaLoop-OS/PROJECTS/<slug>/06-ANALYTICS/."""
     tree = ensure_project_tree(access_token, brand_slug)
     folder_id = tree["analytics_root"]
-    md_text = build_self_learning_markdown(brand_slug, today, ch_summary, videos, tt_profile=tt_profile, audience_profile=audience_profile)
+    md_text = build_self_learning_markdown(
+        brand_slug, today, ch_summary, videos, tt_profile=tt_profile, audience_profile=audience_profile
+    )
     json_payload = {
         "brand_slug": brand_slug,
         "snapshot_date": today,
@@ -263,8 +418,29 @@ def save_analytics_to_project_drive(
     return {"json_url": j_info.get("webViewLink", ""), "md_url": m_info.get("webViewLink", "")}
 
 
+def _format_audience_lines(aud: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    g = aud.get("gender_pct") or {}
+    f_pct = float(g.get("Female") or g.get("female") or 0)
+    m_pct = float(g.get("Male") or g.get("male") or 0)
+    if f_pct > 0 or m_pct > 0:
+        lines.append(f"• Пол: {f_pct:.0f}% Ж / {m_pct:.0f}% М")
+    terr = aud.get("top_territories") or []
+    real_terr = [t for t in terr if str(t.get("code", "")).lower() != "others"] or terr
+    if real_terr:
+        lines.append("• Страны: " + ", ".join(f"{t['code']} {t['pct']:.0f}%" for t in real_terr[:3]))
+    peaks = aud.get("peak_hours") or []
+    if peaks:
+        top_h = sorted(int(p["hour"]) for p in peaks[:3])
+        if len(top_h) >= 2 and top_h[-1] - top_h[0] == len(top_h) - 1:
+            lines.append(f"• Пик: {top_h[0]:02d}:00 – {top_h[-1]:02d}:00")
+        else:
+            lines.append("• Пик: " + ", ".join(f"{h:02d}:00" for h in top_h))
+    return lines
+
+
 def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
-    """Unified Stage 4.2 Sync: YouTube + TikTok Display API v2 (+ Spike Alerts) + Drive 06-ANALYTICS/inbox/."""
+    """Unified Stage 4.2.5 Sync: YouTube Data + YouTube Analytics API v2 + TikTok Display API v2 + Drive Inbox."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("GOOGLE_REFRESH_TOKEN")
@@ -273,23 +449,32 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ch_summary: dict[str, Any] = {}
     yt_videos: list[dict[str, Any]] = []
+    yt_deep: dict[str, Any] = {"ok": False, "needs_scope": False, "enriched_count": 0, "yt_audience": {}}
     yt_warning = ""
 
-    # 1. YouTube Data API v3
+    # 1. YouTube Data API v3 + YouTube Analytics API v2
     if yt_token:
         try:
             ch_summary, yt_videos = fetch_youtube_channel_videos(yt_token, max_results=30)
+            if yt_videos:
+                yt_deep = fetch_youtube_deep_analytics(yt_token, yt_videos)
             yt_daily = {
                 "platform": "youtube",
                 "metric_date": today,
                 "views": sum(v["views"] for v in yt_videos),
                 "likes": sum(v["likes"] for v in yt_videos),
                 "comments": sum(v["comments"] for v in yt_videos),
-                "shares": 0,
+                "shares": sum(v.get("shares", 0) for v in yt_videos),
             }
-            _push_analytics_to_worker(
-                {"brand_slug": brand_slug, "channel": ch_summary, "videos": yt_videos, "daily": yt_daily}
-            )
+            sync_payload: dict[str, Any] = {
+                "brand_slug": brand_slug,
+                "channel": ch_summary,
+                "videos": yt_videos,
+                "daily": yt_daily,
+            }
+            if yt_deep.get("yt_audience"):
+                sync_payload["audience_profile"] = {"youtube_audience": yt_deep["yt_audience"]}
+            _push_analytics_to_worker(sync_payload)
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
             if exc.code == 403 and ("insufficient" in body.lower() or "scope" in body.lower()):
@@ -309,13 +494,24 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         tt_res["error"] = str(exc)[:180]
         print(f"[analytics] TikTok Display API warning: {exc}", flush=True)
 
-    # 3. TikTok Layer 2 (Drive 06-ANALYTICS/inbox/ CSV + Screenshots batch)
-    inbox_res = {"processed_files": 0, "remaining_files": 0, "upserted_videos": 0, "csv_tables": 0, "audience_profile": {}, "errors": 0}
+    # 3. TikTok Layer 2 (Drive 06-ANALYTICS/inbox/ .zip & .csv batch)
+    inbox_res = {
+        "processed_files": 0,
+        "remaining_files": 0,
+        "upserted_videos": 0,
+        "csv_tables": 0,
+        "audience_profile": {},
+        "errors": 0,
+    }
     if g_token:
         try:
             inbox_res = ingest_drive_analytics_inbox(g_token, brand_slug, max_files=40)
         except Exception as exc:
             print(f"[analytics] Drive inbox warning: {exc}", flush=True)
+
+    combined_aud = dict(inbox_res.get("audience_profile") or {})
+    if yt_deep.get("yt_audience"):
+        combined_aud["youtube_audience"] = yt_deep["yt_audience"]
 
     # 4. Save portable snapshot to Drive 06-ANALYTICS/
     all_videos = yt_videos + list(tt_res.get("videos") or [])
@@ -337,63 +533,76 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
                 all_videos,
                 combined_daily,
                 tt_profile=tt_res.get("profile"),
-                audience_profile=inbox_res.get("audience_profile"),
+                audience_profile=combined_aud or None,
             )
         except Exception as exc:
             print(f"[analytics] Drive 06-ANALYTICS save warning (continuing): {exc}", flush=True)
 
-    # 5. Proactive Spike Alerts (sent even on silent daily cron!)
+    # 5. Proactive Spike Alerts
     spikes = tt_res.get("spikes") or []
     if spikes and tg_token and tg_chat:
         spike_lines = "\n".join(
-            f"🔥 <b>{s['title'][:64]}</b>: {s['old_views']:,} → {s['new_views']:,} (+{s['delta']:,} / +{s['pct']}%)".replace(",", " ")
+            f"🔥 <b>{s['title'][:58]}</b>\n   {_fmt_num(s['old_views'])} → {_fmt_num(s['new_views'])} (+{_fmt_num(s['delta'])} / +{s['pct']}%)"
             for s in spikes[:5]
         )
         send_alert(
             tg_token,
             tg_chat,
-            f"🚨 Всплеск просмотров на старых роликах TikTok ({brand_slug})!\n\n"
+            f"🚨 Всплеск просмотров в TikTok ({brand_slug})!\n\n"
             f"{spike_lines}\n\n"
-            f"При желании закинь свежую выгрузку из TikTok Studio (.zip / .csv) в Drive → 06-ANALYTICS/inbox/ и нажми /sync_analytics.",
+            f"При желании закинь свежую выгрузку из TikTok Studio (.zip / .csv) в 06-ANALYTICS/inbox/ и нажми /sync_analytics.",
         )
 
-    # 6. Summary message on manual /sync_analytics
+    # 6. Clean iPhone-native summary message on manual /sync_analytics
     if tg_token and tg_chat and not silent:
-        parts = [f"✅ Синхронизация аналитики завершена ({brand_slug})!"]
+        blocks: list[str] = [f"✅ <b>Аналитика обновлена</b> (<code>{brand_slug}</code>)"]
+
         if yt_videos:
-            yt_views = f"{sum(v['views'] for v in yt_videos):,}".replace(",", " ")
-            parts.append(f"▶️ YouTube: {len(yt_videos)} видео | {yt_views} просм. | 👥 {ch_summary.get('subscribers', 0)}")
+            yt_lines = [
+                "▶️ <b>YouTube</b>",
+                f"• {len(yt_videos)} видео • {_fmt_num(sum(v['views'] for v in yt_videos))} просм.",
+                f"• Подписчики: {_fmt_num(ch_summary.get('subscribers', 0))}",
+            ]
+            if yt_deep.get("ok") and yt_deep.get("enriched_count", 0) > 0:
+                yt_lines.append(
+                    f"• Ср. досмотр: <b>{yt_deep['avg_view_pct']:.0f}%</b> ({yt_deep['avg_view_sec']:.0f}с)"
+                )
+            elif yt_deep.get("needs_scope"):
+                yt_lines.append("• Глубинка: нужен scope yt-analytics.readonly")
+            blocks.append("\n".join(yt_lines))
         elif yt_warning:
-            parts.append(yt_warning)
+            blocks.append(yt_warning)
 
         if tt_res.get("connected"):
             tt_vids = tt_res.get("videos") or []
-            tt_views = f"{sum(v['views'] for v in tt_vids):,}".replace(",", " ")
             tt_subs = (tt_res.get("profile") or {}).get("follower_count", 0)
-            parts.append(f"🎵 TikTok API: {len(tt_vids)} видео | {tt_views} просм. | 👥 {tt_subs}")
+            blocks.append(
+                "\n".join(
+                    [
+                        "🎵 <b>TikTok</b>",
+                        f"• {len(tt_vids)} видео • {_fmt_num(sum(v['views'] for v in tt_vids))} просм.",
+                        f"• Подписчики: {_fmt_num(tt_subs)}",
+                    ]
+                )
+            )
         elif tt_res.get("error"):
-            parts.append(f"⚠️ TikTok API ошибка: {tt_res['error']}")
-        else:
-            parts.append("🎵 TikTok API: пока не подключён (/tiktok)")
+            blocks.append(f"⚠️ TikTok API: {tt_res['error']}")
 
-        if inbox_res["processed_files"] > 0 or inbox_res["errors"] > 0:
-            rem_note = (
-                f" (осталось ещё {inbox_res['remaining_files']} — нажми /sync_analytics ещё раз)"
-                if inbox_res["remaining_files"] > 0
-                else ""
+        if inbox_res["processed_files"] > 0:
+            rem_note = f" (ещё {inbox_res['remaining_files']})" if inbox_res["remaining_files"] > 0 else ""
+            blocks.append(
+                f"📥 <b>Drive Inbox:</b> {inbox_res['processed_files']} файл(ов) → обновлено {inbox_res['upserted_videos']} роликов{rem_note}"
             )
-            csv_note = f" ({inbox_res.get('csv_tables', 0)} CSV)" if inbox_res.get("csv_tables") else ""
-            parts.append(
-                f"📥 06-ANALYTICS/inbox/: обработано {inbox_res['processed_files']} файлов{csv_note} → "
-                f"обновлено {inbox_res['upserted_videos']} роликов{rem_note}"
-            )
-            aud_brief = format_audience_brief(inbox_res.get("audience_profile") or {})
-            if aud_brief:
-                parts.append(f"👥 Аудитория (TikTok Studio): {aud_brief}")
-        else:
-            parts.append("📥 06-ANALYTICS/inbox/: новых файлов нет")
 
-        parts.append("\nОткрой /analytics для сводки или /signals для новых тем на основе статистики.")
-        send_alert(tg_token, tg_chat, "\n".join(parts))
+        aud_lines = _format_audience_lines(inbox_res.get("audience_profile") or {})
+        if aud_lines:
+            blocks.append("👥 <b>Аудитория (TikTok)</b>\n" + "\n".join(aud_lines))
+
+        yt_aud_lines = _format_audience_lines(yt_deep.get("yt_audience") or {})
+        if yt_aud_lines:
+            blocks.append("👥 <b>Аудитория (YouTube)</b>\n" + "\n".join(yt_aud_lines))
+
+        blocks.append("Открой /analytics для сводки или /signals для новых тем.")
+        send_alert(tg_token, tg_chat, "\n\n".join(blocks))
 
     return 0
