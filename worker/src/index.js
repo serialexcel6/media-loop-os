@@ -261,7 +261,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed.startsWith("/strategy")) {
+  if (trimmed.startsWith("/strategy") || trimmed.startsWith("/audit")) {
     await handleStrategyCommand(env, chatId);
     return;
   }
@@ -550,7 +550,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.5.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.6.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -632,10 +632,16 @@ export default {
          FROM competitor_outliers WHERE brand_slug = ? ORDER BY outlier_score DESC LIMIT 12`
       ).bind(brandSlug).all().catch(() => ({ results: [] }));
       const brkRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`breakouts:${brandSlug}`).first().catch(() => null);
+      const prevStratRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`weekly_strategy:${brandSlug}`).first().catch(() => null);
+      const jobsRes = await env.DB.prepare(
+        `SELECT job_id, topic, status, created_at FROM jobs WHERE brand_slug = ? ORDER BY created_at DESC LIMIT 10`
+      ).bind(brandSlug).all().catch(() => ({ results: [] }));
       let audience_profile = {};
       let breakouts = [];
+      let previous_strategy = {};
       try { if (audRow?.value) audience_profile = JSON.parse(audRow.value); } catch {}
       try { if (brkRow?.value) breakouts = JSON.parse(brkRow.value); } catch {}
+      try { if (prevStratRow?.value) previous_strategy = JSON.parse(prevStratRow.value); } catch {}
       return Response.json({
         ok: true,
         brand,
@@ -643,6 +649,8 @@ export default {
         audience_profile,
         competitor_outliers: outRes?.results || [],
         breakouts,
+        previous_strategy,
+        recent_jobs: jobsRes?.results || [],
       });
     }
 
@@ -786,8 +794,8 @@ export default {
       return;
     }
     const active = await getActiveBrand(env);
-    // Weekly Sunday Deep AI Strategist run
-    if (new Date().getUTCDay() === 0) {
+    // Every 48 hours (odd UTC days: 1, 3, 5, 7...) Multi-Agent AI Council debate & audit
+    if (new Date().getUTCDate() % 2 === 1) {
       await dispatchWorkflow(env, RENDER_WORKFLOW, {
         brand: active,
         topic: "weekly_strategy_cron",

@@ -21,6 +21,7 @@ import wave
 
 from core.analytics import run_sync_analytics
 from core.competitors import run_discover_competitors, run_sync_competitors
+from core.critic import critique_and_refine_script
 from core.strategist import run_breakout_hunter, run_weekly_strategy
 from core.brand_loader import load_brand
 from core.brain import generate_script
@@ -562,6 +563,7 @@ def _ensure_full_script(
 
     approved_pitch = existing_script if existing_script else None
     script = generate_script(gemini_key, brand, topic or brand.display_name or "featured topic", approved_pitch=approved_pitch, tier=tier)
+    script = critique_and_refine_script(gemini_key, script, brand)
     return script, topic or str(script.get("title") or brand.display_name or "featured topic"), None, 0.0
 
 

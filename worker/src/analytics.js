@@ -563,7 +563,7 @@ export async function handleAnalyticsCommand(env, chatId) {
       inline_keyboard: [
         [
           { text: "🔄 Синхр. аналитику", callback_data: "analytics_sync:all" },
-          { text: "🧠 ИИ-Стратегия", callback_data: "strategy_run:now" },
+          { text: "🏛 Совет ИИ", callback_data: "strategy_run:now" },
         ],
         [{ text: "📡 Подобрать 3 темы по стратегии", callback_data: "discover_signals:3" }],
       ],
@@ -680,10 +680,10 @@ export async function handleStrategyCommand(env, chatId) {
     await sendText(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
-      `🧠 Запускаю глубокого ИИ-Стратега (${active})...
-Анализирую топы, провалы, аудиторию (Ж/М), конкурентов и малые каналы-прорывы. Отчёт придёт через ~40–60 сек.`
+      `🏛 Запускаю Совет ИИ (${active})...
+Идёт дискуссия 3 агентов: 🧠 Стратег ↔ 🔎 Аудитор цикла ↔ ✂️ Редактор-критик (аналитика, Ж/М-тесты, малые прорывы и проверка выполнения прошлых решений). Отчёт придёт через ~60–90 сек.`
     );
   } else {
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить ИИ-Стратегию: ${dispatch.error}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить Совет ИИ: ${dispatch.error}`);
   }
 }
