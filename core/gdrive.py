@@ -24,6 +24,7 @@ PROJECT_SUBFOLDERS = (
     "03-SOURCES",
     "04-MUSIC",
     "05-FLOW-INBOX",
+    "06-ANALYTICS",
 )
 
 
