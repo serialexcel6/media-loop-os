@@ -36,6 +36,12 @@ def make_readable_basename(title: str, job_id: str) -> str:
     return f"{date_prefix} — {safe_title}"
 
 
+def make_project_folder_name(title: str, job_id: str) -> str:
+    base = make_readable_basename(title, job_id)
+    short_id = re.sub(r"[^0-9a-zA-Z]+", "", str(job_id or ""))[-6:] or "000000"
+    return f"{base} [{short_id}]"
+
+
 def get_google_access_token(refresh_token_env: str = "GOOGLE_REFRESH_TOKEN") -> str | None:
     """Exchanges a Google OAuth2 refresh token env var for a fresh access token. Returns None if not configured."""
     client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
@@ -180,24 +186,28 @@ def upload_job_bundle(
     """Uploads master MP4 to 02-MEDIA-MASTERS and sources (.wav, .ass, .json) to 03-SOURCES."""
     tree = ensure_project_tree(access_token, brand_slug)
     base = make_readable_basename(title, job_id)
+    proj_folder = make_project_folder_name(title, job_id)
+    masters_proj_id = ensure_folder(access_token, proj_folder, parent_id=tree["masters_month"])
+    sources_proj_id = ensure_folder(access_token, proj_folder, parent_id=tree["sources_month"])
 
     master_info = upload_file_to_folder(
         access_token,
         master_mp4,
-        folder_id=tree["masters_month"],
+        folder_id=masters_proj_id,
         remote_name=f"{base}.mp4",
         mime_type="video/mp4",
     )
+    master_info["project_folder_id"] = masters_proj_id
 
     optional_sources = (
-        (audio_wav, f"{base}.wav", "audio/wav"),
-        (subtitles_ass, f"{base}.ass", "text/plain"),
-        (script_json, f"{base}.json", "application/json"),
+        (audio_wav, "voice.wav", "audio/wav"),
+        (subtitles_ass, "subtitles.ass", "text/plain"),
+        (script_json, "script.json", "application/json"),
     )
     for path_obj, remote_name, mime in optional_sources:
         if path_obj and path_obj.is_file():
             try:
-                up_src = upload_file_to_folder(access_token, path_obj, tree["sources_month"], remote_name, mime)
+                up_src = upload_file_to_folder(access_token, path_obj, sources_proj_id, remote_name, mime)
                 if path_obj == audio_wav:
                     master_info["audio_file_id"] = up_src["id"]
             except Exception as exc:
@@ -206,7 +216,7 @@ def upload_job_bundle(
     valid_scenes = [p for p in (scene_files or []) if p and p.is_file()]
     if valid_scenes:
         try:
-            sc_folder_id = ensure_folder(access_token, f"{base} [Scenes]", parent_id=tree["sources_month"])
+            sc_folder_id = ensure_folder(access_token, "scenes", parent_id=sources_proj_id)
             for idx, sp in enumerate(valid_scenes, start=1):
                 ext = sp.suffix.lower() or ".jpg"
                 mime = "video/mp4" if ext in (".mp4", ".mov", ".webm", ".mkv", ".m4v") else ("image/png" if ext == ".png" else "image/jpeg")
@@ -221,7 +231,7 @@ def upload_job_bundle(
             tt_info = upload_file_to_folder(
                 access_token,
                 tiktok_clean_mp4,
-                folder_id=tree["masters_month"],
+                folder_id=masters_proj_id,
                 remote_name=f"{base} [TikTok-NoMusic].mp4",
                 mime_type="video/mp4",
             )
@@ -412,10 +422,12 @@ def upload_single_master(
     """Uploads an updated music master MP4 to 02-MEDIA-MASTERS/<brand>/<YYYY-MM>/."""
     tree = ensure_project_tree(access_token, brand_slug)
     base = make_readable_basename(title, job_id)
+    proj_folder = make_project_folder_name(title, job_id)
+    masters_proj_id = ensure_folder(access_token, proj_folder, parent_id=tree["masters_month"])
     return upload_file_to_folder(
         access_token,
         master_mp4,
-        folder_id=tree["masters_month"],
+        folder_id=masters_proj_id,
         remote_name=f"{base}.mp4",
         mime_type="video/mp4",
     )
