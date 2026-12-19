@@ -1,43 +1,78 @@
 /**
- * MediaLoop OS — Telegram API, Formatting & GitHub Dispatch Helpers
+ * MediaLoop OS — Telegram API, Clean iPhone Menu & GitHub Dispatch Helpers
  */
 
 export const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
 export const PUBLISH_WORKFLOW = "stage2-publish.yml";
 export const UPDATE_WORKFLOW = "apply-drive-update.yml";
 
-export const MAIN_REPLY_KEYBOARD = {
-  keyboard: [
-    [{ text: "🎬 Новый ролик" }, { text: "📡 Темы дня" }],
-    [{ text: "📦 Хранилище" }, { text: "🗑 Мусорка" }],
-    [{ text: "📈 Аналитика" }, { text: "🕵️ Конкуренты" }],
-    [{ text: "📋 Статус" }, { text: "📊 Лимиты" }],
-    [{ text: "📁 Папки и музыка" }, { text: "🙈 Скрыть меню" }],
+const KEYBOARD_LABELS = {
+  en: [
+    ["🎬 New Post", "📡 Daily Signals"],
+    ["📈 Analytics", "🕵️ Competitors"],
+    ["📦 Library", "⚙️ System"],
   ],
-  resize_keyboard: true,
-  is_persistent: false,
+  uk: [
+    ["🎬 Новий ролик", "📡 Теми дня"],
+    ["📈 Аналітика", "🕵️ Конкуренти"],
+    ["📦 Сховище", "⚙️ Система"],
+  ],
+  ru: [
+    ["🎬 Новый ролик", "📡 Темы дня"],
+    ["📈 Аналитика", "🕵️ Конкуренты"],
+    ["📦 Хранилище", "⚙️ Система"],
+  ],
 };
 
-export const BOT_MENU_COMMANDS = [
-  { command: "menu", description: "Открыть панель кнопок" },
-  { command: "signals", description: "📡 Найти 3 свежие темы дня" },
-  { command: "analytics", description: "📈 Channel analytics & top videos" },
-  { command: "competitors", description: "🕵️ Competitor Outlier Intelligence" },
-  { command: "add_comp", description: "➕ Track competitor: /add_comp @handle" },
-  { command: "update_os", description: "⬆️ 1-click OS update from Google Drive" },
-  { command: "lang", description: "🌐 Switch bot UI language (en/uk/ru)" },
-  { command: "log_tt", description: "🎵 Записать метрики TikTok вручную" },
-  { command: "new", description: "Создать контент: /new <тема>" },
-  { command: "brand", description: "🎛 Активный канал / сменить бренд" },
-  { command: "sync_brands", description: "🔄 Синхронизировать бренды с Drive" },
-  { command: "vault", description: "📦 Хранилище отложенных роликов" },
-  { command: "trash", description: "🗑 Мусорка (восстановить или удалить)" },
-  { command: "status", description: "Статус очереди и последние задачи" },
-  { command: "limits", description: "Лимиты и квоты всех сервисов" },
-  { command: "morning", description: "Показать Morning Page сейчас" },
-  { command: "yt_mode", description: "Режим YouTube (unlisted / public)" },
-  { command: "help", description: "Помощь и список команд" },
-];
+export function getMainReplyKeyboard(lang = "en") {
+  const rows = KEYBOARD_LABELS[lang] || KEYBOARD_LABELS.en;
+  return {
+    keyboard: rows.map((row) => row.map((text) => ({ text }))),
+    resize_keyboard: true,
+    is_persistent: true,
+  };
+}
+
+export const MAIN_REPLY_KEYBOARD = getMainReplyKeyboard("en");
+
+const MENU_COMMANDS_BY_LANG = {
+  en: [
+    { command: "menu", description: "🎛 Open control panel" },
+    { command: "new", description: "🎬 Create post: /new <topic>" },
+    { command: "signals", description: "📡 3 fresh viral topics" },
+    { command: "analytics", description: "📈 Channel analytics & top videos" },
+    { command: "competitors", description: "🕵️ Competitor Outlier Intelligence" },
+    { command: "vault", description: "📦 Saved library & drafts" },
+    { command: "system", description: "⚙️ Channels, limits, Drive, lang & OS" },
+    { command: "update_os", description: "⬆️ 1-click OS update from Drive" },
+  ],
+  uk: [
+    { command: "menu", description: "🎛 Відкрити пульт керування" },
+    { command: "new", description: "🎬 Створити ролик: /new <тема>" },
+    { command: "signals", description: "📡 3 свіжі теми дня" },
+    { command: "analytics", description: "📈 Аналітика каналу й топ-ролики" },
+    { command: "competitors", description: "🕵️ Аналітика конкурентів (Outlier)" },
+    { command: "vault", description: "📦 Сховище відкладених роликів" },
+    { command: "system", description: "⚙️ Канали, ліміти, Drive, мова й OS" },
+    { command: "update_os", description: "⬆️ Оновити OS з Google Диска" },
+  ],
+  ru: [
+    { command: "menu", description: "🎛 Открыть пульт управления" },
+    { command: "new", description: "🎬 Создать ролик: /new <тема>" },
+    { command: "signals", description: "📡 3 свежие темы дня" },
+    { command: "analytics", description: "📈 Аналитика канала и топ-ролики" },
+    { command: "competitors", description: "🕵️ Разведка конкурентов (Outlier)" },
+    { command: "vault", description: "📦 Хранилище отложенных роликов" },
+    { command: "system", description: "⚙️ Каналы, лимиты, Drive, язык и OS" },
+    { command: "update_os", description: "⬆️ Обновить OS с Google Диска" },
+  ],
+};
+
+export function getBotMenuCommands(lang = "en") {
+  return MENU_COMMANDS_BY_LANG[lang] || MENU_COMMANDS_BY_LANG.en;
+}
+
+export const BOT_MENU_COMMANDS = getBotMenuCommands("en");
 
 export function nowIso() {
   return new Date().toISOString();

@@ -1,9 +1,16 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 3.1 Brand-Agnostic)
+ * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 4.1.1 Clean iPhone UX)
  * Routes HTTP API, Private Brand Cartridges API, Telegram Webhook, Commands, Callbacks, Signals, and Dual Cron.
  */
 
-import { BOT_MENU_COMMANDS, MAIN_REPLY_KEYBOARD, UPDATE_WORKFLOW, dispatchWorkflow, sendText, tgApi } from "./telegram.js";
+import {
+  UPDATE_WORKFLOW,
+  dispatchWorkflow,
+  getBotMenuCommands,
+  getMainReplyKeyboard,
+  sendText,
+  tgApi,
+} from "./telegram.js";
 import {
   buildLimitsReport,
   buildMorningPage,
@@ -32,7 +39,7 @@ import {
   listCompetitors,
   upsertCompetitorScan,
 } from "./competitors.js";
-import { getUiLang, handleLangCallback, handleLangCommand, t } from "./i18n.js";
+import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
 import {
   getTopAnalyticsVideos,
   handleAnalyticsCallback,
@@ -51,13 +58,100 @@ import {
   upsertSyncedBrands,
 } from "./brands.js";
 
+async function sendSystemHub(env, chatId) {
+  const lang = await getUiLang(env);
+  const active = await getActiveBrand(env);
+  const ytMode = await getYoutubePrivacy(env);
+  const text = [
+    t(lang, "sys_title"),
+    "",
+    `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
+    `• ${t(lang, "sys_yt")}: <code>${ytMode}</code>`,
+    `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
+  ].join("\n");
+
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: t(lang, "sys_btn_brands"), callback_data: "sys_open:brand" },
+          { text: t(lang, "sys_btn_sync_brands"), callback_data: "sys_open:sync_brands" },
+        ],
+        [
+          { text: t(lang, "sys_btn_status"), callback_data: "sys_open:status" },
+          { text: t(lang, "sys_btn_limits"), callback_data: "show_limits:open" },
+        ],
+        [
+          { text: t(lang, "sys_btn_yt"), callback_data: "sys_open:yt_mode" },
+          { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
+        ],
+        [
+          { text: t(lang, "sys_btn_trash"), callback_data: "sys_open:trash" },
+          { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
+        ],
+        [
+          { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
+          { text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" },
+        ],
+      ],
+    },
+  });
+}
+
+async function sendFoldersMessage(env, chatId) {
+  const owner = env.GITHUB_OWNER || "serialexcel6";
+  const repo = env.GITHUB_REPO || "media-loop-os";
+  const active = await getActiveBrand(env);
+  const msg = [
+    `📁 <b>Google Drive & Links</b> (<code>${active}</code>)`,
+    "",
+    `• <a href="https://drive.google.com/drive/my-drive">🎛 Brand Passport & Design: PROJECTS/${active}/01-BRAND/</a>`,
+    `• <a href="https://drive.google.com/drive/my-drive">🎵 Channel Music: PROJECTS/${active}/04-MUSIC/</a>`,
+    `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox: PROJECTS/${active}/05-FLOW-INBOX/</a>`,
+    `• <a href="https://drive.google.com/drive/my-drive">📈 Self-Learning Archive: PROJECTS/${active}/06-ANALYTICS/</a>`,
+    `• <a href="https://labs.google/flow">🎬 Google Flow Studio (Nano Banana / Veo 3.1)</a>`,
+    `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (logs & runs)</a>`,
+  ].join("\n");
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: msg,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  });
+}
+
+async function sendStatusMessage(env, chatId) {
+  const lang = await getUiLang(env);
+  const summary = await buildMorningPage(env);
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: summary,
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: t(lang, "btn_signals"), callback_data: "discover_signals:3" },
+          { text: t(lang, "sys_btn_limits"), callback_data: "show_limits:open" },
+        ],
+        [
+          { text: t(lang, "btn_competitors"), callback_data: "comp_open:dashboard" },
+          { text: t(lang, "btn_update_os"), callback_data: "os_update:run" },
+        ],
+      ],
+    },
+  });
+}
+
 async function handleCommand(env, ctx, chatId, text) {
   const trimmed = text.trim();
+  const lang = await getUiLang(env);
 
-  if (trimmed === "🙈 Скрыть меню") {
+  if (trimmed === "🙈 Скрыть меню" || trimmed === "🙈 Скрыть кнопки" || trimmed === "🙈 Hide Buttons") {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: "Меню скрыто. Чтобы вернуть кнопки — нажми <b>≡ Меню → /menu</b> внизу слева.",
+      text: t(lang, "menu_hidden"),
       parse_mode: "HTML",
       reply_markup: { remove_keyboard: true },
     });
@@ -65,29 +159,25 @@ async function handleCommand(env, ctx, chatId, text) {
   }
 
   if (trimmed === "/start" || trimmed === "/help" || trimmed === "/menu" || trimmed === "❓ Помощь") {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: BOT_MENU_COMMANDS });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: getBotMenuCommands(lang) });
     const active = await getActiveBrand(env);
     const help = [
-      "🎛 <b>MediaLoop OS — Пульт управления</b>",
-      `Активный канал: <code>${active}</code>`,
+      t(lang, "menu_title"),
+      `${t(lang, "menu_active")}: <code>${active}</code>`,
       "",
-      "Команды:",
-      "• <code>/signals</code> — 📡 найти 3 свежие темы дня",
-      "• <code>/new тема</code> — питч + выбор формата (T1–T5)",
-      "• <code>/brand</code> — 🎛 сменить канал / проверить синхронизацию",
-      "• <code>/sync_brands</code> — 🔄 обновить каналы из Google Drive",
-      "• <code>/analytics</code> — 📈 analytics & top videos",
-      "• <code>/competitors</code> — 🕵️ competitor Outlier Intelligence",
-      "• <code>/update_os</code> — ⬆️ 1-click OS update from Google Drive",
-      "• <code>/lang</code> — 🌐 UI language (en / uk / ru)",
-      "• <code>/status</code> | <code>/limits</code> | <code>/yt_mode</code>",
+      t(lang, "menu_hint"),
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: help,
       parse_mode: "HTML",
-      reply_markup: MAIN_REPLY_KEYBOARD,
+      reply_markup: getMainReplyKeyboard(lang),
     });
+    return;
+  }
+
+  if (isKeyboardMatch(trimmed, "kb_system") || trimmed.startsWith("/system")) {
+    await sendSystemHub(env, chatId);
     return;
   }
 
@@ -101,7 +191,7 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
-  if (trimmed === "📈 Аналитика" || trimmed.startsWith("/analytics")) {
+  if (isKeyboardMatch(trimmed, "kb_analytics") || trimmed.startsWith("/analytics")) {
     await handleAnalyticsCommand(env, chatId);
     return;
   }
@@ -116,7 +206,7 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
-  if (trimmed === "🕵️ Конкуренты" || trimmed === "🕵️ Competitors" || trimmed.startsWith("/competitors")) {
+  if (isKeyboardMatch(trimmed, "kb_competitors") || trimmed.startsWith("/competitors")) {
     await handleCompetitorsCommand(env, chatId);
     return;
   }
@@ -137,7 +227,6 @@ async function handleCommand(env, ctx, chatId, text) {
   }
 
   if (trimmed.startsWith("/update_os")) {
-    const lang = await getUiLang(env);
     const disp = await dispatchWorkflow(env, UPDATE_WORKFLOW, { filename: "", deploy_worker: true });
     if (!disp.ok) {
       await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ ${t(lang, "update_failed")}: ${disp.error}`);
@@ -147,20 +236,19 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
-  if (trimmed === "📡 Темы дня" || trimmed.startsWith("/signals")) {
-    await handleSignalsCommand(env, ctx, chatId, trimmed === "📡 Темы дня" ? "/signals 3" : trimmed);
+  if (isKeyboardMatch(trimmed, "kb_signals") || trimmed.startsWith("/signals")) {
+    const cmd = isKeyboardMatch(trimmed, "kb_signals") ? "/signals 3" : trimmed;
+    await handleSignalsCommand(env, ctx, chatId, cmd);
     return;
   }
 
-  if (trimmed === "🎬 Новый ролик") {
+  if (isKeyboardMatch(trimmed, "kb_new")) {
     const active = await getActiveBrand(env);
     const msg = [
-      `🎬 <b>Запуск нового контента</b> (<code>${active}</code>)`,
+      `🎬 <b>${t(lang, "kb_new")}</b> (<code>${active}</code>)`,
       "",
-      "Напиши команду с темой:",
-      "<code>/new твоя тема ролика</code>",
-      "",
-      "Или нажми «📡 Темы дня», чтобы подобрать 3 свежие идеи под активный канал.",
+      "Send a topic:",
+      "<code>/new your topic idea</code>",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -168,8 +256,8 @@ async function handleCommand(env, ctx, chatId, text) {
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
-          [{ text: "📡 Найти 3 свежие темы дня", callback_data: "discover_signals:3" }],
-          [{ text: "🎛 Сменить канал (/brand)", callback_data: "open_brand:menu" }],
+          [{ text: t(lang, "btn_signals"), callback_data: "discover_signals:3" }],
+          [{ text: t(lang, "sys_btn_brands"), callback_data: "open_brand:menu" }],
         ],
       },
     });
@@ -177,26 +265,7 @@ async function handleCommand(env, ctx, chatId, text) {
   }
 
   if (trimmed === "📁 Папки и музыка") {
-    const owner = env.GITHUB_OWNER || "serialexcel6";
-    const repo = env.GITHUB_REPO || "media-loop-os";
-    const active = await getActiveBrand(env);
-    const msg = [
-      `📁 <b>Папки проекта</b> (<code>${active}</code>)`,
-      "",
-      `• <a href="https://drive.google.com/drive/my-drive">🎛 Паспорт и дизайн: PROJECTS/${active}/01-BRAND/</a>`,
-      `• <a href="https://drive.google.com/drive/my-drive">🎵 Музыка канала: PROJECTS/${active}/04-MUSIC/</a>`,
-      `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox: PROJECTS/${active}/05-FLOW-INBOX/</a>`,
-      `• <a href="https://labs.google/flow">🎬 Google Flow Studio (Nano Banana / Veo 3.1)</a>`,
-      `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (логи и запуски)</a>`,
-      "",
-      "<i>Структура Drive: _SYSTEM/ (backups, shared-music, archive) и PROJECTS/&lt;канал&gt;/ (01-BRAND..05-FLOW-INBOX).</i>",
-    ].join("\n");
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: msg,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-    });
+    await sendFoldersMessage(env, chatId);
     return;
   }
 
@@ -207,13 +276,13 @@ async function handleCommand(env, ctx, chatId, text) {
       text: report,
       parse_mode: "HTML",
       reply_markup: {
-        inline_keyboard: [[{ text: "🔄 Обновить лимиты", callback_data: "show_limits:refresh" }]],
+        inline_keyboard: [[{ text: "🔄 Refresh", callback_data: "show_limits:refresh" }]],
       },
     });
     return;
   }
 
-  if (trimmed === "/vault" || trimmed === "📦 Хранилище") {
+  if (isKeyboardMatch(trimmed, "kb_vault") || trimmed === "/vault") {
     await sendVaultList(env, chatId);
     return;
   }
@@ -234,23 +303,7 @@ async function handleCommand(env, ctx, chatId, text) {
   }
 
   if (trimmed === "/status" || trimmed === "/morning" || trimmed === "📋 Статус" || trimmed === "☀️ Morning Page") {
-    const summary = await buildMorningPage(env);
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: summary,
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "📡 3 свежие темы", callback_data: "discover_signals:3" },
-            { text: "📊 Лимиты", callback_data: "show_limits:open" },
-          ],
-          [
-            { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
-            { text: "⬆️ Обновить OS (Drive)", callback_data: "os_update:run" },
-          ],
-        ],
-      },
-    });
+    await sendStatusMessage(env, chatId);
     return;
   }
 
@@ -276,7 +329,7 @@ async function handleCommand(env, ctx, chatId, text) {
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: "Неизвестная команда. Нажми /help, /brand, /signals или отправь /new <тема>.",
+    text: t(lang, "unknown_cmd"),
   });
 }
 
@@ -291,13 +344,41 @@ async function handleCallback(env, ctx, callbackQuery) {
   if (!action || !jobId) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
-      text: "Некорректная кнопка",
+      text: "Invalid button",
     });
     return;
   }
 
+  if (action === "sys_open") {
+    const lang = await getUiLang(env);
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id });
+    if (jobId === "brand") {
+      await handleBrandCommand(env, chatId, "/brand");
+    } else if (jobId === "sync_brands") {
+      await handleSyncBrandsCommand(env, chatId);
+    } else if (jobId === "status") {
+      await sendStatusMessage(env, chatId);
+    } else if (jobId === "yt_mode") {
+      await handleYtModeCommand(env, chatId, "/yt_mode");
+    } else if (jobId === "folders") {
+      await sendFoldersMessage(env, chatId);
+    } else if (jobId === "trash") {
+      await sendTrashList(env, chatId);
+    } else if (jobId === "lang") {
+      await handleLangCommand(env, chatId, "/lang");
+    } else if (jobId === "hide") {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: t(lang, "menu_hidden"),
+        parse_mode: "HTML",
+        reply_markup: { remove_keyboard: true },
+      });
+    }
+    return;
+  }
+
   if (action === "open_brand") {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "Каналы" });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id });
     await handleBrandCommand(env, chatId, "/brand");
     return;
   }
@@ -362,7 +443,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.1" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
@@ -502,13 +583,14 @@ export default {
       .bind(today, summary)
       .run();
     const chatId = String(env.TELEGRAM_CHAT_ID);
+    const lang = await getUiLang(env);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: summary,
       reply_markup: {
         inline_keyboard: [[
-          { text: "📈 Аналитика", callback_data: "analytics_open:dashboard" },
-          { text: "🔄 Ещё 3 свежие темы", callback_data: "discover_signals:3" },
+          { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
+          { text: t(lang, "btn_signals"), callback_data: "discover_signals:3" },
         ]],
       },
     });
