@@ -120,8 +120,9 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   ].join("\n");
 
   const attempts = [
-    { model: "gemini-3.8-flash", useSearch: true },
-    { model: "gemini-flash-latest", useSearch: true },
+    { model: "gemini-2.5-flash", useSearch: true },
+    { model: "gemini-2.5-flash", useSearch: false },
+    { model: "gemini-2.5-flash-lite", useSearch: false },
     { model: "gemini-flash-latest", useSearch: false },
     { model: "gemini-3.5-flash-lite", useSearch: false },
   ];
