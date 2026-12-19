@@ -6,6 +6,7 @@ import {
   PUBLISH_WORKFLOW,
   RENDER_WORKFLOW,
   dispatchWorkflow,
+  escapeHtml,
   formatKyivFromIso,
   nowIso,
   sendText,
@@ -98,6 +99,7 @@ export async function sendVaultList(env, chatId) {
             { text: "⏰ Запланировать", callback_data: `vault_sched_menu:${j.job_id}` },
           ],
           [
+            { text: "📱 Для TikTok", callback_data: `vault_tiktok_kit:${j.job_id}` },
             { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
           ],
         ],
@@ -203,6 +205,64 @@ export async function handleScheduleCommand(env, chatId, trimmed) {
     chatId,
     `⏰ Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев) и сохранён в Хранилище.`
   );
+}
+
+
+export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
+  let row = null;
+  try {
+    row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'pending_schedule_job'`).first();
+  } catch {}
+  const targetJobId = String(row?.value || "").trim();
+  if (!targetJobId) return false;
+
+  const nowKyiv = new Date(Date.now() + 2 * 3600 * 1000);
+  const curYear = nowKyiv.getUTCFullYear();
+  const todayStr = nowKyiv.toISOString().slice(0, 10);
+
+  let dateStr = "";
+  let timeStr = "";
+  const mTimeOnly = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  const mDm = trimmed.match(/^(\d{1,2})[.\/-](\d{1,2})(?:[.\/-](\d{4}))?\s+(\d{1,2}):(\d{2})$/);
+  const mIso = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})$/);
+
+  if (mTimeOnly) {
+    dateStr = todayStr;
+    timeStr = `${mTimeOnly[1].padStart(2, "0")}:${mTimeOnly[2]}`;
+  } else if (mDm) {
+    const dd = mDm[1].padStart(2, "0");
+    const mm = mDm[2].padStart(2, "0");
+    const yyyy = mDm[3] || String(curYear);
+    dateStr = `${yyyy}-${mm}-${dd}`;
+    timeStr = `${mDm[4].padStart(2, "0")}:${mDm[5]}`;
+  } else if (mIso) {
+    dateStr = `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
+    timeStr = `${mIso[4].padStart(2, "0")}:${mIso[5]}`;
+  } else {
+    return false;
+  }
+
+  const utcMs = Date.parse(`${dateStr}T${timeStr}:00+02:00`);
+  if (Number.isNaN(utcMs)) return false;
+
+  const job = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
+  await env.DB.prepare(`DELETE FROM settings WHERE key = 'pending_schedule_job'`).run();
+  if (!job) {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `Задача ${targetJobId} не найдена.`);
+    return true;
+  }
+  let meta = {};
+  try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
+  meta.scheduled_utc = new Date(utcMs).toISOString();
+  await env.DB.prepare(
+    `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+  ).bind(JSON.stringify(meta), targetJobId).run();
+  await sendText(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    `⏰ Готово! Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев).`
+  );
+  return true;
 }
 
 export async function handleFixVoiceCommand(env, chatId, trimmed) {
@@ -507,25 +567,85 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     return true;
   }
 
-  if (action === "vault_sched_menu") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Выбери время" });
-    const nowKyiv = new Date(Date.now() + 2 * 3600 * 1000);
-    const todayStr = nowKyiv.toISOString().slice(0, 10);
-    const tomorrowStr = new Date(nowKyiv.getTime() + 86400 * 1000).toISOString().slice(0, 10);
+  if (action === "vault_tiktok_kit") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let script = {};
+    let meta = {};
+    try { script = JSON.parse(existingJob.script_json || "{}"); } catch {}
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    const driveUrl = String(meta.tiktok_drive_url || meta.drive_url || "").trim();
+    const seo = String(script.tiktok_seo_caption || script.caption || "").trim();
+    const hashtags = (Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags : (Array.isArray(script.hashtags) ? script.hashtags : [])).join(" ").trim();
+    const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
+    const music = script.tiktok_music || {};
+    const track = String(music.track || "Спокойный инструментальный фон");
+    const vol = String(music.volume_pct || "10%");
+    const linkLine = driveUrl
+      ? `<b>1. 📥 Чистое видео без музыки:</b>\n<a href="${escapeHtml(driveUrl)}">Открыть файл на Google Диске</a>\n\n`
+      : "";
+    const stepCap = driveUrl ? "2" : "1";
+    const stepMus = driveUrl ? "3" : "2";
+    const kitHtml =
+      `📱 <b>TikTok Kit</b> (Job: <code>${escapeHtml(jobId)}</code>)\n\n` +
+      linkLine +
+      `<b>${stepCap}. Описание + хэштеги</b> <i>(нажми, чтобы скопировать)</i>:\n` +
+      `<pre>${escapeHtml(copyBlock || script.title || "")}</pre>\n\n` +
+      `<b>${stepMus}. 🎵 Музыка:</b> <code>${escapeHtml(track)}</code> (${escapeHtml(vol)})`;
+
+    meta.tiktok_kit_sent = true;
+    await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(JSON.stringify(meta), jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📱 TikTok Kit" });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `⏰ Выбери время публикации по Киеву для Job ${jobId}\n(или отправь вручную: /schedule ${jobId} ${tomorrowStr} 19:00):`,
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "Сегодня 19:00", callback_data: `vault_sched_set:${jobId}|${todayStr}|19:00` },
-            { text: "Завтра 09:00", callback_data: `vault_sched_set:${jobId}|${tomorrowStr}|09:00` },
-          ],
-          [
-            { text: "Завтра 19:00", callback_data: `vault_sched_set:${jobId}|${tomorrowStr}|19:00` },
-          ],
-        ],
-      },
+      text: kitHtml,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+    });
+    return true;
+  }
+
+  if (action === "vault_sched_menu") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Выбери время" });
+    const nowMs = Date.now();
+    const nowKyiv = new Date(nowMs + 2 * 3600 * 1000);
+    const todayStr = nowKyiv.toISOString().slice(0, 10);
+    const tomorrowStr = new Date(nowKyiv.getTime() + 86400 * 1000).toISOString().slice(0, 10);
+    const todaySlots = ["19:00", "19:30", "20:00"]
+      .filter((tStr) => Date.parse(`${todayStr}T${tStr}:00+02:00`) > nowMs)
+      .map((tStr) => ({ text: `Сегодня ${tStr}`, callback_data: `vault_sched_set:${jobId}|${todayStr}|${tStr}` }));
+    const tomorrowSlots = ["19:00", "19:30", "20:00"].map((tStr) => ({
+      text: `Завтра ${tStr}`,
+      callback_data: `vault_sched_set:${jobId}|${tomorrowStr}|${tStr}`,
+    }));
+    const rows = [];
+    if (todaySlots.length) rows.push(todaySlots);
+    rows.push(tomorrowSlots);
+    rows.push([{ text: "✏️ Ввести вручную", callback_data: `vault_sched_manual:${jobId}` }]);
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `⏰ Выбери время публикации по Киеву для Job <code>${escapeHtml(jobId)}</code>:`,
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: rows },
+    });
+    return true;
+  }
+
+  if (action === "vault_sched_manual") {
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('pending_schedule_job', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(jobId).run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Жду дату и время" });
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `✏️ Напиши дату и время по Киеву для <code>${escapeHtml(jobId)}</code> (без слэшей и команд):\n• <code>21.12 19:30</code> — на конкретный день\n• <code>20:30</code> — на сегодня`,
+      parse_mode: "HTML",
     });
     return true;
   }

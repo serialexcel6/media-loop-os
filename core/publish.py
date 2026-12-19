@@ -196,18 +196,21 @@ def main() -> int:
                 errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
 
         if only in ("all", "tiktok"):
-            try:
-                send_tiktok_publish_kit(
-                    bot_token=tg_token,
-                    chat_id=tg_chat,
-                    script=script,
-                    job_id=job_id,
-                    drive_url=tiktok_drive_url,
-                    is_carousel=False,
-                )
-                published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
-            except Exception as exc:
-                errors.append(("tt", f"TikTok Kit: {exc}"))
+            if only == "all" and video_meta.get("tiktok_kit_sent"):
+                published_targets.append("✅ TikTok: черновик уже подготовлен — можно публиковать!")
+            else:
+                try:
+                    send_tiktok_publish_kit(
+                        bot_token=tg_token,
+                        chat_id=tg_chat,
+                        script=script,
+                        job_id=job_id,
+                        drive_url=tiktok_drive_url,
+                        is_carousel=False,
+                    )
+                    published_targets.append("✅ TikTok Publish Kit (ссылка на Drive + SEO/музыка)")
+                except Exception as exc:
+                    errors.append(("tt", f"TikTok Kit: {exc}"))
 
     report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
     if published_targets:

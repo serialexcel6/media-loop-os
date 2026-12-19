@@ -30,6 +30,7 @@ import {
   sendIdeasList,
   sendTrashList,
   sendVaultList,
+  tryHandlePendingManualSchedule,
 } from "./vault.js";
 import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
 import {
@@ -333,6 +334,10 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (await tryHandlePendingManualSchedule(env, chatId, trimmed)) {
+    return;
+  }
+
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text: t(lang, "unknown_cmd"),
@@ -449,7 +454,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.4" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.9" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
