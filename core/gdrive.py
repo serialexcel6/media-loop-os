@@ -319,6 +319,14 @@ def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, st
     return list(res.get("files", []))
 
 
+def list_subfolders_in_folder(access_token: str, folder_id: str) -> list[dict[str, str]]:
+    """Lists direct child folders inside a Google Drive folder."""
+    q = f"'{folder_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+    params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType)", "pageSize": "100"})
+    res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{params}")
+    return list(res.get("files", []))
+
+
 def ensure_flow_inbox_folder(access_token: str, brand_slug: str, job_id: str) -> dict[str, str]:
     """Ensures MediaLoop-OS/03-SOURCES/flow-inbox/<job_id>/ exists for T5 Google Flow uploads."""
     tree = ensure_project_tree(access_token, brand_slug)
@@ -554,16 +562,15 @@ def sync_brands_from_drive(access_token: str) -> list[dict[str, Any]]:
     root_id = ensure_folder(access_token, PROJECT_ROOT_FOLDER)
     projects_id = ensure_folder(access_token, PROJECTS_FOLDER, parent_id=root_id)
     project_folders = [
-        f for f in list_files_in_folder(access_token, projects_id)
-        if f.get("mimeType") == "application/vnd.google-apps.folder"
-        and not str(f.get("name", "")).startswith("_")
+        f for f in list_subfolders_in_folder(access_token, projects_id)
+        if not str(f.get("name", "")).startswith("_")
     ]
     results: list[dict[str, Any]] = []
     for pf in project_folders:
         slug = str(pf["name"]).strip()
-        subfolders = list_files_in_folder(access_token, str(pf["id"]))
+        subfolders = list_subfolders_in_folder(access_token, str(pf["id"]))
         brand_folder = next(
-            (s for s in subfolders if s.get("mimeType") == "application/vnd.google-apps.folder" and s.get("name") == "01-BRAND"),
+            (s for s in subfolders if s.get("name") == "01-BRAND"),
             None,
         )
         if not brand_folder:
