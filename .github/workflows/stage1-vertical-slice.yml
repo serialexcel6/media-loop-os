@@ -20,7 +20,7 @@ on:
         required: false
         default: ""
       mode:
-        description: "pitch | render | remix_music | t5_kit | t5_assemble | full"
+        description: "pitch | render | remix_music | t5_kit | t5_assemble | sync_brands | full"
         required: false
         default: "full"
       tier:

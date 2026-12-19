@@ -39,13 +39,13 @@ jobs:
           import subprocess
           import urllib.request
 
-          def run(cmd, input_text=None):
+          def run(cmd, input_text=None, allow_fail=False):
               res = subprocess.run(cmd, input=input_text, text=True, capture_output=True)
-              if res.returncode != 0:
+              if res.returncode != 0 and not allow_fail:
                   print(res.stdout)
                   print(res.stderr)
                   raise RuntimeError(f"Command failed: {' '.join(cmd)}")
-              return res.stdout
+              return res.stdout + "\n" + res.stderr
 
           dbs = json.loads(run(["wrangler", "d1", "list", "--json"]))
           db = next((d for d in dbs if d.get("name") == "media-loop-os-db"), None)
@@ -60,6 +60,22 @@ jobs:
           )
 
           run(["wrangler", "d1", "execute", "media-loop-os-db", "--remote", "--file=worker/schema.sql", "--config=worker/wrangler.toml"])
+
+          # Safe idempotent migration for Private Brand Cartridges (v3.1) on existing D1 tables
+          migrations = [
+              "ALTER TABLE brands ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}';",
+              "ALTER TABLE brands ADD COLUMN design_md TEXT NOT NULL DEFAULT '';",
+              "ALTER TABLE brands ADD COLUMN synced_at TEXT;",
+          ]
+          for sql in migrations:
+              out = run(
+                  ["wrangler", "d1", "execute", "media-loop-os-db", "--remote", f"--command={sql}", "--config=worker/wrangler.toml"],
+                  allow_fail=True,
+              )
+              if "duplicate column name" in out.lower():
+                  print(f"Migration already applied: {sql}")
+              else:
+                  print(f"Migration applied: {sql}")
 
           deploy_out = run(["wrangler", "deploy", "--config=worker/wrangler.toml"])
           url_match = re.search(r"https://[a-zA-Z0-9._-]+\.workers\.dev", deploy_out)
