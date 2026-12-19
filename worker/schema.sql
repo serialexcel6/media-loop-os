@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
   language TEXT NOT NULL DEFAULT 'uk',
-  default_voice TEXT NOT NULL DEFAULT 'Charon',
+  default_voice TEXT NOT NULL DEFAULT 'Algenib',
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   job_id TEXT PRIMARY KEY,
   brand_slug TEXT NOT NULL,
   topic TEXT NOT NULL,
-  voice TEXT NOT NULL DEFAULT 'Charon',
+  voice TEXT NOT NULL DEFAULT 'Algenib',
   status TEXT NOT NULL DEFAULT 'queued',
   telegram_message_id INTEGER,
   script_json TEXT,
@@ -61,4 +61,12 @@ CREATE TABLE IF NOT EXISTS morning_pages (
 );
 
 INSERT OR IGNORE INTO brands (slug, display_name, language, default_voice)
-VALUES ('channel-01-uk', 'Channel 01 (UK)', 'uk', 'Charon');
+VALUES ('channel-01-uk', 'Channel 01 (UK)', 'uk', 'Algenib');
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+INSERT OR IGNORE INTO settings (key, value) VALUES ('youtube_privacy', 'unlisted');

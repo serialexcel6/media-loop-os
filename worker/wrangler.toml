@@ -6,11 +6,12 @@ compatibility_date = "2026-12-01"
 GITHUB_OWNER = "serialexcel6"
 GITHUB_REPO = "media-loop-os"
 DEFAULT_BRAND = "channel-01-uk"
-DEFAULT_VOICE = "Charon"
+DEFAULT_VOICE = "Algenib"
 
 [triggers]
-# 05:00 UTC = 07:00 Kyiv (EET) / 08:00 Kyiv (EEST)
-crons = ["0 5 * * *"]
+# */15 * * * * = check scheduled Vault publications every 15 minutes
+# 0 5 * * *    = 07:00 Kyiv (EET) / 08:00 Kyiv (EEST) Morning Page
+crons = ["*/15 * * * *", "0 5 * * *"]
 
 [[d1_databases]]
 binding = "DB"
