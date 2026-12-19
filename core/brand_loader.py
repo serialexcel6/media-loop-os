@@ -1,10 +1,15 @@
-"""Brand-agnostic Knowledge Layer loader (reads brands/<slug>/)."""
+"""Brand-agnostic Knowledge Layer loader (reads Private Brand Cartridge from Worker D1 API first, fallback to local brands/<slug>/)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+import os
 from pathlib import Path
 import re
+import urllib.error
+import urllib.request
+from typing import Any
 
 KNOWLEDGE_FILES = (
     "voice.md",
@@ -15,6 +20,7 @@ KNOWLEDGE_FILES = (
     "channels.yaml",
     "compliance.md",
     "reporting.md",
+    "design.md",
 )
 
 
@@ -24,9 +30,32 @@ class BrandKnowledge:
     language: str
     default_voice: str
     files: dict[str, str]
+    config: dict[str, Any] | None = None
 
     def as_prompt_context(self) -> str:
         sections: list[str] = []
+        if self.config:
+            cfg = self.config
+            lines = [
+                f"- **Brand:** {cfg.get('display_name', self.slug)} (`{self.slug}`)",
+                f"- **Language:** {cfg.get('language_name', self.language)}",
+                f"- **Niche:** {cfg.get('niche', '')}",
+                f"- **Editorial Persona:** {cfg.get('editorial_persona', '')}",
+                f"- **Tone:** {cfg.get('tone', '')}",
+                f"- **Hook Style:** {cfg.get('hook_style', '')}",
+            ]
+            if cfg.get("content_pillars"):
+                lines.append("- **Content Pillars:**\n" + "\n".join(f"  - {p}" for p in cfg["content_pillars"]))
+            if cfg.get("research_sources"):
+                lines.append("- **Research Sources:**\n" + "\n".join(f"  - {s}" for s in cfg["research_sources"]))
+            if cfg.get("forbidden_topics"):
+                lines.append(f"- **Forbidden Topics:** {cfg['forbidden_topics']}")
+            if cfg.get("forbidden_phrases"):
+                lines.append(f"- **Forbidden Phrases:** {cfg['forbidden_phrases']}")
+            if cfg.get("base_hashtags"):
+                lines.append(f"- **Base Hashtags:** {cfg['base_hashtags']}")
+            sections.append("### Brand Passport (Private Cartridge)\n" + "\n".join(lines))
+
         for filename in KNOWLEDGE_FILES:
             content = self.files.get(filename, "").strip()
             if content:
@@ -43,11 +72,62 @@ def _extract_field(text: str, field_name: str, default: str) -> str:
     return value if value and value.upper() != "TBD" else default
 
 
+def _fetch_brand_from_worker(brand_slug: str) -> dict[str, Any] | None:
+    worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
+    worker_secret = os.environ.get("WORKER_API_SECRET", "").strip()
+    if not (worker_url and worker_secret):
+        return None
+    req = urllib.request.Request(
+        f"{worker_url}/api/brands/{brand_slug}",
+        headers={
+            "X-Worker-Secret": worker_secret,
+            "User-Agent": "MediaLoopOS/3.1",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            brand = data.get("brand")
+            if isinstance(brand, dict) and brand.get("is_synced"):
+                return brand
+    except Exception as exc:
+        print(f"[brand_loader] Worker D1 lookup skipped ({exc}); using local fallback if present.", flush=True)
+    return None
+
+
 def load_brand(repo_root: Path, brand_slug: str) -> BrandKnowledge:
+    # 1. Primary: Private Brand Cartridge from Cloudflare D1 via Worker API (~150ms)
+    remote = _fetch_brand_from_worker(brand_slug)
+    if remote:
+        cfg = remote.get("raw_config") or {}
+        files = {k: "" for k in KNOWLEDGE_FILES}
+        if remote.get("design_md"):
+            files["design.md"] = str(remote["design_md"])
+        return BrandKnowledge(
+            slug=brand_slug,
+            language=str(remote.get("language") or cfg.get("language") or "en"),
+            default_voice=str(remote.get("default_voice") or cfg.get("default_voice") or "Algenib"),
+            files=files,
+            config={
+                "display_name": remote.get("display_name", brand_slug),
+                "language_name": remote.get("language_name", remote.get("language", "en")),
+                "niche": remote.get("niche", ""),
+                "editorial_persona": remote.get("editorial_persona", ""),
+                "tone": remote.get("tone", ""),
+                "hook_style": remote.get("hook_style", ""),
+                "content_pillars": remote.get("content_pillars", []),
+                "research_sources": remote.get("research_sources", []),
+                "forbidden_topics": remote.get("forbidden_topics", ""),
+                "forbidden_phrases": remote.get("forbidden_phrases", ""),
+                "base_hashtags": cfg.get("base_hashtags", ""),
+            },
+        )
+
+    # 2. Fallback: Local brands/<slug>/ folder (if running offline or before first /sync_brands)
     brand_dir = repo_root / "brands" / brand_slug
     if not brand_dir.is_dir():
-        raise FileNotFoundError(f"Brand directory not found: {brand_dir}")
-
+        brand_dir = repo_root / "brands" / "_template"
     files: dict[str, str] = {}
     for filename in KNOWLEDGE_FILES:
         file_path = brand_dir / filename
@@ -57,12 +137,15 @@ def load_brand(repo_root: Path, brand_slug: str) -> BrandKnowledge:
             files[filename] = ""
 
     voice_md = files.get("voice.md", "")
-    language = _extract_field(voice_md, "Content Language", "uk")
-    default_voice = _extract_field(voice_md, "Voice ID", "Charon")
+    language = _extract_field(voice_md, "Content Language", "uk" if brand_slug.endswith("-uk") else "en")
+    default_voice = _extract_field(voice_md, "Voice ID", "Algenib")
+    if default_voice == "Charon":
+        default_voice = "Algenib"
 
     return BrandKnowledge(
         slug=brand_slug,
         language=language,
         default_voice=default_voice,
         files=files,
+        config=None,
     )

@@ -23,7 +23,9 @@ from core.gdrive import (
     ensure_flow_inbox_folder,
     get_google_access_token,
     make_readable_basename,
+    download_brand_fonts,
     pick_and_download_drive_music,
+    sync_brands_from_drive,
     upload_carousel_folder,
     upload_job_bundle,
     upload_file_to_folder,
@@ -167,6 +169,32 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
     return script, wav_path, duration
 
 
+def _run_sync_brands() -> int:
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    g_token = get_google_access_token()
+    if not g_token:
+        raise RuntimeError("Missing Google OAuth token for sync_brands")
+    brands = sync_brands_from_drive(g_token)
+    if not brands:
+        if tg_token and tg_chat:
+            send_alert(tg_token, tg_chat, "⚠️ В папке MediaLoop-OS/PROJECTS/*/01-BRAND/ пока не найдено ни одного паспорта канала.")
+        return 0
+    res = _worker_api("/api/brands/sync", method="POST", payload={"brands": brands})
+    names = ", ".join(f"{b['display_name']} ({b['slug']})" for b in brands)
+    if tg_token and tg_chat:
+        if res and res.get("ok"):
+            send_alert(
+                tg_token,
+                tg_chat,
+                f"✅ Синхронизация завершена! Обновлено каналов в D1: {len(brands)}\n• {names}\n\nМожешь проверить через /brand или /signals.",
+            )
+        else:
+            send_alert(tg_token, tg_chat, "⚠️ Не удалось записать бренды в D1 (проверь WORKER_URL и WORKER_API_SECRET).")
+    print(f"[pipeline] Synced {len(brands)} brands to D1: {names}", flush=True)
+    return 0
+
+
 def _run_remix_music(job_id: str, out_dir: Path) -> int:
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -208,7 +236,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
         preferred_name=prev_track if keep_same else "",
     )
     if not new_music_path:
-        send_alert(tg_token, tg_chat, "⚠️ На Google Диске в MediaLoop-OS/03-SOURCES/music/ не найдено треков.")
+        send_alert(tg_token, tg_chat, "⚠️ На Google Диске в MediaLoop-OS/PROJECTS/<канал>/04-MUSIC/ и _SYSTEM/shared-music/ не найдено треков.")
         return 1
 
     duration = float(video_meta.get("duration") or 30.0)
@@ -486,7 +514,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -510,12 +538,22 @@ def main() -> int:
     if mode in ("t5_kit", "t5_assemble"):
         tier = "t5"
 
+    if mode == "sync_brands":
+        return _run_sync_brands()
     if mode == "remix_music":
         return _run_remix_music(job_id, out_dir)
     if mode == "repair":
         return _run_repair_video(job_id, repo_root, out_dir)
 
     brand = load_brand(repo_root, args.brand)
+    try:
+        _ftok = get_google_access_token()
+        if _ftok:
+            _fonts = download_brand_fonts(_ftok, args.brand, Path.home() / ".local" / "share" / "fonts")
+            if _fonts:
+                print(f"[pipeline] Loaded {len(_fonts)} custom brand fonts from Drive", flush=True)
+    except Exception as _fexc:
+        print(f"[pipeline] Custom brand font check skipped: {_fexc}", flush=True)
     voice_name = args.voice.strip() or brand.default_voice
     topic = args.topic.strip()
     print(f"[pipeline] Job {job_id} | mode={mode} | tier={tier} | brand={brand.slug} | voice={voice_name}", flush=True)
@@ -721,7 +759,7 @@ def main() -> int:
                 send_alert(
                     tg_token,
                     tg_chat,
-                    f"⚠️ В папке <code>MediaLoop-OS/03-SOURCES/flow-inbox/{job_id}/</code> пока нет файлов. Загрузи картинки/клипы из Google Flow и нажми «⚡ Собрать T5 из Drive» снова.",
+                    f"⚠️ В папке <code>MediaLoop-OS/PROJECTS/{args.brand}/05-FLOW-INBOX/{job_id}/</code> пока нет файлов. Загрузи картинки/клипы из Google Flow и нажми «⚡ Собрать T5 из Drive» снова.",
                     parse_mode="HTML",
                 )
                 return 1

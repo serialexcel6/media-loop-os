@@ -15,12 +15,15 @@ import uuid
 from typing import Any
 
 PROJECT_ROOT_FOLDER = "MediaLoop-OS"
+SYSTEM_FOLDER = "_SYSTEM"
+PROJECTS_FOLDER = "PROJECTS"
+SYSTEM_SUBFOLDERS = ("backups", "shared-music", "archive")
 PROJECT_SUBFOLDERS = (
-    "01-BACKUPS",
-    "02-MEDIA-MASTERS",
+    "01-BRAND",
+    "02-MASTERS",
     "03-SOURCES",
-    "04-DOCUMENTS",
-    "05-ARCHIVE",
+    "04-MUSIC",
+    "05-FLOW-INBOX",
 )
 
 
@@ -111,24 +114,34 @@ def ensure_folder(access_token: str, name: str, parent_id: str | None = None) ->
 
 
 def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
-    """Ensures MediaLoop-OS/01-BACKUPS..05-ARCHIVE + brand/YYYY-MM folders exist."""
+    """Ensures MediaLoop-OS/_SYSTEM/ and MediaLoop-OS/PROJECTS/<brand>/01-BRAND..05-FLOW-INBOX exist."""
     month_folder = datetime.now(timezone.utc).strftime("%Y-%m")
     root_id = ensure_folder(access_token, PROJECT_ROOT_FOLDER)
-    top_ids: dict[str, str] = {"root": root_id}
+    sys_root = ensure_folder(access_token, SYSTEM_FOLDER, parent_id=root_id)
+    proj_root = ensure_folder(access_token, PROJECTS_FOLDER, parent_id=root_id)
+    brand_proj = ensure_folder(access_token, brand_slug, parent_id=proj_root)
+
+    top_ids: dict[str, str] = {
+        "root": root_id,
+        "system_root": sys_root,
+        "projects_root": proj_root,
+        "project_root": brand_proj,
+    }
+    for name in SYSTEM_SUBFOLDERS:
+        top_ids[f"system_{name.replace('-', '_')}"] = ensure_folder(access_token, name, parent_id=sys_root)
     for name in PROJECT_SUBFOLDERS:
-        top_ids[name] = ensure_folder(access_token, name, parent_id=root_id)
+        top_ids[name] = ensure_folder(access_token, name, parent_id=brand_proj)
 
-    masters_brand = ensure_folder(access_token, brand_slug, parent_id=top_ids["02-MEDIA-MASTERS"])
-    top_ids["masters_month"] = ensure_folder(access_token, month_folder, parent_id=masters_brand)
+    top_ids["brand_root"] = top_ids["01-BRAND"]
+    top_ids["brand_fonts"] = ensure_folder(access_token, "fonts", parent_id=top_ids["01-BRAND"])
+    top_ids["masters_month"] = ensure_folder(access_token, month_folder, parent_id=top_ids["02-MASTERS"])
+    top_ids["sources_month"] = ensure_folder(access_token, month_folder, parent_id=top_ids["03-SOURCES"])
 
-    sources_brand = ensure_folder(access_token, brand_slug, parent_id=top_ids["03-SOURCES"])
-    top_ids["sources_month"] = ensure_folder(access_token, month_folder, parent_id=sources_brand)
-
-    music_root = ensure_folder(access_token, "music", parent_id=top_ids["03-SOURCES"])
+    music_root = top_ids["04-MUSIC"]
     top_ids["music_root"] = music_root
     for mood_name in ("dark", "calm", "tension"):
         top_ids[f"music_{mood_name}"] = ensure_folder(access_token, mood_name, parent_id=music_root)
-    top_ids["flow_inbox"] = ensure_folder(access_token, "flow-inbox", parent_id=top_ids["03-SOURCES"])
+    top_ids["flow_inbox"] = top_ids["05-FLOW-INBOX"]
     return top_ids
 
 
@@ -368,6 +381,7 @@ def pick_and_download_drive_music(
         tree["music_dark"],
         tree["music_calm"],
         tree["music_tension"],
+        tree["system_shared_music"],
     ]
     seen_ids: set[str] = set()
     candidates: list[dict[str, str]] = []
@@ -398,7 +412,7 @@ def pick_and_download_drive_music(
                 break
 
     if not candidates:
-        print("[gdrive] No music tracks found in MediaLoop-OS/03-SOURCES/music/ yet.", flush=True)
+        print("[gdrive] No music tracks found in PROJECTS/<brand>/04-MUSIC/ or _SYSTEM/shared-music/ yet.", flush=True)
         return None, ""
 
     filtered = [c for c in candidates if Path(str(c["name"])).stem != exclude_name] if exclude_name else candidates
@@ -452,4 +466,149 @@ def download_folder_media(access_token: str, folder_id: str, dest_dir: Path) -> 
         out_path = dest_dir / f"{safe}{ext}"
         download_file(access_token, str(f["id"]), out_path)
         downloaded.append(out_path)
+    return downloaded
+def export_google_doc_text(access_token: str, file_id: str, mime_type: str = "") -> str:
+    """Exports a Google Doc as text/plain, or downloads raw text for .md/.txt files."""
+    if mime_type == "application/vnd.google-apps.document":
+        url = f"https://www.googleapis.com/drive/v3/files/{file_id}/export?mimeType=text/plain"
+    else:
+        url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": "MediaLoopOS/3.1",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read().decode("utf-8", errors="replace").lstrip("\ufeff")
+
+
+def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
+    """Parses human-editable Google Doc 'Brand Passport' into a structured dict for Cloudflare D1."""
+    key_map = {
+        "brand slug": "slug",
+        "display name": "display_name",
+        "language": "language",
+        "language name": "language_name",
+        "timezone": "timezone",
+        "status": "status",
+        "niche": "niche",
+        "editorial persona": "editorial_persona",
+        "tone": "tone",
+        "hook style": "hook_style",
+        "forbidden topics": "forbidden_topics",
+        "forbidden phrases": "forbidden_phrases",
+        "default voice": "default_voice",
+        "alternate voice": "alternate_voice",
+        "voice pool male": "voice_pool_male",
+        "voice pool female": "voice_pool_female",
+        "default music volume": "default_music_volume",
+        "telegram secret key": "tg_channel_secret",
+        "youtube secret key": "yt_secret",
+        "youtube default privacy": "yt_default_privacy",
+        "tiktok mode": "tiktok_mode",
+        "base hashtags": "base_hashtags",
+    }
+    cfg: dict[str, Any] = {
+        "slug": fallback_slug,
+        "display_name": fallback_slug,
+        "language": "uk" if fallback_slug.endswith("-uk") else "en",
+        "default_voice": "Algenib",
+        "status": "active",
+        "content_pillars": [],
+        "research_sources": [],
+    }
+    current_list_key: str | None = None
+    for raw_line in (raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if "content pillars" in low or "рубрики" in low:
+            current_list_key = "content_pillars"
+            continue
+        if "research" in low and ("source" in low or "news" in low or "источник" in low):
+            current_list_key = "research_sources"
+            continue
+        if line.startswith("#") or re.match(r"^\d+\.\s+[A-ZА-Я]", line):
+            current_list_key = None
+            continue
+        if current_list_key and re.match(r"^[-•*]\s+", line):
+            item = re.sub(r"^[-•*]\s+", "", line).strip()
+            if item:
+                cfg[current_list_key].append(item)
+            continue
+        if ":" in line:
+            k, v = line.split(":", 1)
+            norm_k = re.sub(r"[*_`]+", "", k).strip().lower()
+            val = re.sub(r"^[*_`]+|[*_`]+$", "", v).strip()
+            if norm_k in key_map and val:
+                cfg[key_map[norm_k]] = val
+                current_list_key = None
+    return cfg
+
+
+def sync_brands_from_drive(access_token: str) -> list[dict[str, Any]]:
+    """Scans MediaLoop-OS/PROJECTS/*/01-BRAND/ and reads Brand Passport + Design Guide for each channel."""
+    root_id = ensure_folder(access_token, PROJECT_ROOT_FOLDER)
+    projects_id = ensure_folder(access_token, PROJECTS_FOLDER, parent_id=root_id)
+    project_folders = [
+        f for f in list_files_in_folder(access_token, projects_id)
+        if f.get("mimeType") == "application/vnd.google-apps.folder"
+        and not str(f.get("name", "")).startswith("_")
+    ]
+    results: list[dict[str, Any]] = []
+    for pf in project_folders:
+        slug = str(pf["name"]).strip()
+        subfolders = list_files_in_folder(access_token, str(pf["id"]))
+        brand_folder = next(
+            (s for s in subfolders if s.get("mimeType") == "application/vnd.google-apps.folder" and s.get("name") == "01-BRAND"),
+            None,
+        )
+        if not brand_folder:
+            continue
+        brand_files = list_files_in_folder(access_token, str(brand_folder["id"]))
+        passport_text = ""
+        design_text = ""
+        for bf in brand_files:
+            name_low = str(bf.get("name", "")).lower()
+            mime = str(bf.get("mimeType", ""))
+            if mime == "application/vnd.google-apps.folder":
+                continue
+            if "passport" in name_low or "profile" in name_low:
+                passport_text = export_google_doc_text(access_token, str(bf["id"]), mime)
+            elif "design" in name_low:
+                design_text = export_google_doc_text(access_token, str(bf["id"]), mime)
+        cfg = parse_brand_passport(passport_text, fallback_slug=slug)
+        results.append(
+            {
+                "slug": slug,
+                "display_name": cfg.get("display_name", slug),
+                "language": cfg.get("language", "en"),
+                "default_voice": cfg.get("default_voice", "Algenib"),
+                "status": cfg.get("status", "active"),
+                "config": cfg,
+                "design_md": design_text.strip(),
+            }
+        )
+    return results
+
+
+def download_brand_fonts(access_token: str, brand_slug: str, dest_dir: Path) -> list[Path]:
+    """Downloads custom .ttf / .otf fonts from PROJECTS/<brand>/01-BRAND/fonts/ into dest_dir."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    files = list_files_in_folder(access_token, tree["brand_fonts"])
+    font_files = [
+        f for f in files
+        if str(f.get("name", "")).lower().endswith((".ttf", ".otf"))
+    ]
+    downloaded: list[Path] = []
+    if not font_files:
+        return downloaded
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for ff in font_files:
+        dest = dest_dir / sanitize_filename(str(ff["name"]), fallback="brand_font.ttf")
+        download_file(access_token, str(ff["id"]), dest)
+        downloaded.append(dest)
     return downloaded
