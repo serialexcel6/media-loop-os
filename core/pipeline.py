@@ -176,7 +176,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
 
     brand_slug = str(job.get("brand_slug") or "channel-01-uk")
     topic = str(job.get("topic") or "")
-    voice_name = str(job.get("voice") or "Charon")
+    voice_name = str(job.get("voice") or "Algenib")
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
 
@@ -265,7 +265,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
 
     brand_slug = str(job.get("brand_slug") or "channel-01-uk")
     topic = str(job.get("topic") or "")
-    voice_name = str(job.get("voice") or "Charon")
+    voice_name = str(job.get("voice") or "Algenib")
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
     brand = load_brand(repo_root, brand_slug)
@@ -402,6 +402,8 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["audio_file_id"] = audio_file_id
     qa_info["scenes_folder_id"] = scenes_folder_id
     qa_info["voice_label"] = voice_display_label(voice_name)
+    qa_info["tts_calls"] = int(video_meta.get("tts_calls") or 1) + (1 if (repair_voice_name or repair_voice_style) else 0)
+    qa_info["flux_calls"] = int(video_meta.get("flux_calls") or len(scene_media)) + (1 if repair_scene_idx > 0 else 0)
     qa_info["repair_scene_idx"] = 0
     qa_info["repair_voice_name"] = ""
     qa_info["repair_voice_style"] = ""
@@ -753,6 +755,8 @@ def main() -> int:
     qa_info["scene_count"] = len(scene_media)
     qa_info["music_volume_pct"] = 8
     qa_info["voice_label"] = voice_display_label(voice_name)
+    qa_info["tts_calls"] = 1
+    qa_info["flux_calls"] = 0 if tier == "t5" else len(scene_media)
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:

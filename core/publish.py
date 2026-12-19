@@ -6,6 +6,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -42,6 +44,31 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         raise RuntimeError(f"Worker API HTTP {exc.code}: {body[:400]}") from exc
 
 
+
+def _ensure_telegram_size_limit(video_path: Path, max_mb: float = 48.0) -> Path:
+    """Ensures video is under Telegram Bot API's 50 MB limit by transcoding a compact copy if needed."""
+    size_mb = video_path.stat().st_size / (1024 * 1024)
+    if size_mb <= max_mb:
+        return video_path
+    if not shutil.which("ffmpeg"):
+        print(f"[publish] Warning: {video_path.name} is {size_mb:.1f} MB (>48 MB) and ffmpeg not found.", flush=True)
+        return video_path
+    compact_path = video_path.with_name(f"{video_path.stem}_tg48mb.mp4")
+    print(f"[publish] Compressing {video_path.name} ({size_mb:.1f} MB -> <48 MB) for Telegram...", flush=True)
+    cmd = [
+        "ffmpeg", "-y", "-i", str(video_path),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+        "-maxrate", "4M", "-bufsize", "8M",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(compact_path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True)
+    new_mb = compact_path.stat().st_size / (1024 * 1024)
+    print(f"[publish] Telegram compact video ready: {new_mb:.1f} MB", flush=True)
+    return compact_path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Publish approved MediaLoop OS job.")
     parser.add_argument("--job-id", required=True, help="Approved job ID from D1")
@@ -58,7 +85,15 @@ def main() -> int:
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     tg_channel = os.environ.get("TG_CHANNEL_ID", "").strip()
-    yt_privacy = os.environ.get("YOUTUBE_PRIVACY_STATUS", "unlisted").strip() or "unlisted"
+    yt_privacy = os.environ.get("YOUTUBE_PRIVACY_STATUS", "").strip().lower()
+    if yt_privacy not in ("public", "unlisted"):
+        try:
+            st = _worker_request("GET", "/api/settings/youtube_privacy")
+            yt_privacy = str(st.get("youtube_privacy") or "unlisted").strip().lower()
+        except Exception:
+            yt_privacy = "unlisted"
+    if yt_privacy not in ("public", "unlisted"):
+        yt_privacy = "unlisted"
 
     job = _worker_request("GET", f"/api/jobs/{job_id}")
     script = json.loads(job.get("script_json") or "{}")
@@ -127,7 +162,8 @@ def main() -> int:
             if tg_channel and master_mp4:
                 try:
                     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
-                    pub_resp = publish_video_to_channel(tg_token, tg_channel, master_mp4, tg_caption)
+                    tg_video = _ensure_telegram_size_limit(master_mp4)
+                    pub_resp = publish_video_to_channel(tg_token, tg_channel, tg_video, tg_caption)
                     if pub_resp.get("ok"):
                         published_targets.append(f"✅ Telegram-канал ({tg_channel})")
                     else:
