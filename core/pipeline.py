@@ -12,6 +12,7 @@ import struct
 import sys
 import urllib.error
 import urllib.request
+from typing import Any
 import wave
 
 from core.brand_loader import load_brand
@@ -180,7 +181,7 @@ def _run_sync_brands() -> int:
         if tg_token and tg_chat:
             send_alert(tg_token, tg_chat, "⚠️ В папке MediaLoop-OS/PROJECTS/*/01-BRAND/ пока не найдено ни одного паспорта канала.")
         return 0
-    res = _worker_api("/api/brands/sync", method="POST", payload={"brands": brands})
+    res = _worker_request("POST", "/api/brands/sync", {"brands": brands})
     names = ", ".join(f"{b['display_name']} ({b['slug']})" for b in brands)
     if tg_token and tg_chat:
         if res and res.get("ok"):
@@ -431,7 +432,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["scenes_folder_id"] = scenes_folder_id
     qa_info["voice_label"] = voice_display_label(voice_name)
     qa_info["tts_calls"] = int(video_meta.get("tts_calls") or 1) + (1 if (repair_voice_name or repair_voice_style) else 0)
-    qa_info["flux_calls"] = int(video_meta.get("flux_calls") or len(scene_media)) + (1 if repair_scene_idx > 0 else 0)
+    qa_info["flux_calls"] = int(video_meta.get("flux_calls") or len(scene_media)) + (1 if int(video_meta.get("repair_scene_idx") or 0) > 0 else 0)
     qa_info["repair_scene_idx"] = 0
     qa_info["repair_voice_name"] = ""
     qa_info["repair_voice_style"] = ""

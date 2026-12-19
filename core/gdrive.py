@@ -196,7 +196,7 @@ def upload_job_bundle(
     script_json: Path | None = None,
     scene_files: list[Path] | None = None,
 ) -> dict[str, str]:
-    """Uploads master MP4 to 02-MEDIA-MASTERS and sources (.wav, .ass, .json) to 03-SOURCES."""
+    """Uploads master MP4 to PROJECTS/<brand>/02-MASTERS and sources (.wav, .ass, .json) to 03-SOURCES."""
     tree = ensure_project_tree(access_token, brand_slug)
     base = make_readable_basename(title, job_id)
     proj_folder = make_project_folder_name(title, job_id)
@@ -264,7 +264,7 @@ def upload_carousel_folder(
     slide_paths: list[Path],
     script_json: Path | None = None,
 ) -> dict[str, Any]:
-    """Creates a dedicated Carousel folder in 02-MEDIA-MASTERS and uploads all slide PNGs."""
+    """Creates a dedicated Carousel folder in PROJECTS/<brand>/02-MASTERS and uploads all slide PNGs."""
     tree = ensure_project_tree(access_token, brand_slug)
     base = make_readable_basename(title, job_id)
     folder_id = ensure_folder(access_token, f"{base} [Carousel]", parent_id=tree["masters_month"])
@@ -328,7 +328,7 @@ def list_subfolders_in_folder(access_token: str, folder_id: str) -> list[dict[st
 
 
 def ensure_flow_inbox_folder(access_token: str, brand_slug: str, job_id: str) -> dict[str, str]:
-    """Ensures MediaLoop-OS/03-SOURCES/flow-inbox/<job_id>/ exists for T5 Google Flow uploads."""
+    """Ensures MediaLoop-OS/PROJECTS/<brand>/05-FLOW-INBOX/<job_id>/ exists for T5 Google Flow uploads."""
     tree = ensure_project_tree(access_token, brand_slug)
     job_folder_id = ensure_folder(access_token, job_id, parent_id=tree["flow_inbox"])
     return {
@@ -441,7 +441,7 @@ def upload_single_master(
     job_id: str,
     master_mp4: Path,
 ) -> dict[str, str]:
-    """Uploads an updated music master MP4 to 02-MEDIA-MASTERS/<brand>/<YYYY-MM>/."""
+    """Uploads an updated music master MP4 to PROJECTS/<brand>/02-MASTERS/<brand>/<YYYY-MM>/."""
     tree = ensure_project_tree(access_token, brand_slug)
     base = make_readable_basename(title, job_id)
     proj_folder = make_project_folder_name(title, job_id)
@@ -478,7 +478,7 @@ def download_folder_media(access_token: str, folder_id: str, dest_dir: Path) -> 
 def export_google_doc_text(access_token: str, file_id: str, mime_type: str = "") -> str:
     """Exports a Google Doc as text/plain, or downloads raw text for .md/.txt files."""
     if mime_type == "application/vnd.google-apps.document":
-        url = f"https://www.googleapis.com/drive/v3/files/{file_id}/export?mimeType=text/plain"
+        url = f"https://www.googleapis.com/drive/v3/files/{file_id}/export?mimeType=text%2Fplain"
     else:
         url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
     req = urllib.request.Request(
