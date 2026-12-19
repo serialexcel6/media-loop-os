@@ -9,9 +9,9 @@ DEFAULT_BRAND = "default"
 DEFAULT_VOICE = "Algenib"
 
 [triggers]
-# */15 * * * * = check scheduled Vault publications every 15 minutes
+# */5 * * * *  = check scheduled Vault publications every 5 minutes
 # 0 5 * * *    = 07:00 Kyiv (EET) / 08:00 Kyiv (EEST) Morning Page
-crons = ["*/15 * * * *", "0 5 * * *"]
+crons = ["*/5 * * * *", "0 5 * * *"]
 
 [[d1_databases]]
 binding = "DB"

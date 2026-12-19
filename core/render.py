@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import array
 import json
+import math
 import random
 import shutil
 from pathlib import Path
@@ -398,6 +400,65 @@ def pick_background_music(repo_root: Path, mood: str = "dark") -> tuple[Path | N
     return chosen, chosen.stem
 
 
+
+def _pick_best_music_offset(bg_music: Path, target_duration: float) -> float:
+    """Scans track energy via 8kHz mono PCM and picks the richest, most stable segment (skipping quiet intros/outros)."""
+    try:
+        cmd = [
+            "ffmpeg", "-v", "error", "-i", str(bg_music),
+            "-ac", "1", "-ar", "8000", "-f", "s16le", "-",
+        ]
+        res = subprocess.run(cmd, check=True, capture_output=True, timeout=20)
+        samples = array.array("h")
+        samples.frombytes(res.stdout)
+        sr = 8000
+        total_secs = len(samples) // sr
+        win_len = max(5, int(math.ceil(target_duration)))
+        if total_secs <= win_len + 4:
+            return 0.0
+
+        # Compute 1-second RMS energy curve (0.0 .. 1.0)
+        energies = []
+        for sec in range(total_secs):
+            chunk = samples[sec * sr : (sec + 1) * sr]
+            if not chunk:
+                energies.append(0.0)
+                continue
+            sq_sum = sum(x * x for x in chunk)
+            energies.append(math.sqrt(sq_sum / len(chunk)) / 32768.0)
+
+        sorted_e = sorted(energies)
+        median_e = sorted_e[len(sorted_e) // 2] if sorted_e else 0.01
+        max_start = max(0, total_secs - win_len - 1)
+        # Prefer skipping the very first 2s fade-in if track is long enough
+        min_start = 2 if max_start >= 6 else 0
+
+        best_start = min_start
+        best_score = -1e9
+        for s in range(min_start, max_start + 1):
+            window = energies[s : s + win_len]
+            mean_e = sum(window) / len(window)
+            var_e = sum((e - mean_e) ** 2 for e in window) / len(window)
+            std_e = math.sqrt(var_e)
+            start_e = sum(window[:2]) / min(2, len(window))
+            # Reward rich main motif, penalize sudden chaotic drops/spikes and dead-silent starts
+            silent_penalty = 0.25 if start_e < (median_e * 0.35) else 0.0
+            score = mean_e - (0.35 * std_e) + (0.15 * start_e) - silent_penalty
+            if score > best_score:
+                best_score = score
+                best_start = s
+
+        print(
+            f"[render] Smart music segment: {bg_music.name} -> start={best_start}s "
+            f"(track={total_secs}s, need={win_len}s)",
+            flush=True,
+        )
+        return float(best_start)
+    except Exception as exc:
+        print(f"[render] Smart music offset fallback to 0s: {exc}", flush=True)
+        return 0.0
+
+
 def mix_background_music(
     clean_mp4: Path,
     bg_music: Path,
@@ -406,24 +467,26 @@ def mix_background_music(
     music_only: bool = False,
     music_volume: float | None = None,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with background music: uniform 10% volume (user rule)."""
+    """Remuxes video (-c:v copy, <1s) with smart music segment selection, loudness normalization & sidechain ducking."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
-    fade_out_start = max(0.2, total_dur - 1.0)
-    vol = music_volume if music_volume is not None else (0.10 if music_only else 0.10)
+    fade_out_start = max(0.2, total_dur - 1.2)
+    vol = music_volume if music_volume is not None else 0.10
     vol = max(0.01, min(0.80, float(vol)))
+    start_sec = _pick_best_music_offset(bg_music, total_dur)
+    trim_expr = f"atrim=start={start_sec:.2f}:duration={total_dur:.2f},asetpts=PTS-STARTPTS"
 
     if music_only:
         filter_complex = (
-            f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-            f"volume={vol:.3f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0,"
+            f"[1:a]{trim_expr},loudnorm=I=-16:TP=-2:LRA=11,"
+            f"volume={vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2,"
             f"alimiter=limit=0.95[aout]"
         )
     else:
         filter_complex = (
             f"[0:a]asplit=2[voice_main][voice_sc];"
-            f"[1:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-            f"volume={vol:.3f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_start:.2f}:d=1.0[bg_pre];"
-            f"[bg_pre][voice_sc]sidechaincompress=threshold=0.05:ratio=2.4:attack=25:release=350[bg_ducked];"
+            f"[1:a]{trim_expr},loudnorm=I=-16:TP=-2:LRA=11,"
+            f"volume={vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2[bg_pre];"
+            f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=20:release=320[bg_ducked];"
             f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
             f"alimiter=limit=0.95[aout]"
         )

@@ -264,7 +264,8 @@ export async function runScheduledPublications(env) {
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
     if (!meta.scheduled_utc) continue;
     const targetMs = Date.parse(meta.scheduled_utc);
-    if (Number.isNaN(targetMs) || targetMs > nowMs) continue;
+    // +60s grace buffer prevents Cloudflare cron jitter (e.g. 19:29:59.9) from skipping an exact-minute slot
+    if (Number.isNaN(targetMs) || targetMs > nowMs + 60_000) continue;
 
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: j.job_id,
@@ -278,6 +279,12 @@ export async function runScheduledPublications(env) {
         env.TELEGRAM_BOT_TOKEN,
         String(env.TELEGRAM_CHAT_ID),
         `⏰ Авто-публикация по расписанию запущена (Job: ${j.job_id})!`
+      );
+    } else {
+      await sendText(
+        env.TELEGRAM_BOT_TOKEN,
+        String(env.TELEGRAM_CHAT_ID),
+        `⚠️ Не удалось запустить авто-публикацию (Job: ${j.job_id}): ${dispatch.error || "unknown error"}`
       );
     }
   }
