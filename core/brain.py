@@ -150,7 +150,7 @@ Return ONLY valid JSON with this exact schema:
     {{
       "on_screen_text": "Punchy kinetic caption for screen (max 9 words, {brand.language})",
       "narration": "Natural spoken sentence for TTS voiceover ({brand.language})",
-      "visual_prompt": "Detailed cinematic English image/video prompt for this specific beat (symbolic neo-noir psychology visual, lighting, subject, framing; STRICTLY NO clocks, watches, stopwatches, dials, numbers, screens, books with text, or letters)"
+      "visual_prompt": "Detailed cinematic English image/video prompt tailored freshly to THIS specific topic and beat (choose authentic setting, era, color palette, lighting, subject, and framing that fit the topic—never default to generic dark noir; STRICTLY NO clocks, watches, stopwatches, dials, numbers, screens, books with text, or letters)"
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
@@ -160,7 +160,7 @@ Return ONLY valid JSON with this exact schema:
   "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
     "gender": "male | female",
-    "voice_style": "English delivery direction (e.g., deep, slow, restrained dark cinematic documentary narrator; never cheerful or upbeat)"
+    "voice_style": "English delivery direction tailored from scratch to THIS specific topic and brand voice.md (specify exact pace, emotion, suspense, warmth, or intensity that fits THIS story)"
   }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
@@ -224,10 +224,10 @@ Return ONLY valid JSON with this exact schema:
   "viewer_value": "1 specific, concrete psychological shift or practical takeaway in {brand.language}",
   "research_basis": "1-2 sentences in {brand.language} naming the real psychological mechanism, cognitive bias, or study",
   "visual_bible": {{
-    "world": "One unified visual setting/universe shared across ALL scenes (never random disconnected stock metaphors)",
-    "protagonist_or_motif": "Recurring human silhouette/character or symbolic visual anchor appearing throughout the film",
-    "color_palette": "Strict cohesive 2-3 color film palette (e.g. deep slate blue, wet obsidian, warm tungsten amber)",
-    "lighting_and_lens": "Consistent cinematography look (e.g. 35mm anamorphic, chiaroscuro rim light, shallow DOF, fine film grain)"
+    "world": "A FRESH, topic-specific visual universe invented from scratch for THIS exact script (choose the authentic era, geography, architecture, nature, or interior that truly belongs to this topic—NEVER default to generic brutalist concrete or dark tunnels)",
+    "protagonist_or_motif": "A topic-native recurring character, pair of hands, or symbolic visual anchor tailored to THIS story (vary age, gender, attire, or use non-human/environmental storytelling when it fits better—NEVER default to a generic man in a dark coat)",
+    "color_palette": "A fresh, cohesive 2-3 color palette chosen specifically for THIS topic's mood (e.g., daylight forest greens & parchment, sunlit terracotta & ivory, crisp winter daylight, warm library oak & gold, muted urban rain, or dark moody tones ONLY if the topic genuinely calls for darkness)",
+    "lighting_and_lens": "Topic-appropriate cinematography, lighting, and lens style (e.g., soft natural daylight, golden-hour documentary, crisp studio macro, handheld realism, or moody evening light—match the story, never force one fixed preset)"
   }},
   "key_points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"],
   "carousel_slides": [
@@ -252,7 +252,7 @@ Return ONLY valid JSON with this exact schema:
   "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
     "gender": "male | female",
-    "voice_style": "English delivery direction (e.g., deep, slow, restrained dark cinematic documentary narrator; never cheerful or upbeat)"
+    "voice_style": "English delivery direction tailored from scratch to THIS specific topic and brand voice.md (specify exact pace, emotion, suspense, warmth, or intensity that fits THIS story)"
   }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real ambient/cinematic track)",
@@ -272,8 +272,8 @@ STRICT CINEMA RULES:
    - Act 2 (Beats 3–5): Hidden psychological mechanism — deeper, measured sentences (12–18 words each).
    - Act 3 (Beats 6–8): Visceral real-life scene / emotional climax.
    - Act 4 (Beats 9–10): Paradigm shift + save-worthy closing line.
-2. VISUAL & WARDROBE CONTINUITY (CRITICAL): Every single `visual_prompt` MUST belong to the SAME `visual_bible` world, palette, and lighting so all shots feel like one continuous film — NEVER mix unrelated metaphors (no random brain diagram + mountain + chess board collage). Whenever a human/figure/silhouette appears in ANY shot, explicitly repeat the SAME protagonist gender and exact clothing from `visual_bible.protagonist_or_motif` (e.g., 'wearing a dark oversized cashmere coat') — NEVER bare chest / shirtless torso or mismatched outfits.
-2b. ADAPTIVE VOICE CASTING (`voice_cast`): Choose the best narrator gender & studio voice for this exact topic and protagonist — Male: `Algenib` (deep gravelly noir for power/dark truth), `Orus` (firm serious tension for manipulation/conflict), `Enceladus` (quiet breathy late-night calm); Female: `Kore` (cold sharp authority for boundaries/power), `Gacrux` (mature grounded psychological depth), `Despina` (velvet intimate reflection). ALWAYS write a dark, slow, restrained documentary `voice_style` — NEVER cheerful, energetic, or upbeat.
+2. FRESH VISUAL WORLD PER VIDEO + WITHIN-VIDEO CONTINUITY (CRITICAL): Invent a completely fresh visual world, setting, color palette, and lighting tailored to THIS exact topic (do NOT recycle generic neo-noir, brutalist concrete, blue-amber lighting, or black coats across unrelated topics). Within THIS single video, every `visual_prompt` MUST stay faithful to this script's own `visual_bible` so all shots feel like one cohesive film — NEVER mix unrelated metaphors. If a human character appears across multiple shots in this video, repeat their exact appearance and clothing from this script's `visual_bible.protagonist_or_motif` consistently (never shirtless/bare chest or sudden outfit swaps).
+2b. ADAPTIVE VOICE & MOOD CASTING (`voice_cast`): Choose the best narrator gender, studio voice, and emotional delivery purely for THIS exact topic and the brand's `voice.md` — Male: `Algenib` (deep resonant), `Orus` (firm articulate), `Enceladus` (soft intimate); Female: `Kore` (clear confident), `Gacrux` (mature grounded), `Despina` (smooth warm). Tailor `voice_style` from scratch to THIS story's true mood (whether suspenseful, warm, curious, light, contemplative, or intense—never force a gloomy tone on a light or warm topic).
 3. SHOT VARIETY: Alternate `shot_type` across consecutive beats (e.g., Close-Up -> Wide -> ECU Macro -> Medium) to sustain visual tension.
 4. SMART FLOW BUDGET: Assign `"flow_tool": "VEO_3_1"` to EXACTLY 2 or 3 hero shots (Shot 1 Hook + main Climax shot + optional final shot), and `"NANO_BANANA"` to the remaining 5–7 shots.
 5. NO TEXT/CLOCKS: NEVER depict clocks, watches, stopwatches, dials, calendars, signs, phone screens, or any object with numbers or letters.

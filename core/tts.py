@@ -27,8 +27,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
         "tag": "♂",
         "character": "Gravelly, deep noir narrator",
         "default_style": (
-            "deep, low-pitched, calm, restrained dark cinematic documentary narrator; "
-            "slow deliberate pacing with weighty pauses, serious and slightly gravelly, zero cheerfulness"
+            "deep, low-pitched, resonant cinematic narrator; deliberate pacing with natural pauses"
         ),
     },
     "Orus": {
@@ -36,8 +35,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
         "tag": "♂",
         "character": "Firm, serious analytical tension",
         "default_style": (
-            "firm, controlled, serious documentary voice; steady low register, "
-            "subtle psychological tension, crisp pauses, strictly unhurried and never upbeat"
+            "firm, controlled, articulate narrator; steady register with crisp natural pauses"
         ),
     },
     "Enceladus": {
@@ -45,8 +43,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
         "tag": "♂",
         "character": "Breathy, quiet late-night intimate",
         "default_style": (
-            "quiet, intimate, breathy late-night monologue; soft low pitch, slow contemplative pace, "
-            "reflective and somber, never cheerful or commercial"
+            "soft, intimate, breathy storytelling voice; warm contemplative pace and natural warmth"
         ),
     },
     # Female voices
@@ -55,8 +52,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
         "tag": "♀",
         "character": "Firm, cold, sharp authority",
         "default_style": (
-            "cool, firm, composed cinematic female narrator; low controlled register, "
-            "measured slow cadence with sharp intellectual weight, serious and restrained, zero cheerfulness"
+            "clear, composed, confident female narrator; controlled cadence and natural expressiveness"
         ),
     },
     "Gacrux": {
@@ -64,8 +60,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
         "tag": "♀",
         "character": "Mature, deep psychological calm",
         "default_style": (
-            "mature, grounded, deeply calm documentary female voice; slow thoughtful pacing, "
-            "quiet authority, melancholic depth, never upbeat or promotional"
+            "mature, grounded, calm female documentary voice; thoughtful natural pacing"
         ),
     },
     "Despina": {
@@ -73,8 +68,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
         "tag": "♀",
         "character": "Smooth, velvet, intimate reflection",
         "default_style": (
-            "smooth, velvet, hushed late-night female voice; intimate and calm, slow deliberate delivery, "
-            "subtle emotional gravity, zero cheerfulness"
+            "smooth, velvet, warm female voice; intimate storytelling delivery"
         ),
     },
 }
@@ -149,15 +143,15 @@ def resolve_voice_and_style(
     else:
         chosen = normalize_voice_name(fallback_voice, fallback="Algenib")
 
-    # Resolve style direction (never cheerful/upbeat)
+    # Resolve style direction purely from user override -> script's per-video voice_cast -> neutral voice default
     base_style = CINEMA_VOICES.get(chosen, {}).get(
         "default_style",
-        "deep, calm, restrained dark cinematic documentary narrator; slow deliberate pace, serious, zero cheerfulness",
+        "natural, clear, expressive documentary narrator matching the exact mood and pacing of the script",
     )
     if style_override.strip():
-        style = f"{style_override.strip()}. Strict tone: dark cinematic documentary, never cheerful or upbeat."
+        style = style_override.strip()
     elif str(cast.get("voice_style") or "").strip():
-        style = f"{str(cast.get('voice_style')).strip()}. Never cheerful, never upbeat, never commercial."
+        style = str(cast.get("voice_style")).strip()
     else:
         style = base_style
 
@@ -415,7 +409,7 @@ def synthesize_voiceover(
     effective_voice = normalize_voice_name(voice_name, fallback="Algenib")
     effective_style = voice_style.strip() or CINEMA_VOICES.get(effective_voice, {}).get(
         "default_style",
-        "deep, calm, restrained dark cinematic documentary narrator; slow deliberate pace, serious, zero cheerfulness",
+        "natural, clear, expressive narrator matching the exact mood and pacing of the script",
     )
 
     last_error: Exception | None = None

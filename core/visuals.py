@@ -13,11 +13,10 @@ from typing import Any
 
 CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
-STYLE_LOCK_SUFFIX = (
-    ", vertical 9:16 cinematic neo-noir editorial photography, moody dark slate blue and subtle warm amber rim light, "
-    "atmospheric depth, shallow depth of field, 35mm film aesthetic, ultra clean minimalist composition, "
-    "no text, no letters, no numbers, no clocks, no watches, no stopwatches, no dials, no screens with text, "
-    "no watermark, no logos, no distorted hands, no cluttered crowds"
+QUALITY_GUARD_SUFFIX = (
+    ", vertical 9:16 high-craft editorial cinematography, rich authentic lighting and texture, "
+    "clean composition, no text, no letters, no numbers, no clocks, no watches, no stopwatches, "
+    "no dials, no screens with text, no watermark, no logos, no distorted hands"
 )
 
 
@@ -30,7 +29,7 @@ def _generate_cf_flux_image(
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_IMAGE_MODEL}"
     payload = json.dumps(
         {
-            "prompt": f"{prompt.strip()[:380]}{STYLE_LOCK_SUFFIX}",
+            "prompt": f"{prompt.strip()[:520]}{QUALITY_GUARD_SUFFIX}",
             "steps": 4,
         }
     ).encode("utf-8")
@@ -89,8 +88,7 @@ def generate_scene_images(
         prompt = str(beat.get("visual_prompt") or "").strip()
         if not prompt:
             prompt = (
-                f"Atmospheric symbolic minimalist scene representing human psychology and focus, "
-                f"scene {idx}, quiet moody urban night interior with soft light beam"
+                f"Cinematic editorial scene illustrating the topic, scene {idx}, authentic atmosphere and natural framing"
             )
         out_path = scenes_dir / f"scene_{idx:02d}.jpg"
         for attempt in range(2):
