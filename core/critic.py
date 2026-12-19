@@ -14,27 +14,34 @@ from typing import Any
 import urllib.request
 
 
-def _gemini_json(api_key: str, prompt: str, model: str = "gemini-2.5-flash") -> dict[str, Any]:
-    body = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.25,
-            "responseMimeType": "application/json",
-        },
-    }
-    req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "MediaLoopOS/4.6"},
-    )
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    raw = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")
-    raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
-    s, e = raw.find("{"), raw.rfind("}")
-    if s != -1 and e > s:
-        raw = raw[s : e + 1]
-    return json.loads(raw)
+def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
+    models = [model] if model else ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    last_err: Exception | None = None
+    for m in models:
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.25,
+                "responseMimeType": "application/json",
+            },
+        }
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "MediaLoopOS/4.6"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")
+            raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
+            s, e = raw.find("{"), raw.rfind("}")
+            if s != -1 and e > s:
+                raw = raw[s : e + 1]
+            return json.loads(raw)
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"All critic models failed: {last_err}")
 
 
 def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any) -> dict[str, Any]:

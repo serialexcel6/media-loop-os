@@ -97,10 +97,17 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
 
     chain: list[tuple[str, bool]] = []
     if prefer_pro:
-        chain.append(("gemini-2.5-pro", allow_search))
-    chain.append(("gemini-2.5-flash", allow_search))
+        chain.append(("gemini-4-hydrogen", allow_search))
+        chain.append(("gemini-3.8-flash", allow_search))
+    else:
+        chain.append(("gemini-3.8-flash", allow_search))
+    chain.append(("gemini-3.6-flash", allow_search))
+    chain.append(("gemini-flash-latest", allow_search))
     if allow_search:
-        chain.append(("gemini-2.5-flash", False))
+        chain.append(("gemini-3.8-flash", False))
+        chain.append(("gemini-flash-latest", False))
+    chain.append(("gemini-3.5-flash-lite", False))
+    chain.append(("gemini-2.5-flash-lite", False))
 
     last_err = ""
     for model, use_search in chain:
