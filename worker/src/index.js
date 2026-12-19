@@ -201,6 +201,22 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
+  if (trimmed.startsWith("/tt_verify")) {
+    const val = trimmed.replace(/^\/tt_verify(@\S+)?\s*/i, "").trim();
+    if (!val) {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "Формат: /tt_verify tiktok-developers-site-verification=...");
+      return;
+    }
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_site_verification', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    )
+      .bind(val)
+      .run();
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "✅ Код верификации TikTok сохранён! Теперь нажми Verify в TikTok.");
+    return;
+  }
+
   if (trimmed.startsWith("/brand")) {
     await handleBrandCommand(env, chatId, trimmed);
     return;
@@ -478,6 +494,15 @@ export default {
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
+    const ttVerifyMatch = url.pathname.match(/^\/tiktok([A-Za-z0-9]{16,64})\.txt$/);
+    if (request.method === "GET" && ttVerifyMatch) {
+      const custom = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_site_verification'`)
+        .first()
+        .catch(() => null);
+      const body = custom?.value ? String(custom.value).trim() : `tiktok-developers-site-verification=${ttVerifyMatch[1]}`;
+      return new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+
     if (request.method === "GET" && url.pathname === "/privacy") {
       return servePrivacyPolicy();
     }
