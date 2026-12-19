@@ -1,5 +1,5 @@
 /**
- * MediaLoop OS — Fast Worker Pitch, T1–T5 Selector, Audio/Repair & Publish Callbacks
+ * MediaLoop OS — Brand-Agnostic Fast Worker Pitch, T1–T5 Selector, Audio/Repair & Publish Callbacks
  */
 
 import {
@@ -14,6 +14,7 @@ import {
   sendText,
   tgApi,
 } from "./telegram.js";
+import { getActiveBrand, getBrandProfile } from "./brands.js";
 
 export function formatPitchCardHtml(jobId, brand, pitch) {
   const title = String(pitch.title || "Untitled").trim();
@@ -63,7 +64,7 @@ export function formatTikTokKitHtml(jobId, script) {
   const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
   const music = script.tiktok_music || {};
   const track = music.track || "Спокойный инструментальный фон";
-  const mood = music.mood || "спокойный, интеллектуальный";
+  const mood = music.mood || "спокойный, атмосферный";
   const vol = music.volume_pct || "5-8%";
 
   return (
@@ -77,25 +78,34 @@ export function formatTikTokKitHtml(jobId, script) {
   );
 }
 
-export async function callGeminiPitch(apiKey, brand, topic, isRepitch = false) {
-  const lang = brand.endsWith("-uk") ? "Ukrainian (uk)" : "English (en)";
+export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) {
+  const apiKey = env.GEMINI_API_KEY;
+  const profile = await getBrandProfile(env, brandSlug);
+  const lang = profile.language_name;
   const angleNote = isRepitch
-    ? "IMPORTANT: Propose a FRESH, non-obvious, contrarian psychological angle DIFFERENT from generic advice."
-    : "Propose a sharp, intellectual, non-clickbait psychological angle.";
+    ? "IMPORTANT: Propose a FRESH, non-obvious, contrarian angle DIFFERENT from generic advice."
+    : "Propose a sharp, non-clickbait editorial angle tailored to this brand.";
+
+  const sourcesLine = profile.research_sources.length
+    ? `Preferred research/news grounding: ${profile.research_sources.join("; ")}`
+    : "Ground the pitch in a REAL, verifiable mechanism, fact, or peer-reviewed concept (NEVER invent studies or fake numbers).";
 
   const prompt = [
-    `You are the Research & Editorial Brain of MediaLoop OS for an intellectual psychology brand (${brand}).`,
+    `You are the Research & Editorial Brain of MediaLoop OS for brand "${profile.display_name}" (${profile.slug}).`,
+    `Brand Niche: ${profile.niche}`,
+    `Editorial Persona: ${profile.editorial_persona}`,
+    `Tone: ${profile.tone}`,
     `Content language: ${lang}.`,
     `Topic: "${topic}"`,
     angleNote,
     "",
-    "Ground the pitch in a REAL psychological mechanism, cognitive effect, or peer-reviewed concept (NEVER invent studies or fake numbers).",
+    sourcesLine,
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
     `  "title": "Compelling short title in ${lang} (max 52 chars)",`,
     `  "pitch_summary": "1-2 crisp sentences in ${lang} explaining the exact angle of this piece",`,
     `  "viewer_value": "1 specific, concrete takeaway or practical tool the viewer gets in ${lang} (never generic fluff)",`,
-    `  "research_basis": "1-2 sentences in ${lang} naming the real psychological mechanism, cognitive effect, or study backing this topic",`,
+    `  "research_basis": "1-2 sentences in ${lang} naming the real verifiable source, mechanism, or study backing this topic",`,
     `  "key_points": ["Short point 1 (max 9 words)", "Point 2", "Point 3", "Point 4", "Point 5"],`,
     `  "hook": "Opening 2-second tension/paradox hook in ${lang}",`,
     `  "music_mood": "dark | calm | tension"`,
@@ -157,7 +167,7 @@ export async function callGeminiPitch(apiKey, brand, topic, isRepitch = false) {
 
 export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, isRepitch = false) {
   try {
-    const { pitch, error } = await callGeminiPitch(env.GEMINI_API_KEY, brand, topic, isRepitch);
+    const { pitch, error } = await callGeminiPitch(env, brand, topic, isRepitch);
     if (!pitch) {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
@@ -213,14 +223,15 @@ export async function handleNewCommand(env, ctx, chatId, trimmed) {
   if (!topic) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: "Напиши тему после команды, например:\n/new Чому мозок саботує нові звички",
+      text: "Напиши тему после команды, например:\n/new <твоя тема ролика>",
     });
     return;
   }
 
   const jobId = makeJobId();
-  const brand = env.DEFAULT_BRAND || "channel-01-uk";
-  const voice = env.DEFAULT_VOICE || "Algenib";
+  const brand = await getActiveBrand(env);
+  const profile = await getBrandProfile(env, brand);
+  const voice = profile.default_voice || env.DEFAULT_VOICE || "Algenib";
 
   await env.DB.prepare(
     `INSERT INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'queued')`
@@ -228,17 +239,15 @@ export async function handleNewCommand(env, ctx, chatId, trimmed) {
     .bind(jobId, brand, topic, voice)
     .run();
 
-  // Fast path: Research-backed pitch directly in Cloudflare Worker (~10-15s, no GitHub boot wait)
   if (env.GEMINI_API_KEY) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `🧠 Анализирую тему и ищу опору в исследованиях (${brand})...\nТема: ${topic}\nJob: ${jobId}\n\nПитч с выбором формата (T1–T5) придёт через ~10–15 секунд.`,
+      text: `🧠 Анализирую тему для «${profile.display_name}» (${brand})...\nТема: ${topic}\nJob: ${jobId}\n\nПитч с выбором формата (T1–T5) придёт через ~10–15 секунд.`,
     });
     ctx.waitUntil(runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, false));
     return;
   }
 
-  // Fallback path: GitHub Actions pitch if GEMINI_API_KEY is not synced to Worker yet
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
     brand,
     topic,
@@ -266,12 +275,12 @@ export async function handleNewCommand(env, ctx, chatId, trimmed) {
 
 export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action, jobId) {
   const token = env.TELEGRAM_BOT_TOKEN;
+  const activeBrand = await getActiveBrand(env);
 
-  // Repitch: fast in Worker if GEMINI_API_KEY exists
   if (action === "repitch") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-    const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
-    const topic = existingJob?.topic || "психологія";
+    const brand = existingJob?.brand_slug || activeBrand;
+    const topic = existingJob?.topic || "fresh topic";
     const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
 
     await tgApi(token, "answerCallbackQuery", {
@@ -321,7 +330,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
         "• Переозвучить другим голосом (сцены сохранятся!):",
         "/fix_voice Algenib (♂ нуар) | Orus (♂) | Enceladus (♂)",
         "/fix_voice Kore (♀ сильный) | Gacrux (♀) | Despina (♀)",
-        "или с тоном: /fix_voice Kore медленно, мрачно, с паузами",
+        "или с тоном: /fix_voice Kore медленно, спокойно, с паузами",
       ].join("\n")
     );
     return true;
@@ -335,14 +344,13 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     }
     let meta = {};
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
-    // Note: if scenes_folder_id/audio_file_id are not cached in D1, core/pipeline.py auto-discovers them on Drive.
     meta.repair_scene_idx = 0;
     await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
       .bind(JSON.stringify(meta), nowIso(), jobId).run();
 
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
-      brand: existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
-      topic: existingJob.topic || "психологія",
+      brand: existingJob.brand_slug || activeBrand,
+      topic: existingJob.topic || "repair",
       voice: existingJob.voice || env.DEFAULT_VOICE || "Algenib",
       job_id: jobId,
       mode: "repair",
@@ -390,8 +398,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       `UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`
     ).bind(JSON.stringify(meta), nowIso(), jobId).run();
 
-    const brand = existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
-    const topic = existingJob.topic || "психологія";
+    const brand = existingJob.brand_slug || activeBrand;
+    const topic = existingJob.topic || "remix";
     const voice = existingJob.voice || env.DEFAULT_VOICE || "Algenib";
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand,
@@ -418,7 +426,6 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     return true;
   }
 
-  // Tier selection & render triggers
   const tierActions = {
     tier_t1: {
       mode: "render",
@@ -459,14 +466,14 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       mode: "t5_kit",
       tier: "t5",
       toast: "🔥 Готовлю T5 Flow Kit!",
-      msg: `🔥 Готовлю T5 Google Flow Shot List + папку flow-inbox/${jobId} на Google Диске...`,
+      msg: `🔥 Готовлю T5 Google Flow Shot List + папку 05-FLOW-INBOX/${jobId} на Google Диске...`,
       clearButtons: true,
     },
     t5_assemble: {
       mode: "t5_assemble",
       tier: "t5",
       toast: "⚡ Собираю T5 из Drive!",
-      msg: `⚡ Забираю твои кадры/клипы из flow-inbox/${jobId} и собираю T5 (голос + субтитры + музыка)...`,
+      msg: `⚡ Забираю твои кадры/клипы из 05-FLOW-INBOX/${jobId} и собираю T5 (голос + субтитры + музыка)...`,
       clearButtons: false,
     },
     remix_music: {
@@ -481,8 +488,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   if (action in tierActions) {
     const cfg = tierActions[action];
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-    const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
-    const topic = existingJob?.topic || "психологія";
+    const brand = existingJob?.brand_slug || activeBrand;
+    const topic = existingJob?.topic || "render";
     const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
 
     if (action === "remix_music" && existingJob) {
@@ -519,7 +526,6 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     return true;
   }
 
-  // Selective platform retry buttons: retry_yt, retry_tg, retry_tt
   const retryMap = { retry_yt: "youtube", retry_tg: "telegram", retry_tt: "tiktok" };
   if (action in retryMap) {
     const onlyTarget = retryMap[action];
@@ -592,7 +598,6 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       return true;
     }
 
-    // Fallback if no Drive master metadata found in D1
     const channelId = (env.TG_CHANNEL_ID || "").trim();
     const videoFileId = cb.message?.video?.file_id || "";
     const tgCaption = (script.telegram_caption || cleanPublicCaption(cb.message?.caption || "")).trim();
@@ -627,7 +632,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       await env.DB.prepare(
         `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, ?)`
       )
-        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Algenib", finalStatus)
+        .bind(jobId, activeBrand, "Manual Actions run", env.DEFAULT_VOICE || "Algenib", finalStatus)
         .run();
     }
 
@@ -657,7 +662,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       await env.DB.prepare(
         `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'skipped')`
       )
-        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Algenib")
+        .bind(jobId, activeBrand, "Manual Actions run", env.DEFAULT_VOICE || "Algenib")
         .run();
     }
     await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'skip', ?)`)
@@ -681,8 +686,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   }
 
   if (action === "regen") {
-    const topic = existing?.topic || "Чому мозок уникає важливих рішень і як це зламати за 2 хвилини";
-    const brand = existing?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
+    const topic = existing?.topic || "fresh topic";
+    const brand = existing?.brand_slug || activeBrand;
     const voice = existing?.voice || env.DEFAULT_VOICE || "Algenib";
     const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
     const tier = String(videoMeta.tier || "t3").toLowerCase();

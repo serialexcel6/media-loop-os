@@ -20,6 +20,8 @@ export const BOT_MENU_COMMANDS = [
   { command: "menu", description: "Открыть панель кнопок" },
   { command: "signals", description: "📡 Найти 3 свежие темы дня" },
   { command: "new", description: "Создать контент: /new <тема>" },
+  { command: "brand", description: "🎛 Активный канал / сменить бренд" },
+  { command: "sync_brands", description: "🔄 Синхронизировать бренды с Drive" },
   { command: "vault", description: "📦 Хранилище отложенных роликов" },
   { command: "trash", description: "🗑 Мусорка (восстановить или удалить)" },
   { command: "status", description: "Статус очереди и последние задачи" },

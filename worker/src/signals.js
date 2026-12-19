@@ -1,11 +1,11 @@
 /**
- * MediaLoop OS — Stage 3 Autonomous Signals Engine
- * Daily research-backed topic discovery (Gemini + Google Search), D1 deduplication,
- * and 1-tap T1–T5 launch cards for Morning Page & /signals.
+ * MediaLoop OS — Stage 3.1 Brand-Agnostic Autonomous Signals Engine
+ * Reads niche, language, rubrics, and research sources dynamically from D1 Brand Cartridge.
  */
 
 import { escapeHtml, makeJobId, parseJsonBlock, tgApi } from "./telegram.js";
 import { buildPitchKeyboard } from "./pitch.js";
+import { getActiveBrand, getBrandProfile } from "./brands.js";
 
 function parseJsonArrayOrObject(rawText) {
   let text = String(rawText || "").trim();
@@ -73,32 +73,52 @@ export async function getRecentTopicTitles(env, brand, limit = 30) {
   }
 }
 
-export async function discoverDailySignals(env, brand, count = 3) {
+export async function discoverDailySignals(env, brandSlug, count = 3) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) {
     return { signals: [], error: "GEMINI_API_KEY is not configured in Worker" };
   }
 
+  const profile = await getBrandProfile(env, brandSlug);
   const clamped = Math.max(1, Math.min(5, Number(count) || 3));
-  const lang = brand.endsWith("-uk") ? "Ukrainian (uk)" : "English (en)";
-  const avoidList = await getRecentTopicTitles(env, brand, 30);
+  const lang = profile.language_name;
+  const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
   const avoidBlock = avoidList.length
     ? `AVOID repeating or overlapping with these already-covered topics:\n${avoidList.map((t) => `- ${t}`).join("\n")}`
     : "No prior topics yet.";
 
+  const pillarsBlock = profile.content_pillars.length
+    ? `Content Pillars (mix distinct angles across the batch):\n${profile.content_pillars.map((p) => `- ${p}`).join("\n")}`
+    : "Mix diverse angles within the brand's niche — never 2 similar topics in one batch.";
+
+  const sourcesBlock = profile.research_sources.length
+    ? `Preferred Research & News Sources:\n${profile.research_sources.map((s) => `- ${s}`).join("\n")}`
+    : "Ground every topic in real, verifiable facts, studies, or mechanisms (never invent fake studies or fake statistics).";
+
+  const forbiddenBlock = [
+    profile.forbidden_topics ? `Forbidden topics: ${profile.forbidden_topics}` : "",
+    profile.forbidden_phrases ? `Forbidden phrases: ${profile.forbidden_phrases}` : "",
+  ].filter(Boolean).join("\n");
+
   const todayStr = new Date().toISOString().slice(0, 10);
   const prompt = [
-    `You are the Autonomous Signals & Trend Discovery Brain of MediaLoop OS for an intellectual psychology brand (${brand}).`,
+    `You are the Autonomous Signals & Trend Discovery Brain of MediaLoop OS for brand "${profile.display_name}" (${profile.slug}).`,
     `Today's date: ${todayStr}. Content language: ${lang}.`,
-    `Task: Discover ${clamped} FRESH, distinct, high-retention psychology / behavioral-science topic ideas suitable for vertical short-form video (Shorts/Reels/TikTok) or carousels.`,
+    `Brand Niche: ${profile.niche}`,
+    `Editorial Persona: ${profile.editorial_persona}`,
+    `Tone: ${profile.tone}`,
+    `Hook Style: ${profile.hook_style}`,
     "",
-    "Strict editorial rules:",
-    "- Every topic MUST be grounded in a REAL psychological mechanism, cognitive bias, neuroscience finding, or peer-reviewed behavioral concept (NEVER invent fake studies or fake percentages).",
-    "- Diverse angles across the batch: mix cognitive traps, relationships/boundaries, self-sabotage/habits, social perception, or emotional regulation — never 2 similar topics in one batch.",
-    "- Intellectual, calm, sharp, non-clickbait tone. No cheap pop-psych clichés.",
+    `Task: Discover ${clamped} FRESH, distinct, high-retention topic ideas suitable for vertical short-form video (Shorts/Reels/TikTok) or carousels.`,
+    "",
+    pillarsBlock,
+    "",
+    sourcesBlock,
+    forbiddenBlock ? `\n${forbiddenBlock}` : "",
+    "",
     avoidBlock,
     "",
-    `Return ONLY valid JSON (no markdown commentary) with this exact schema:`,
+    "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
     '  "signals": [',
     "    {",
@@ -106,7 +126,7 @@ export async function discoverDailySignals(env, brand, count = 3) {
     `      "topic": "Clean topic phrasing in ${lang} (1 short sentence)",`,
     `      "pitch_summary": "1-2 crisp sentences in ${lang} explaining the exact non-obvious angle",`,
     `      "viewer_value": "1 specific, concrete takeaway or practical tool in ${lang}",`,
-    `      "research_basis": "1 sentence in ${lang} naming the real psychological effect/concept",`,
+    `      "research_basis": "1 sentence in ${lang} naming the real verifiable source, mechanism, or study",`,
     `      "key_points": ["Short point 1", "Point 2", "Point 3", "Point 4"],`,
     `      "hook": "Opening 2-second tension/paradox hook in ${lang}",`,
     '      "recommended_tier": "t1 | t2 | t4 | t5",',
@@ -167,7 +187,7 @@ export async function discoverDailySignals(env, brand, count = 3) {
           _has_live_research: useSearch,
         }));
       if (valid.length > 0) {
-        return { signals: valid, error: "" };
+        return { signals: valid, error: "", profile };
       }
       lastErr = `${model} returned 0 valid signals`;
     } catch (err) {
@@ -176,18 +196,19 @@ export async function discoverDailySignals(env, brand, count = 3) {
     }
   }
 
-  return { signals: [], error: lastErr || "Gemini signals timeout" };
+  return { signals: [], error: lastErr || "Gemini signals timeout", profile };
 }
 
 export async function sendDailySignals(env, chatId, count = 3) {
-  const brand = env.DEFAULT_BRAND || "channel-01-uk";
-  const voice = env.DEFAULT_VOICE || "Algenib";
+  const brand = await getActiveBrand(env);
+  const profile = await getBrandProfile(env, brand);
+  const voice = profile.default_voice || env.DEFAULT_VOICE || "Algenib";
   const { signals, error } = await discoverDailySignals(env, brand, count);
 
   if (!signals.length) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `⚠️ Не удалось подобрать свежие сигналы (${error}). Попробуй позже: /signals`,
+      text: `⚠️ Не удалось подобрать свежие сигналы для ${profile.display_name} (${error}). Попробуй позже: /signals`,
     });
     return 0;
   }
@@ -225,10 +246,12 @@ export async function handleSignalsCommand(env, ctx, chatId, trimmed) {
   const arg = trimmed.replace(/^\/signals(@\S+)?\s*/i, "").trim();
   const parsedCount = parseInt(arg, 10);
   const count = !Number.isNaN(parsedCount) && parsedCount >= 1 && parsedCount <= 5 ? parsedCount : 3;
+  const active = await getActiveBrand(env);
+  const profile = await getBrandProfile(env, active);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `📡 Ищу ${count} свежие темы дня с опорой на исследования (исключаю все прошлые ролики из D1)...\nКарточки придут через ~15–20 секунд.`,
+    text: `📡 Ищу ${count} свежие темы дня для «${profile.display_name}» (${profile.slug})...\nКарточки придут через ~15–20 секунд.`,
   });
   ctx.waitUntil(sendDailySignals(env, chatId, count));
 }
@@ -236,6 +259,8 @@ export async function handleSignalsCommand(env, ctx, chatId, trimmed) {
 export async function handleSignalsCallback(env, ctx, chatId, cb, arg) {
   const parsedCount = parseInt(arg, 10);
   const count = !Number.isNaN(parsedCount) && parsedCount >= 1 && parsedCount <= 5 ? parsedCount : 3;
+  const active = await getActiveBrand(env);
+  const profile = await getBrandProfile(env, active);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
@@ -243,7 +268,7 @@ export async function handleSignalsCallback(env, ctx, chatId, cb, arg) {
   });
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `📡 Ищу ${count} свежие темы дня с опорой на исследования (~15–20 сек)...`,
+    text: `📡 Ищу ${count} свежие темы дня для «${profile.display_name}» (~15–20 сек)...`,
   });
   ctx.waitUntil(sendDailySignals(env, chatId, count));
 }

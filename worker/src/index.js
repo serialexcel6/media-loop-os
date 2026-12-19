@@ -1,6 +1,6 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 3.0)
- * Routes HTTP API, Telegram Webhook, Commands, Callbacks, Signals, and Dual Cron.
+ * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 3.1 Brand-Agnostic)
+ * Routes HTTP API, Private Brand Cartridges API, Telegram Webhook, Commands, Callbacks, Signals, and Dual Cron.
  */
 
 import { BOT_MENU_COMMANDS, MAIN_REPLY_KEYBOARD, tgApi } from "./telegram.js";
@@ -24,6 +24,15 @@ import {
   sendVaultList,
 } from "./vault.js";
 import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
+import {
+  getActiveBrand,
+  getBrandProfile,
+  handleBrandCallback,
+  handleBrandCommand,
+  handleSyncBrandsCommand,
+  listBrands,
+  upsertSyncedBrands,
+} from "./brands.js";
 
 async function handleCommand(env, ctx, chatId, text) {
   const trimmed = text.trim();
@@ -40,16 +49,17 @@ async function handleCommand(env, ctx, chatId, text) {
 
   if (trimmed === "/start" || trimmed === "/help" || trimmed === "/menu" || trimmed === "❓ Помощь") {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: BOT_MENU_COMMANDS });
+    const active = await getActiveBrand(env);
     const help = [
       "🎛 <b>MediaLoop OS — Пульт управления</b>",
+      `Активный канал: <code>${active}</code>`,
       "",
-      "Используй кнопки меню внизу или команды:",
-      "• <code>/signals</code> — 📡 найти 3 свежие темы дня с кнопками запуска",
-      "• <code>/new тема</code> — исследование + питч + выбор формата (T1–T5)",
-      "• <code>/status</code> — очередь и последние задачи",
-      "• <code>/limits</code> — квоты и лимиты всех сервисов",
-      "• <code>/morning</code> — сводка Morning Page",
-      "• <code>/yt_mode</code> — режим публикации YouTube (unlisted / public)",
+      "Команды:",
+      "• <code>/signals</code> — 📡 найти 3 свежие темы дня",
+      "• <code>/new тема</code> — питч + выбор формата (T1–T5)",
+      "• <code>/brand</code> — 🎛 сменить канал / проверить синхронизацию",
+      "• <code>/sync_brands</code> — 🔄 обновить каналы из Google Drive",
+      "• <code>/status</code> | <code>/limits</code> | <code>/yt_mode</code>",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -60,19 +70,30 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed.startsWith("/brand")) {
+    await handleBrandCommand(env, chatId, trimmed);
+    return;
+  }
+
+  if (trimmed.startsWith("/sync_brands")) {
+    await handleSyncBrandsCommand(env, chatId);
+    return;
+  }
+
   if (trimmed === "📡 Темы дня" || trimmed.startsWith("/signals")) {
     await handleSignalsCommand(env, ctx, chatId, trimmed === "📡 Темы дня" ? "/signals 3" : trimmed);
     return;
   }
 
   if (trimmed === "🎬 Новый ролик") {
+    const active = await getActiveBrand(env);
     const msg = [
-      "🎬 <b>Запуск нового контента</b>",
+      `🎬 <b>Запуск нового контента</b> (<code>${active}</code>)`,
       "",
-      "Напиши команду с темой, например:",
-      "<code>/new Чому мозок саботує нові звички</code>",
+      "Напиши команду с темой:",
+      "<code>/new твоя тема ролика</code>",
       "",
-      "Или нажми «📡 Темы дня», чтобы получить 3 свежие идеи с опорой на исследования.",
+      "Или нажми «📡 Темы дня», чтобы подобрать 3 свежие идеи под активный канал.",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -81,7 +102,7 @@ async function handleCommand(env, ctx, chatId, text) {
       reply_markup: {
         inline_keyboard: [
           [{ text: "📡 Найти 3 свежие темы дня", callback_data: "discover_signals:3" }],
-          [{ text: "⚡ Быстрый тест (психология)", callback_data: "quick_new:default" }],
+          [{ text: "🎛 Сменить канал (/brand)", callback_data: "open_brand:menu" }],
         ],
       },
     });
@@ -91,15 +112,17 @@ async function handleCommand(env, ctx, chatId, text) {
   if (trimmed === "📁 Папки и музыка") {
     const owner = env.GITHUB_OWNER || "serialexcel6";
     const repo = env.GITHUB_REPO || "media-loop-os";
+    const active = await getActiveBrand(env);
     const msg = [
-      "📁 <b>Быстрые ссылки и папки проекта</b>",
+      `📁 <b>Папки проекта</b> (<code>${active}</code>)`,
       "",
-      `• <a href="https://drive.google.com/drive/my-drive">🎵 Музыка (Drive → MediaLoop-OS/03-SOURCES/music/)</a>`,
-      `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox (Drive → MediaLoop-OS/03-SOURCES/flow-inbox/)</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">🎛 Паспорт и дизайн: PROJECTS/${active}/01-BRAND/</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">🎵 Музыка канала: PROJECTS/${active}/04-MUSIC/</a>`,
+      `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox: PROJECTS/${active}/05-FLOW-INBOX/</a>`,
       `• <a href="https://labs.google/flow">🎬 Google Flow Studio (Nano Banana / Veo 3.1)</a>`,
       `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (логи и запуски)</a>`,
       "",
-      "<i>Структура на Диске: 01-BACKUPS, 02-MEDIA-MASTERS, 03-SOURCES, 04-DOCUMENTS, 05-ARCHIVE.</i>",
+      "<i>Структура Drive: _SYSTEM/ (backups, shared-music, archive) и PROJECTS/&lt;канал&gt;/ (01-BRAND..05-FLOW-INBOX).</i>",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -182,7 +205,7 @@ async function handleCommand(env, ctx, chatId, text) {
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: "Неизвестная команда. Нажми /help, /signals или отправь /new <тема>.",
+    text: "Неизвестная команда. Нажми /help, /brand, /signals или отправь /new <тема>.",
   });
 }
 
@@ -202,17 +225,18 @@ async function handleCallback(env, ctx, callbackQuery) {
     return;
   }
 
-  if (action === "discover_signals") {
-    await handleSignalsCallback(env, ctx, chatId, callbackQuery, jobId);
+  if (action === "open_brand") {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "Каналы" });
+    await handleBrandCommand(env, chatId, "/brand");
     return;
   }
 
-  if (action === "quick_new") {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
-      callback_query_id: callbackQuery.id,
-      text: "🧠 Запускаю анализ темы...",
-    });
-    await handleCommand(env, ctx, chatId, "/new Чому мозок уникає важливих рішень і як це зламати за 2 хвилини");
+  if (await handleBrandCallback(env, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
+
+  if (action === "discover_signals") {
+    await handleSignalsCallback(env, ctx, chatId, callbackQuery, jobId);
     return;
   }
 
@@ -243,13 +267,34 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "3.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "3.1" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const ytMode = await getYoutubePrivacy(env);
       return Response.json({ ok: true, youtube_privacy: ytMode });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/brands") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const active = await getActiveBrand(env);
+      const brands = await listBrands(env);
+      return Response.json({ ok: true, active_brand: active, brands });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/brands/sync") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json();
+      const count = await upsertSyncedBrands(env, body.brands || []);
+      return Response.json({ ok: true, synced: count });
+    }
+
+    const brandMatch = url.pathname.match(/^\/api\/brands\/([a-zA-Z0-9_-]+)$/);
+    if (brandMatch && request.method === "GET") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const profile = await getBrandProfile(env, brandMatch[1]);
+      return Response.json({ ok: true, brand: profile });
     }
 
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {
@@ -267,7 +312,7 @@ export default {
       )
         .bind(
           body.job_id,
-          body.brand_slug || "channel-01-uk",
+          body.brand_slug || (await getActiveBrand(env)),
           body.topic || "",
           body.voice || "Algenib",
           body.status || "pending_approval",
@@ -325,7 +370,6 @@ export default {
 
   async scheduled(event, env) {
     await runScheduledPublications(env);
-    // Only send the daily Morning Page + 3 Autonomous Signals on the 05:00 UTC (07:00 Kyiv) cron trigger
     if (event?.cron && event.cron !== "0 5 * * *") {
       return;
     }
@@ -342,7 +386,6 @@ export default {
         inline_keyboard: [[{ text: "🔄 Ещё 3 свежие темы", callback_data: "discover_signals:3" }]],
       },
     });
-    // Stage 3: Autonomous daily trend discovery (3 deduplicated topic cards with 1-tap T1–T5 launch)
     await sendDailySignals(env, chatId, 3);
   },
 };

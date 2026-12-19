@@ -266,7 +266,7 @@ export async function handleFixSceneCommand(env, chatId, trimmed) {
 
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
     brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
-    topic: job.topic || "психологія",
+    topic: job.topic || "repair",
     voice: job.voice || env.DEFAULT_VOICE || "Algenib",
     job_id: job.job_id,
     mode: "repair",
@@ -341,7 +341,7 @@ export async function handleFixTextCommand(env, chatId, trimmed) {
 
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
     brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
-    topic: job.topic || "психологія",
+    topic: job.topic || "repair",
     voice: job.voice || env.DEFAULT_VOICE || "Algenib",
     job_id: job.job_id,
     mode: "repair",
