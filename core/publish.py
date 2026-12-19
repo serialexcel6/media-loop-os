@@ -205,8 +205,22 @@ def main() -> int:
                     tt_mode = str(st_tt.get("tiktok_mode") or "inbox").strip().lower()
                 except Exception:
                     tt_mode = "inbox"
-            if only == "all" and tt_mode == "off":
-                published_targets.append("⏭ TikTok: пропущен (режим Выкл в ⚙️ Система)")
+            if only == "all" and tt_mode in ("manual", "off"):
+                if video_meta.get("tiktok_kit_sent"):
+                    published_targets.append("📎 TikTok (вручную): Publish Kit уже отправлен в чат")
+                else:
+                    try:
+                        send_tiktok_publish_kit(
+                            bot_token=tg_token,
+                            chat_id=tg_chat,
+                            script=script,
+                            job_id=job_id,
+                            drive_url=tiktok_drive_url,
+                            is_carousel=False,
+                        )
+                        published_targets.append("📎 TikTok (вручную): ссылка на Drive + описание/хэштеги отправлены в чат")
+                    except Exception as exc:
+                        errors.append(("tt", f"TikTok Kit: {exc}"))
             else:
                 brand_slug = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
 

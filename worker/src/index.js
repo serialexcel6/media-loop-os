@@ -84,7 +84,7 @@ async function sendSystemHub(env, chatId) {
     "",
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
     `• ${t(lang, "sys_yt")}: <code>${ytMode}</code>`,
-    `• Режим TikTok: <code>${ttMode === "inbox" ? "черновики" : "выкл"}</code>`,
+    `• Режим TikTok: <code>${ttMode === "inbox" ? "черновики" : "вручную"}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
   ].join("\n");
 

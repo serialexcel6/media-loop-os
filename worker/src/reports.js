@@ -193,14 +193,15 @@ export async function getTikTokPublishMode(env) {
   try {
     const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_publish_mode'`).first();
     const val = String(row?.value || "").trim().toLowerCase();
-    return val === "off" ? "off" : "inbox";
+    return val === "manual" || val === "off" ? "manual" : "inbox";
   } catch {
     return "inbox";
   }
 }
 
 export async function setTikTokPublishMode(env, mode) {
-  const clean = String(mode || "").trim().toLowerCase() === "off" ? "off" : "inbox";
+  const raw = String(mode || "").trim().toLowerCase();
+  const clean = raw === "manual" || raw === "off" ? "manual" : "inbox";
   await env.DB.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_publish_mode', ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
@@ -210,21 +211,25 @@ export async function setTikTokPublishMode(env, mode) {
 
 export async function handleTtModeCommand(env, chatId, trimmed) {
   const arg = trimmed.replace(/^\/tt_mode\s*/i, "").trim().toLowerCase();
-  if (arg === "inbox" || arg === "off") {
+  if (arg === "inbox" || arg === "manual" || arg === "off") {
     const saved = await setTikTokPublishMode(env, arg);
-    const label = saved === "inbox" ? "📥 Черновики (автозагрузка в Inbox)" : "⏸ Выкл (только вручную из Хранилища)";
+    const label = saved === "inbox"
+      ? "📥 Черновики (автозагрузка в TikTok Inbox + подпись)"
+      : "📎 Вручную (ссылка на Drive + подпись/хэштеги)";
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим TikTok обновлён: ${label}`);
     return;
   }
   const cur = await getTikTokPublishMode(env);
-  const curLabel = cur === "inbox" ? "📥 Черновики (автозагрузка в Inbox)" : "⏸ Выкл (только вручную из Хранилища)";
+  const curLabel = cur === "inbox"
+    ? "📥 Черновики (автозагрузка в TikTok Inbox + подпись)"
+    : "📎 Вручную (ссылка на Drive + подпись/хэштеги)";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text: `🎵 Режим публикации TikTok\nСейчас: ${curLabel}\n\nВыбери режим:`,
     reply_markup: {
       inline_keyboard: [[
         { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
-        { text: "⏸ Выкл", callback_data: "tt_mode_set:off" },
+        { text: "📎 Вручную (Drive + SEO)", callback_data: "tt_mode_set:manual" },
       ]],
     },
   });
@@ -232,10 +237,12 @@ export async function handleTtModeCommand(env, chatId, trimmed) {
 
 export async function handleTtModeCallback(env, chatId, cb, modeArg) {
   const saved = await setTikTokPublishMode(env, modeArg);
-  const label = saved === "inbox" ? "📥 Черновики (автозагрузка в Inbox)" : "⏸ Выкл (только вручную из Хранилища)";
+  const label = saved === "inbox"
+    ? "📥 Черновики (автозагрузка в TikTok Inbox + подпись)"
+    : "📎 Вручную (ссылка на Drive + подпись/хэштеги)";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: saved === "inbox" ? "📥 TikTok: Черновики" : "⏸ TikTok: Выкл",
+    text: saved === "inbox" ? "📥 TikTok: Черновики" : "📎 TikTok: Вручную",
   });
   await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
     chat_id: chatId,
