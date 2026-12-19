@@ -179,6 +179,7 @@ def main() -> int:
                     yt_title = script.get("youtube_title") or script.get("title") or "Video"
                     yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
                     yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
+                    is_ai_video = tier in ("t3", "t4", "t5")
                     yt_info = upload_youtube_short(
                         access_token=yt_token,
                         video_path=master_mp4,
@@ -186,6 +187,7 @@ def main() -> int:
                         description=yt_desc,
                         tags=yt_tags,
                         privacy_status=yt_privacy,
+                        contains_synthetic_media=is_ai_video,
                     )
                     published_targets.append(f"✅ YouTube Shorts ({yt_privacy}): {yt_info['url']}")
                 except Exception as exc:

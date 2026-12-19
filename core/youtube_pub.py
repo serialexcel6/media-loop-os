@@ -16,6 +16,7 @@ def upload_youtube_short(
     description: str,
     tags: list[str],
     privacy_status: str = "unlisted",
+    contains_synthetic_media: bool = False,
 ) -> dict[str, str]:
     """Uploads an MP4 to YouTube Shorts and returns {'video_id', 'url'}."""
     clean_title = re.sub(r"\s*#shorts\b", "", title.strip(), flags=re.IGNORECASE).strip()[:100]
@@ -31,6 +32,7 @@ def upload_youtube_short(
         "status": {
             "privacyStatus": privacy_status,
             "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": bool(contains_synthetic_media),
         },
     }
 

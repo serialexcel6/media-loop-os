@@ -12,21 +12,70 @@ import {
   tgApi,
 } from "./telegram.js";
 
-export async function sendVaultList(env, chatId) {
+export async function sendIdeasList(env, chatId) {
   const token = env.TELEGRAM_BOT_TOKEN;
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status IN ('vaulted', 'scheduled') ORDER BY updated_at DESC LIMIT 8`
+    `SELECT * FROM jobs WHERE status = 'idea' ORDER BY updated_at DESC LIMIT 10`
   ).all();
   const list = rows?.results || [];
   if (!list.length) {
     await sendText(
       token,
       chatId,
-      "📦 Хранилище пока пустое.\n\nЧтобы отложить готовый ролик на потом — нажми «📦 В хранилище» под любым превью."
+      "💡 Банк идей пока пуст.\n\nНажми «💡 В идеи» под любым сигналом из «📡 Темы дня» или «/new», чтобы отложить тему на потом."
     );
     return;
   }
-  await sendText(token, chatId, `📦 Хранилище готовых роликов (${list.length}):`);
+  await sendText(token, chatId, `💡 Банк идей (${list.length}):`);
+  for (const j of list) {
+    let script = {};
+    try { script = JSON.parse(j.script_json || "{}"); } catch {}
+    const title = script.title || j.topic || j.job_id;
+    const hook = script.hook ? `\n🎣 ${script.hook}` : "";
+    const summary = script.pitch_summary ? `\n📌 ${script.pitch_summary}` : "";
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `💡 ${title}${summary}${hook}\n[${j.brand_slug || "default"} • Job: ${j.job_id}]`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "🎞 T4 Про-монтаж", callback_data: `tier_t4:${j.job_id}` },
+            { text: "🎠 T2 Карусель", callback_data: `tier_t2:${j.job_id}` },
+          ],
+          [
+            { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${j.job_id}` },
+            { text: "🗑 Удалить", callback_data: `idea_del:${j.job_id}` },
+          ],
+        ],
+      },
+    });
+  }
+}
+
+export async function sendVaultList(env, chatId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const rows = await env.DB.prepare(
+    `SELECT * FROM jobs WHERE status IN ('vaulted', 'scheduled') ORDER BY updated_at DESC LIMIT 8`
+  ).all();
+  const ideaRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first();
+  const ideaCount = Number(ideaRow?.cnt || 0);
+  const ideasBtn = {
+    inline_keyboard: [[{ text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" }]],
+  };
+  const list = rows?.results || [];
+  if (!list.length) {
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: "📦 Хранилище готовых роликов пока пустое.\n\nЧтобы отложить готовый ролик на потом — нажми «📦 В хранилище» под любым превью.",
+      reply_markup: ideasBtn,
+    });
+    return;
+  }
+  await tgApi(token, "sendMessage", {
+    chat_id: chatId,
+    text: `📦 Хранилище готовых роликов (${list.length}):`,
+    reply_markup: ideasBtn,
+  });
   for (const j of list) {
     let script = {};
     let meta = {};
@@ -360,6 +409,50 @@ export async function handleFixTextCommand(env, chatId, trimmed) {
 
 export async function handleVaultCallback(env, chatId, cb, action, jobId) {
   const token = env.TELEGRAM_BOT_TOKEN;
+
+  if (action === "open_ideas") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💡 Банк идей" });
+    await sendIdeasList(env, chatId);
+    return true;
+  }
+
+  if (action === "save_idea") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Идея не найдена" });
+      return true;
+    }
+    await env.DB.prepare(`UPDATE jobs SET status = 'idea', updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💡 Сохранено в Банк идей" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `💡 Тема сохранена в Банк идей (Job: ${jobId}).`,
+      reply_markup: {
+        inline_keyboard: [[{ text: "💡 Открыть Банк идей", callback_data: "open_ideas:list" }]],
+      },
+    });
+    return true;
+  }
+
+  if (action === "idea_del") {
+    await env.DB.prepare(`UPDATE jobs SET status = 'skipped', updated_at = datetime('now') WHERE job_id = ?`)
+      .bind(jobId)
+      .run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🗑 Удалено из идей" });
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    return true;
+  }
 
   if (action === "vault") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();

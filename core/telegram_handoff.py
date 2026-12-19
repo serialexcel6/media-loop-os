@@ -181,7 +181,7 @@ def send_video_for_approval(
     tier = str(qa_info.get("tier") or "t3").upper()
     sub_mode = qa_info.get("subtitle_method", "auto")
     drive_tag = " • Drive:OK" if qa_info.get("drive_file_id") else ""
-    vol_pct = int(qa_info.get("music_volume_pct") or (38 if tier == "T1" else 8))
+    vol_pct = int(qa_info.get("music_volume_pct") or 10)
     music_tag = f" • 🎵 {qa_info['music_track']} ({vol_pct}%)" if qa_info.get("music_track") else ""
     scenes_n = int(qa_info.get("scene_count") or 0)
     scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
@@ -461,7 +461,7 @@ def send_tiktok_publish_kit(
     music = script.get("tiktok_music") or {}
     track = music.get("track") or "Спокойный инструментальный фон (под настроение ролика)"
     mood = music.get("mood") or "спокойный, интеллектуальный"
-    vol = music.get("volume_pct") or "5-8%"
+    vol = music.get("volume_pct") or "10%"
 
     if drive_url:
         label = "📁 Папка со слайдами (скачать для TikTok / IG):" if is_carousel else "📁 Видео-оригинал (скачать для TikTok):"

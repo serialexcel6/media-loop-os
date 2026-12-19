@@ -53,8 +53,11 @@ export function buildPitchKeyboard(jobId) {
       ],
       [
         { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${jobId}` },
-        { text: "🔄 Угол", callback_data: `repitch:${jobId}` },
-        { text: "❌", callback_data: `skip:${jobId}` },
+        { text: "💡 В идеи", callback_data: `save_idea:${jobId}` },
+      ],
+      [
+        { text: "🔄 Другой угол", callback_data: `repitch:${jobId}` },
+        { text: "❌ Пропустить", callback_data: `skip:${jobId}` },
       ],
     ],
   };
@@ -67,7 +70,7 @@ export function formatTikTokKitHtml(jobId, script) {
   const music = script.tiktok_music || {};
   const track = music.track || "Спокойный инструментальный фон";
   const mood = music.mood || "спокойный, атмосферный";
-  const vol = music.volume_pct || "5-8%";
+  const vol = music.volume_pct || "10%";
 
   return (
     `📱 <b>TikTok Publish Kit</b> (Job: <code>${escapeHtml(jobId)}</code>)\n\n` +

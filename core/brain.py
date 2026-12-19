@@ -165,7 +165,7 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
     "mood": "Short mood description in {brand.language}",
-    "volume_pct": "5-8%"
+    "volume_pct": "10%"
   }},
   "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts hashtag (max 95 chars)",
   "youtube_description": "2-3 sentence searchable YouTube Shorts description in {brand.language} with 3-5 hashtags",
@@ -257,7 +257,7 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real ambient/cinematic track)",
     "mood": "Short mood description in {brand.language}",
-    "volume_pct": "5-8%"
+    "volume_pct": "10%"
   }},
   "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts (max 95 chars)",
   "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",

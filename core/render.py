@@ -406,10 +406,10 @@ def mix_background_music(
     music_only: bool = False,
     music_volume: float | None = None,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with background music: uniform 8% under voiceover (adjustable), 38% for T1."""
+    """Remuxes video (-c:v copy, <1s) with background music: uniform 10% volume (user rule)."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.0)
-    vol = music_volume if music_volume is not None else (0.38 if music_only else 0.08)
+    vol = music_volume if music_volume is not None else (0.10 if music_only else 0.10)
     vol = max(0.01, min(0.80, float(vol)))
 
     if music_only:

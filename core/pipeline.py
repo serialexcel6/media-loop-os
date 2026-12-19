@@ -147,7 +147,7 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
         "tiktok_music": {
             "track": "Øneheart x reidenshi - snowfall",
             "mood": "спокійний атмосферний ембієнт",
-            "volume_pct": "5-8%",
+            "volume_pct": "10%",
         },
         "youtube_title": "Чому мозок уникає важливих рішень",
         "youtube_description": "Dry-run test video description. #media #demo",
@@ -229,7 +229,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
     prev_track = str(video_meta.get("music_track") or "")
     keep_same = bool(video_meta.get("keep_same_track"))
     is_t1 = str(video_meta.get("tier") or "") == "t1"
-    vol_pct = int(video_meta.get("music_volume_pct") or (38 if is_t1 else 8))
+    vol_pct = int(video_meta.get("music_volume_pct") or 10)
     new_music_path, new_track_name = pick_and_download_drive_music(
         access_token=g_token,
         brand_slug=brand_slug,
@@ -382,7 +382,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
 
     mood = str(script.get("music_mood") or "dark")
     prev_track = str(video_meta.get("music_track") or "")
-    vol_pct = int(video_meta.get("music_volume_pct") or 8)
+    vol_pct = int(video_meta.get("music_volume_pct") or 10)
     drive_music_path: Path | None = None
     try:
         drive_music_path, _ = pick_and_download_drive_music(
@@ -668,7 +668,7 @@ def main() -> int:
             bg_music_override=drive_music_path,
         )
         qa_info["readable_filename"] = output_mp4.name
-        qa_info["music_volume_pct"] = 38
+        qa_info["music_volume_pct"] = 10
         print(f"[pipeline] T1 Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
         if not args.dry_run:
@@ -800,7 +800,7 @@ def main() -> int:
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
     qa_info["scene_count"] = len(scene_media)
-    qa_info["music_volume_pct"] = 8
+    qa_info["music_volume_pct"] = 10
     qa_info["voice_label"] = voice_display_label(voice_name)
     qa_info["tts_calls"] = 1
     qa_info["flux_calls"] = 0 if tier == "t5" else len(scene_media)

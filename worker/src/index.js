@@ -27,6 +27,7 @@ import {
   handleScheduleCommand,
   handleVaultCallback,
   runScheduledPublications,
+  sendIdeasList,
   sendTrashList,
   sendVaultList,
 } from "./vault.js";
@@ -287,6 +288,11 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed === "/ideas") {
+    await sendIdeasList(env, chatId);
+    return;
+  }
+
   if (trimmed === "/trash" || trimmed === "🗑 Мусорка") {
     await sendTrashList(env, chatId);
     return;
@@ -443,7 +449,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.2" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.1.4" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
