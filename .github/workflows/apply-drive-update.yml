@@ -1,0 +1,229 @@
+name: System — Apply Update from Google Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      filename:
+        description: "Optional exact .zip name in MediaLoop-OS/_SYSTEM/updates/ (blank = newest unapplied)"
+        required: false
+        default: ""
+      deploy_worker:
+        description: "Auto-trigger Deploy Cloudflare Worker after push"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  apply-update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download, Extract, Commit & Trigger Deploy
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TARGET_FILE: ${{ github.event.inputs.filename }}
+          AUTO_DEPLOY: ${{ github.event.inputs.deploy_worker }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          import zipfile
+
+          def tg_notify(text: str) -> None:
+              tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+              chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+              if not (tok and chat):
+                  return
+              req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{tok}/sendMessage",
+                  data=json.dumps({"chat_id": chat, "text": text}).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+              )
+              try:
+                  urllib.request.urlopen(req, timeout=15).read()
+              except Exception as exc:
+                  print(f"[tg] warn: {exc}")
+
+          def get_google_token() -> str:
+              body = urllib.parse.urlencode({
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
+                  "grant_type": "refresh_token",
+              }).encode("utf-8")
+              req = urllib.request.Request("https://oauth2.googleapis.com/token", data=body)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))["access_token"]
+
+          def drive_get(token: str, url: str) -> dict:
+              req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def find_folder(token: str, name: str, parent_id: str | None = None) -> str | None:
+              q = f"name = '{name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+              if parent_id:
+                  q += f" and '{parent_id}' in parents"
+              url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode({
+                  "q": q, "fields": "files(id,name)", "pageSize": 10
+              })
+              files = drive_get(token, url).get("files") or []
+              return files[0]["id"] if files else None
+
+          token = get_google_token()
+          root_id = find_folder(token, "MediaLoop-OS")
+          sys_id = find_folder(token, "_SYSTEM", root_id) if root_id else None
+          upd_id = find_folder(token, "updates", sys_id) if sys_id else None
+          if not upd_id:
+              raise RuntimeError("Folder MediaLoop-OS/_SYSTEM/updates/ not found on Google Drive")
+
+          q = f"'{upd_id}' in parents and trashed = false"
+          url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode({
+              "q": q, "fields": "files(id,name,modifiedTime)", "orderBy": "modifiedTime desc", "pageSize": 30
+          })
+          files = drive_get(token, url).get("files") or []
+          target_name = os.environ.get("TARGET_FILE", "").strip()
+          chosen = None
+          for f in files:
+              name = str(f.get("name", ""))
+              if not name.lower().endswith(".zip"):
+                  continue
+              if target_name:
+                  if name == target_name:
+                      chosen = f
+                      break
+              elif not name.startswith("applied_"):
+                  chosen = f
+                  break
+
+          if not chosen:
+              msg = "ℹ️ В папке MediaLoop-OS/_SYSTEM/updates/ нет новых архивов для установки."
+              print(msg)
+              tg_notify(msg)
+              raise SystemExit(0)
+
+          zip_name = chosen["name"]
+          zip_id = chosen["id"]
+          print(f"[update] Downloading {zip_name} ({zip_id})...")
+          dl_req = urllib.request.Request(
+              f"https://www.googleapis.com/drive/v3/files/{zip_id}?alt=media",
+              headers={"Authorization": f"Bearer {token}"},
+          )
+          zip_path = Path("/tmp/drive_update.zip")
+          with urllib.request.urlopen(dl_req, timeout=120) as resp:
+              zip_path.write_bytes(resp.read())
+
+          allowed_prefixes = ("worker/", "core/", "brands/_template/", ".github/workflows/")
+          allowed_root = {"README.md", "PROJECT.md", "ROADMAP.md", "STATE.md"}
+          extracted = []
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for member in zf.namelist():
+                  clean = member.strip("/")
+                  if not clean or member.endswith("/") or ".." in clean or member.startswith("/"):
+                      continue
+                  if not (clean.startswith(allowed_prefixes) or clean in allowed_root):
+                      print(f"[update] Skipping disallowed path: {clean}")
+                      continue
+                  dest = Path(clean)
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_bytes(zf.read(member))
+                  extracted.append(clean)
+
+          if not extracted:
+              raise RuntimeError(f"No valid files found inside {zip_name}")
+          print(f"[update] Extracted {len(extracted)} files: {extracted}")
+
+          def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+              return subprocess.run(["git", *args], text=True, capture_output=True, check=check)
+
+          git("config", "user.name", "MediaLoop OS Updater")
+          git("config", "user.email", "updater@medialoop.local")
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          push_token = os.environ.get("GH_DISPATCH_TOKEN", "").strip() or os.environ["GITHUB_TOKEN"].strip()
+          git("remote", "set-url", "origin", f"https://x-access-token:{push_token}@github.com/{repo}.git")
+
+          git("add", "-A")
+          diff_check = git("diff", "--cached", "--quiet", check=False)
+          if diff_check.returncode == 0:
+              print("[update] Repository already up to date.")
+              tg_notify(f"ℹ️ Архив {zip_name} не содержит новых изменений — репозиторий уже актуален.")
+              raise SystemExit(0)
+
+          git("commit", "-m", f"Apply Drive update: {zip_name}")
+          push_res = git("push", "origin", "HEAD:main", check=False)
+          skipped_workflows = []
+          if push_res.returncode != 0:
+              err_text = (push_res.stdout + "\n" + push_res.stderr).lower()
+              if "workflow" in err_text:
+                  print("[update] Token lacks workflow scope — reverting .github/workflows/* and pushing code only...")
+                  skipped_workflows = [p for p in extracted if p.startswith(".github/workflows/")]
+                  git("reset", "--soft", "HEAD~1")
+                  for wf in skipped_workflows:
+                      git("checkout", "HEAD", "--", wf, check=False)
+                      git("reset", "HEAD", "--", wf, check=False)
+                  git("add", "-A")
+                  git("commit", "-m", f"Apply Drive update (code): {zip_name}")
+                  push_res = git("push", "origin", "HEAD:main", check=False)
+              if push_res.returncode != 0:
+                  raise RuntimeError(f"git push failed:\n{push_res.stdout}\n{push_res.stderr}")
+
+          patch_req = urllib.request.Request(
+              f"https://www.googleapis.com/drive/v3/files/{zip_id}",
+              data=json.dumps({"name": f"applied_{zip_name}"}).encode("utf-8"),
+              method="PATCH",
+              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+          )
+          try:
+              urllib.request.urlopen(patch_req, timeout=20).read()
+          except Exception as exc:
+              print(f"[drive] rename warn: {exc}")
+
+          deployed = False
+          if str(os.environ.get("AUTO_DEPLOY", "true")).lower() == "true" and os.environ.get("GH_DISPATCH_TOKEN", "").strip():
+              disp_req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/actions/workflows/deploy-worker.yml/dispatches",
+                  data=json.dumps({"ref": "main"}).encode("utf-8"),
+                  method="POST",
+                  headers={
+                      "Authorization": f"Bearer {os.environ['GH_DISPATCH_TOKEN'].strip()}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(disp_req, timeout=20) as resp:
+                      deployed = resp.status == 204
+              except Exception as exc:
+                  print(f"[deploy] dispatch warn: {exc}")
+
+          note_wf = ""
+          if skipped_workflows:
+              note_wf = f"\n⚠️ Workflow-файлы пропущены из-за прав токена: {', '.join(skipped_workflows)}"
+          dep_line = "\n🚀 Автоматически запущен деплой Cloudflare Worker (~20 сек)!" if deployed else ""
+          tg_notify(
+              f"✅ Обновление {zip_name} установлено в GitHub ({len(extracted) - len(skipped_workflows)} файлов)!{note_wf}{dep_line}"
+          )
+          print("[update] Done!")
+          EOF
