@@ -269,7 +269,7 @@ export async function runScheduledPublications(env) {
 
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: j.job_id,
-      brand: j.brand_slug || env.DEFAULT_BRAND || "default",
+      only: "all",
     });
     if (dispatch.ok) {
       await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
@@ -693,7 +693,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     }
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: jobId,
-      brand: existingJob.brand_slug || env.DEFAULT_BRAND || "default",
+      only: "all",
     });
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
