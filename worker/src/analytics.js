@@ -253,6 +253,23 @@ export async function upsertAnalytics(env, payload) {
       .run();
   }
 
+  const aud = payload?.audience_profile;
+  if (aud && typeof aud === "object" && Object.keys(aud).length > 0) {
+    let existingAud = {};
+    try {
+      const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
+        .bind(`audience_profile:${brandSlug}`)
+        .first();
+      if (row?.value) existingAud = safeParseJson(row.value, {});
+    } catch {}
+    const mergedAud = { ...existingAud, ...aud, updated_at: new Date().toISOString() };
+    await env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+      .bind(`audience_profile:${brandSlug}`, JSON.stringify(mergedAud))
+      .run();
+  }
+
   return { ok: true, brand_slug: brandSlug, upserted_videos: upsertedVideos, spikes };
 }
 
@@ -300,6 +317,35 @@ function formatDeepMetricsTag(r) {
   return extras.length ? ` | ${extras.join(", ")}` : "";
 }
 
+async function getAudienceProfile(env, brandSlug) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
+      .bind(`audience_profile:${brandSlug}`)
+      .first();
+    return row?.value ? safeParseJson(row.value, null) : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatAudienceBriefLine(aud) {
+  if (!aud || typeof aud !== "object") return "";
+  const bits = [];
+  const g = aud.gender_pct || {};
+  const fPct = Number(g.Female || g.female || 0);
+  const mPct = Number(g.Male || g.male || 0);
+  if (fPct > 0 || mPct > 0) bits.push(`${Math.round(fPct)}% Ж / ${Math.round(mPct)}% М`);
+  const terr = Array.isArray(aud.top_territories) ? aud.top_territories : [];
+  if (terr.length) {
+    bits.push("🌍 " + terr.slice(0, 3).map((t) => `${t.code} ${Math.round(Number(t.pct || 0))}%`).join(", "));
+  }
+  const peaks = Array.isArray(aud.peak_hours) ? aud.peak_hours : [];
+  if (peaks.length) {
+    bits.push("⏰ Пик: " + peaks.slice(0, 3).map((p) => `${String(p.hour).padStart(2, "0")}:00`).join(", "));
+  }
+  return bits.join(" | ");
+}
+
 export async function getTopInsightsForPrompt(env, brandSlug) {
   const rows = await getTopAnalyticsVideos(env, brandSlug, 25);
   if (!rows.length) {
@@ -334,6 +380,11 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
     );
   }
 
+  const aud = await getAudienceProfile(env, brandSlug);
+  const audLine = formatAudienceBriefLine(aud);
+  if (audLine) {
+    blocks.push(`Audience Profile (TikTok Studio): ${audLine}`);
+  }
   blocks.push("Already Published (avoid verbatim overlap):", ...recentTitles);
   return blocks.join("\n");
 }
@@ -366,7 +417,9 @@ export async function getAnalyticsBriefLine(env, brandSlug) {
 export async function buildAnalyticsDashboard(env, brandSlug) {
   const profile = await getBrandProfile(env, brandSlug);
   const slot = getTodayConveyorHint();
-  const rows = await getTopAnalyticsVideos(env, profile.slug, 50);
+  const rows = await getTopAnalyticsVideos(env, profile.slug, 200);
+  const aud = await getAudienceProfile(env, profile.slug);
+  const audLine = formatAudienceBriefLine(aud);
   const ttAcc = await getTikTokAccount(env, profile.slug);
   const ttBadge = ttAcc?.access_token
     ? `✅ TikTok подключён (${escapeHtml(ttAcc.display_name || "Personal")}, 👥 ${Number(ttAcc.follower_count || 0).toLocaleString("ru-RU")})`
@@ -380,7 +433,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
       "",
       "В базе D1 пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>, чтобы подтянуть YouTube, TikTok API и файлы из <code>06-ANALYTICS/inbox/</code>.",
       "",
-      "<i>Быстрый способ для TikTok:</i> просто отправь скриншот экрана «Подробнее» прямо сюда в чат бота.",
+      "<i>Выгрузки TikTok Studio (.zip / .csv)</i> закидывай в Drive → <code>06-ANALYTICS/inbox/</code> и нажимай «Синхр. аналитику».",
     ].join("\n");
   }
 
@@ -418,6 +471,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
     "",
     `📊 Отслежено: <b>${rows.length}</b> видео (YT: ${ytCount} | TT: ${ttCount} | с глубинкой: ${deepCount})`,
     `👁 Всего: <b>${totalViews.toLocaleString("ru-RU")}</b> | Ср.: <b>${avgViews.toLocaleString("ru-RU")}</b> | ❤️ ${totalLikes} | 🔖 ${totalSaves}${avgFullWatch}`,
+    ...(audLine ? [`👥 Аудитория: ${escapeHtml(audLine)}`] : []),
     "",
     "🏆 <b>Топ-5 роликов (обучают /signals и /new):</b>",
   ];
@@ -434,7 +488,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
 
   lines.push(
     "",
-    "<i>💡 Для 1 ролика: просто кинь скрин «Подробнее» сюда в чат. Для пачки: закинь в Drive → <code>06-ANALYTICS/inbox/</code> и нажми «Синхр. аналитику».</i>"
+    "<i>💡 Выгрузки TikTok Studio (.zip / .csv) закидывай в Drive → <code>06-ANALYTICS/inbox/</code> и нажимай «Синхр. аналитику».</i>"
   );
   return lines.join("\n");
 }
@@ -449,10 +503,7 @@ export async function handleAnalyticsCommand(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [{ text: "🔄 Синхр. аналитику (YT + TT + Inbox)", callback_data: "analytics_sync:all" }],
-        [
-          { text: "🎵 TikTok API", callback_data: "tiktok_setup:open" },
-          { text: "📡 3 темы по аналитике", callback_data: "discover_signals:3" },
-        ],
+        [{ text: "📡 3 темы", callback_data: "discover_signals:3" }],
       ],
     },
   });
@@ -487,7 +538,7 @@ export async function handleLogTikTokCommand(env, chatId, trimmed) {
   if (!m) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: "Формат команды:\n<code>/log_tt просмотры лайки сохранения Название ролика</code>\n\nИли просто отправь скриншот экрана «Подробнее» прямо сюда в чат!",
+      text: "Формат команды:\n<code>/log_tt просмотры лайки сохранения Название ролика</code>",
       parse_mode: "HTML",
     });
     return;

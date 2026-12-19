@@ -15,7 +15,7 @@ import urllib.request
 
 from core.gdrive import ensure_project_tree, get_google_access_token, upload_file_to_folder
 from core.telegram_handoff import send_alert
-from core.tiktok_analytics import ingest_drive_analytics_inbox, sync_tiktok_display_api
+from core.tiktok_analytics import format_audience_brief, ingest_drive_analytics_inbox, sync_tiktok_display_api
 
 
 def _yt_get_json(access_token: str, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -157,6 +157,7 @@ def build_self_learning_markdown(
     ch_summary: dict[str, Any],
     videos: list[dict[str, Any]],
     tt_profile: dict[str, Any] | None = None,
+    audience_profile: dict[str, Any] | None = None,
 ) -> str:
     """Builds a portable, 100% brand-agnostic self-learning analytics report for PROJECTS/<slug>/06-ANALYTICS/."""
     total_views = sum(v.get("views", 0) for v in videos)
@@ -207,6 +208,23 @@ def build_self_learning_markdown(
             lines.append(
                 f"- [{v.get('platform', 'yt')}] {v.get('title', '')} — {v.get('views', 0)} views, {v.get('likes', 0)} likes"
             )
+    if audience_profile:
+        lines.extend(["", "## Audience Profile (TikTok Studio Export)"])
+        brief = format_audience_brief(audience_profile)
+        if brief:
+            lines.append(f"- Summary: {brief}")
+        if audience_profile.get("viewers_summary"):
+            vs = audience_profile["viewers_summary"]
+            lines.append(
+                f"- Viewers: {vs.get('total_viewers', 0)} total "
+                f"(New: {vs.get('new_viewers', 0)}, Returning: {vs.get('returning_viewers', 0)} / {vs.get('returning_pct', 0)}%)"
+            )
+        if audience_profile.get("overview_summary"):
+            ov = audience_profile["overview_summary"]
+            lines.append(
+                f"- Period Overview: {ov.get('video_views', 0)} views, {ov.get('profile_views', 0)} profile views, "
+                f"peak day {ov.get('peak_day', '')} ({ov.get('peak_day_views', 0)} views)"
+            )
     lines.append("")
     return "\n".join(lines)
 
@@ -219,16 +237,18 @@ def save_analytics_to_project_drive(
     videos: list[dict[str, Any]],
     daily: dict[str, Any],
     tt_profile: dict[str, Any] | None = None,
+    audience_profile: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Saves structured JSON + Markdown self-learning snapshot into MediaLoop-OS/PROJECTS/<slug>/06-ANALYTICS/."""
     tree = ensure_project_tree(access_token, brand_slug)
     folder_id = tree["analytics_root"]
-    md_text = build_self_learning_markdown(brand_slug, today, ch_summary, videos, tt_profile=tt_profile)
+    md_text = build_self_learning_markdown(brand_slug, today, ch_summary, videos, tt_profile=tt_profile, audience_profile=audience_profile)
     json_payload = {
         "brand_slug": brand_slug,
         "snapshot_date": today,
         "channel": ch_summary,
         "tiktok_profile": tt_profile or {},
+        "audience_profile": audience_profile or {},
         "daily": daily,
         "videos": videos,
     }
@@ -290,7 +310,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         print(f"[analytics] TikTok Display API warning: {exc}", flush=True)
 
     # 3. TikTok Layer 2 (Drive 06-ANALYTICS/inbox/ CSV + Screenshots batch)
-    inbox_res = {"processed_files": 0, "remaining_files": 0, "upserted_videos": 0, "errors": 0}
+    inbox_res = {"processed_files": 0, "remaining_files": 0, "upserted_videos": 0, "csv_tables": 0, "audience_profile": {}, "errors": 0}
     if g_token:
         try:
             inbox_res = ingest_drive_analytics_inbox(g_token, brand_slug, max_files=40)
@@ -317,6 +337,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
                 all_videos,
                 combined_daily,
                 tt_profile=tt_res.get("profile"),
+                audience_profile=inbox_res.get("audience_profile"),
             )
         except Exception as exc:
             print(f"[analytics] Drive 06-ANALYTICS save warning (continuing): {exc}", flush=True)
@@ -333,7 +354,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             tg_chat,
             f"🚨 Всплеск просмотров на старых роликах TikTok ({brand_slug})!\n\n"
             f"{spike_lines}\n\n"
-            f"Скинь 1–2 свежих скрина «Подробнее» по этим роликам прямо сюда в чат — обновлю удержание и досмотры в базе самообучения.",
+            f"При желании закинь свежую выгрузку из TikTok Studio (.zip / .csv) в Drive → 06-ANALYTICS/inbox/ и нажми /sync_analytics.",
         )
 
     # 6. Summary message on manual /sync_analytics
@@ -361,10 +382,14 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
                 if inbox_res["remaining_files"] > 0
                 else ""
             )
+            csv_note = f" ({inbox_res.get('csv_tables', 0)} CSV)" if inbox_res.get("csv_tables") else ""
             parts.append(
-                f"📥 06-ANALYTICS/inbox/: обработано {inbox_res['processed_files']} файлов → "
+                f"📥 06-ANALYTICS/inbox/: обработано {inbox_res['processed_files']} файлов{csv_note} → "
                 f"обновлено {inbox_res['upserted_videos']} роликов{rem_note}"
             )
+            aud_brief = format_audience_brief(inbox_res.get("audience_profile") or {})
+            if aud_brief:
+                parts.append(f"👥 Аудитория (TikTok Studio): {aud_brief}")
         else:
             parts.append("📥 06-ANALYTICS/inbox/: новых файлов нет")
 

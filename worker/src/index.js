@@ -99,7 +99,6 @@ async function sendSystemHub(env, chatId) {
         ],
         [
           { text: t(lang, "sys_btn_yt"), callback_data: "sys_open:yt_mode" },
-          { text: "🎵 TikTok API", callback_data: "sys_open:tiktok" },
         ],
         [
           { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
@@ -125,7 +124,7 @@ async function sendFoldersMessage(env, chatId) {
     `• <a href="https://drive.google.com/drive/my-drive">🎛 Brand Passport & Design: PROJECTS/${active}/01-BRAND/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">🎵 Channel Music: PROJECTS/${active}/04-MUSIC/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">🔥 T5 Flow Inbox: PROJECTS/${active}/05-FLOW-INBOX/</a>`,
-    `• <a href="https://drive.google.com/drive/my-drive">📥 Analytics Inbox (CSV / Screenshots): PROJECTS/${active}/06-ANALYTICS/inbox/</a>`,
+    `• <a href="https://drive.google.com/drive/my-drive">📥 Analytics Inbox (TikTok Studio .zip / .csv): PROJECTS/${active}/06-ANALYTICS/inbox/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">📈 Self-Learning Archive: PROJECTS/${active}/06-ANALYTICS/</a>`,
     `• <a href="https://labs.google/flow">🎬 Google Flow Studio (Nano Banana / Veo 3.1)</a>`,
     `• <a href="https://github.com/${owner}/${repo}/actions">⚙️ GitHub Actions (logs & runs)</a>`,
@@ -201,7 +200,30 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed.startsWith("/tt_verify")) {
+  if (trimmed.startsWith("/set_tt_keys")) {
+    const parts = trimmed.replace(/^\/set_tt_keys(@\S+)?\s*/i, "").trim().split(/\s+/);
+    if (parts.length < 2 || !parts[0] || !parts[1]) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: "Формат команды:\n<code>/set_tt_keys ClientKey ClientSecret</code>",
+        parse_mode: "HTML",
+      });
+      return;
+    }
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_client_key', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(parts[0].trim()).run();
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_client_secret', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(parts[1].trim()).run();
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "✅ Ключи TikTok сохранены в приватную D1! Сейчас покажу кнопку подключения:");
+    await handleTikTokSetupCommand(env, chatId, requestUrl);
+    return;
+  }
+
+    if (trimmed.startsWith("/tt_verify")) {
     const val = trimmed.replace(/^\/tt_verify(@\S+)?\s*/i, "").trim();
     if (!val) {
       await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "Формат: /tt_verify tiktok-developers-site-verification=...");
