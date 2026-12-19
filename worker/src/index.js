@@ -1,6 +1,6 @@
 /**
- * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 2.6 Modular)
- * Routes HTTP API, Telegram Webhook, Commands, Callbacks, and Dual Cron.
+ * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 3.0)
+ * Routes HTTP API, Telegram Webhook, Commands, Callbacks, Signals, and Dual Cron.
  */
 
 import { BOT_MENU_COMMANDS, MAIN_REPLY_KEYBOARD, tgApi } from "./telegram.js";
@@ -23,6 +23,7 @@ import {
   sendTrashList,
   sendVaultList,
 } from "./vault.js";
+import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
 
 async function handleCommand(env, ctx, chatId, text) {
   const trimmed = text.trim();
@@ -43,6 +44,7 @@ async function handleCommand(env, ctx, chatId, text) {
       "🎛 <b>MediaLoop OS — Пульт управления</b>",
       "",
       "Используй кнопки меню внизу или команды:",
+      "• <code>/signals</code> — 📡 найти 3 свежие темы дня с кнопками запуска",
       "• <code>/new тема</code> — исследование + питч + выбор формата (T1–T5)",
       "• <code>/status</code> — очередь и последние задачи",
       "• <code>/limits</code> — квоты и лимиты всех сервисов",
@@ -58,6 +60,11 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed === "📡 Темы дня" || trimmed.startsWith("/signals")) {
+    await handleSignalsCommand(env, ctx, chatId, trimmed === "📡 Темы дня" ? "/signals 3" : trimmed);
+    return;
+  }
+
   if (trimmed === "🎬 Новый ролик") {
     const msg = [
       "🎬 <b>Запуск нового контента</b>",
@@ -65,7 +72,7 @@ async function handleCommand(env, ctx, chatId, text) {
       "Напиши команду с темой, например:",
       "<code>/new Чому мозок саботує нові звички</code>",
       "",
-      "После питча выберешь формат: T1 Карточка, T2 Карусель, T3 Авто-видео, T4 Про-монтаж или T5 Google Flow.",
+      "Или нажми «📡 Темы дня», чтобы получить 3 свежие идеи с опорой на исследования.",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -73,6 +80,7 @@ async function handleCommand(env, ctx, chatId, text) {
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
+          [{ text: "📡 Найти 3 свежие темы дня", callback_data: "discover_signals:3" }],
           [{ text: "⚡ Быстрый тест (психология)", callback_data: "quick_new:default" }],
         ],
       },
@@ -141,7 +149,12 @@ async function handleCommand(env, ctx, chatId, text) {
       chat_id: chatId,
       text: summary,
       reply_markup: {
-        inline_keyboard: [[{ text: "📊 Лимиты", callback_data: "show_limits:open" }]],
+        inline_keyboard: [
+          [
+            { text: "📡 3 свежие темы", callback_data: "discover_signals:3" },
+            { text: "📊 Лимиты", callback_data: "show_limits:open" },
+          ],
+        ],
       },
     });
     return;
@@ -169,7 +182,7 @@ async function handleCommand(env, ctx, chatId, text) {
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: "Неизвестная команда. Нажми /help или отправь /new <тема>.",
+    text: "Неизвестная команда. Нажми /help, /signals или отправь /new <тема>.",
   });
 }
 
@@ -186,6 +199,11 @@ async function handleCallback(env, ctx, callbackQuery) {
       callback_query_id: callbackQuery.id,
       text: "Некорректная кнопка",
     });
+    return;
+  }
+
+  if (action === "discover_signals") {
+    await handleSignalsCallback(env, ctx, chatId, callbackQuery, jobId);
     return;
   }
 
@@ -225,7 +243,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "2.6" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "3.0" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
@@ -307,7 +325,7 @@ export default {
 
   async scheduled(event, env) {
     await runScheduledPublications(env);
-    // Only send the daily Morning Page on the 05:00 UTC (07:00 Kyiv) cron trigger
+    // Only send the daily Morning Page + 3 Autonomous Signals on the 05:00 UTC (07:00 Kyiv) cron trigger
     if (event?.cron && event.cron !== "0 5 * * *") {
       return;
     }
@@ -316,9 +334,15 @@ export default {
     await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
       .bind(today, summary)
       .run();
+    const chatId = String(env.TELEGRAM_CHAT_ID);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: String(env.TELEGRAM_CHAT_ID),
+      chat_id: chatId,
       text: summary,
+      reply_markup: {
+        inline_keyboard: [[{ text: "🔄 Ещё 3 свежие темы", callback_data: "discover_signals:3" }]],
+      },
     });
+    // Stage 3: Autonomous daily trend discovery (3 deduplicated topic cards with 1-tap T1–T5 launch)
+    await sendDailySignals(env, chatId, 3);
   },
 };

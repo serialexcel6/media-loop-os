@@ -7,10 +7,10 @@ export const PUBLISH_WORKFLOW = "stage2-publish.yml";
 
 export const MAIN_REPLY_KEYBOARD = {
   keyboard: [
-    [{ text: "🎬 Новый ролик" }, { text: "📦 Хранилище" }],
-    [{ text: "🗑 Мусорка" }, { text: "📋 Статус" }],
-    [{ text: "📊 Лимиты" }, { text: "📁 Папки и музыка" }],
-    [{ text: "☀️ Morning Page" }, { text: "🙈 Скрыть меню" }],
+    [{ text: "🎬 Новый ролик" }, { text: "📡 Темы дня" }],
+    [{ text: "📦 Хранилище" }, { text: "🗑 Мусорка" }],
+    [{ text: "📋 Статус" }, { text: "📊 Лимиты" }],
+    [{ text: "📁 Папки и музыка" }, { text: "🙈 Скрыть меню" }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -18,6 +18,7 @@ export const MAIN_REPLY_KEYBOARD = {
 
 export const BOT_MENU_COMMANDS = [
   { command: "menu", description: "Открыть панель кнопок" },
+  { command: "signals", description: "📡 Найти 3 свежие темы дня" },
   { command: "new", description: "Создать контент: /new <тема>" },
   { command: "vault", description: "📦 Хранилище отложенных роликов" },
   { command: "trash", description: "🗑 Мусорка (восстановить или удалить)" },
