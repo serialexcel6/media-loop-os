@@ -316,6 +316,25 @@ function makeBar(remaining, total, slots = 6) {
   return color.repeat(filled) + "⬜".repeat(slots - filled);
 }
 
+async function getYoutubePrivacy(env) {
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'youtube_privacy'`).first();
+    const val = String(row?.value || "").trim().toLowerCase();
+    return val === "public" ? "public" : "unlisted";
+  } catch {
+    return "unlisted";
+  }
+}
+
+async function setYoutubePrivacy(env, mode) {
+  const clean = String(mode || "").trim().toLowerCase() === "public" ? "public" : "unlisted";
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('youtube_privacy', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(clean).run();
+  return clean;
+}
+
 async function buildLimitsReport(env) {
   const todayRows = await env.DB.prepare(
     `SELECT status, video_meta_json FROM jobs WHERE date(created_at) = date('now') OR date(updated_at) = date('now')`
@@ -336,10 +355,14 @@ async function buildLimitsReport(env) {
     if (row.status === "published" && tier !== "t2") {
       todayPub += 1;
     }
-    if (meta.duration && tier !== "t1" && tier !== "t2") {
+    if (Number(meta.tts_calls || 0) > 0) {
+      todayTts += Number(meta.tts_calls);
+    } else if (meta.duration && tier !== "t1" && tier !== "t2") {
       todayTts += 1;
     }
-    if (tier !== "t5") {
+    if (Number(meta.flux_calls || 0) > 0) {
+      todayFluxScenes += Number(meta.flux_calls);
+    } else if (tier !== "t5") {
       todayFluxScenes += Number(meta.scene_count || 0);
     }
   }
@@ -633,6 +656,29 @@ async function handleCommand(env, ctx, chatId, text) {
     return;
   }
 
+  if (trimmed.startsWith("/yt_mode")) {
+    const arg = trimmed.replace(/^\/yt_mode\s*/i, "").trim().toLowerCase();
+    if (arg === "public" || arg === "unlisted") {
+      const saved = await setYoutubePrivacy(env, arg);
+      const label = saved === "public" ? "🌍 Боевой (public — видят все)" : "🔒 Тест (unlisted — доступ по ссылке)";
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${label}`);
+      return;
+    }
+    const cur = await getYoutubePrivacy(env);
+    const curLabel = cur === "public" ? "🌍 Боевой (public — видят все)" : "🔒 Тест (unlisted — доступ по ссылке)";
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: `🎬 Режим публикации YouTube Shorts\nСейчас: ${curLabel}\n\nВыбери режим:`,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: "🔒 Тест (Unlisted)", callback_data: "yt_mode_set:unlisted" },
+          { text: "🌍 Боевой (Public)", callback_data: "yt_mode_set:public" },
+        ]],
+      },
+    });
+    return;
+  }
+
   if (trimmed.startsWith("/schedule")) {
     const rest = trimmed.replace(/^\/schedule(@\S+)?\s*/i, "").trim();
     const m = rest.match(/^(\S+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})$/);
@@ -791,7 +837,7 @@ async function handleCommand(env, ctx, chatId, text) {
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
       topic: job.topic || "психологія",
-      voice: job.voice || env.DEFAULT_VOICE || "Charon",
+      voice: job.voice || env.DEFAULT_VOICE || "Algenib",
       job_id: job.job_id,
       mode: "repair",
       tier: String(meta.tier || "t4"),
@@ -866,7 +912,7 @@ async function handleCommand(env, ctx, chatId, text) {
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: job.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
       topic: job.topic || "психологія",
-      voice: job.voice || env.DEFAULT_VOICE || "Charon",
+      voice: job.voice || env.DEFAULT_VOICE || "Algenib",
       job_id: job.job_id,
       mode: "repair",
       tier: String(meta.tier || "t4"),
@@ -895,7 +941,7 @@ async function handleCommand(env, ctx, chatId, text) {
 
     const jobId = makeJobId();
     const brand = env.DEFAULT_BRAND || "channel-01-uk";
-    const voice = env.DEFAULT_VOICE || "Charon";
+    const voice = env.DEFAULT_VOICE || "Algenib";
 
     await env.DB.prepare(
       `INSERT INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'queued')`
@@ -995,7 +1041,7 @@ async function handleCallback(env, ctx, callbackQuery) {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
     const topic = existingJob?.topic || "психологія";
-    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Charon";
+    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
 
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
@@ -1206,6 +1252,14 @@ async function handleCallback(env, ctx, callbackQuery) {
     return;
   }
 
+  if (action === "yt_mode_set") {
+    const saved = await setYoutubePrivacy(env, jobId);
+    const label = saved === "public" ? "🌍 Боевой (public — видят все)" : "🔒 Тест (unlisted — доступ по ссылке)";
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `YouTube: ${saved}` });
+    await sendText(token, chatId, `✅ Режим YouTube обновлён: ${label}`);
+    return;
+  }
+
   if (action === "trash_purge") {
     await env.DB.prepare(`UPDATE jobs SET status = 'deleted', updated_at = datetime('now') WHERE job_id = ?`)
       .bind(jobId)
@@ -1262,7 +1316,7 @@ async function handleCallback(env, ctx, callbackQuery) {
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk",
       topic: existingJob.topic || "психологія",
-      voice: existingJob.voice || env.DEFAULT_VOICE || "Charon",
+      voice: existingJob.voice || env.DEFAULT_VOICE || "Algenib",
       job_id: jobId,
       mode: "repair",
       tier: String(meta.tier || "t4"),
@@ -1311,7 +1365,7 @@ async function handleCallback(env, ctx, callbackQuery) {
 
     const brand = existingJob.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
     const topic = existingJob.topic || "психологія";
-    const voice = existingJob.voice || env.DEFAULT_VOICE || "Charon";
+    const voice = existingJob.voice || env.DEFAULT_VOICE || "Algenib";
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand,
       topic,
@@ -1342,7 +1396,7 @@ async function handleCallback(env, ctx, callbackQuery) {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     const brand = existingJob?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
     const topic = existingJob?.topic || "психологія";
-    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Charon";
+    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
 
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand,
@@ -1478,7 +1532,7 @@ async function handleCallback(env, ctx, callbackQuery) {
       await env.DB.prepare(
         `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, ?)`
       )
-        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Charon", finalStatus)
+        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Algenib", finalStatus)
         .run();
     }
 
@@ -1508,7 +1562,7 @@ async function handleCallback(env, ctx, callbackQuery) {
       await env.DB.prepare(
         `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'skipped')`
       )
-        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Charon")
+        .bind(jobId, env.DEFAULT_BRAND || "channel-01-uk", "Manual Actions run", env.DEFAULT_VOICE || "Algenib")
         .run();
     }
     await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'skip', ?)`)
@@ -1534,7 +1588,7 @@ async function handleCallback(env, ctx, callbackQuery) {
   if (action === "regen") {
     const topic = existing?.topic || "Чому мозок уникає важливих рішень і як це зламати за 2 хвилини";
     const brand = existing?.brand_slug || env.DEFAULT_BRAND || "channel-01-uk";
-    const voice = existing?.voice || env.DEFAULT_VOICE || "Charon";
+    const voice = existing?.voice || env.DEFAULT_VOICE || "Algenib";
     const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
     const tier = String(videoMeta.tier || "t3").toLowerCase();
     const newJobId = makeJobId();
@@ -1579,7 +1633,13 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "2.4" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "2.5" });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const ytMode = await getYoutubePrivacy(env);
+      return Response.json({ ok: true, youtube_privacy: ytMode });
     }
 
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {
@@ -1599,7 +1659,7 @@ export default {
           body.job_id,
           body.brand_slug || "channel-01-uk",
           body.topic || "",
-          body.voice || "Charon",
+          body.voice || "Algenib",
           body.status || "pending_approval",
           body.telegram_message_id || null,
           JSON.stringify(body.script || {}),
@@ -1653,8 +1713,12 @@ export default {
     return new Response("Not Found", { status: 404 });
   },
 
-  async scheduled(_event, env) {
+  async scheduled(event, env) {
     await runScheduledPublications(env);
+    // Only send the daily Morning Page on the 05:00 UTC (07:00 Kyiv) cron trigger
+    if (event?.cron && event.cron !== "0 5 * * *") {
+      return;
+    }
     const summary = await buildMorningPage(env);
     const today = new Date().toISOString().slice(0, 10);
     await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
