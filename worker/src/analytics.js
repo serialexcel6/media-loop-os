@@ -84,7 +84,35 @@ function mergeJsonObjects(existingRaw, incomingRaw) {
   return JSON.stringify(merged);
 }
 
+
+let analyticsSchemaEnsured = false;
+
+export async function ensureAnalyticsSchema(env) {
+  if (analyticsSchemaEnsured) return;
+  const alters = [
+    "ALTER TABLE analytics_videos ADD COLUMN avg_watch_sec REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE analytics_videos ADD COLUMN total_watch_sec REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE analytics_videos ADD COLUMN full_watch_rate REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE analytics_videos ADD COLUMN reach INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE analytics_videos ADD COLUMN retention_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE analytics_videos ADD COLUMN traffic_sources_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE analytics_videos ADD COLUMN demographics_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE analytics_videos ADD COLUMN source TEXT NOT NULL DEFAULT 'api'",
+    "ALTER TABLE analytics_videos ADD COLUMN prev_views INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE analytics_videos ADD COLUMN spike_alerted_at TEXT",
+  ];
+  for (const sql of alters) {
+    try {
+      await env.DB.prepare(sql).run();
+    } catch {
+      // Column already exists
+    }
+  }
+  analyticsSchemaEnsured = true;
+}
+
 export async function upsertAnalytics(env, payload) {
+  await ensureAnalyticsSchema(env);
   const brandSlug = String(payload?.brand_slug || (await getActiveBrand(env))).trim();
   const videos = Array.isArray(payload?.videos) ? payload.videos : [];
   let upsertedVideos = 0;
@@ -229,6 +257,7 @@ export async function upsertAnalytics(env, payload) {
 }
 
 export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform = "") {
+  await ensureAnalyticsSchema(env);
   try {
     if (platform) {
       const res = await env.DB.prepare(

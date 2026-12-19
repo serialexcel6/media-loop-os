@@ -286,6 +286,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     try:
         tt_res = sync_tiktok_display_api(brand_slug)
     except Exception as exc:
+        tt_res["error"] = str(exc)[:180]
         print(f"[analytics] TikTok Display API warning: {exc}", flush=True)
 
     # 3. TikTok Layer 2 (Drive 06-ANALYTICS/inbox/ CSV + Screenshots batch)
@@ -349,6 +350,8 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             tt_views = f"{sum(v['views'] for v in tt_vids):,}".replace(",", " ")
             tt_subs = (tt_res.get("profile") or {}).get("follower_count", 0)
             parts.append(f"🎵 TikTok API: {len(tt_vids)} видео | {tt_views} просм. | 👥 {tt_subs}")
+        elif tt_res.get("error"):
+            parts.append(f"⚠️ TikTok API ошибка: {tt_res['error']}")
         else:
             parts.append("🎵 TikTok API: пока не подключён (/tiktok)")
 
