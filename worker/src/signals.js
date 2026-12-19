@@ -6,6 +6,7 @@
 import { escapeHtml, makeJobId, parseJsonBlock, tgApi } from "./telegram.js";
 import { buildPitchKeyboard } from "./pitch.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { getTodayConveyorHint, getTopInsightsForPrompt } from "./analytics.js";
 
 function parseJsonArrayOrObject(rawText) {
   let text = String(rawText || "").trim();
@@ -83,6 +84,8 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   const clamped = Math.max(1, Math.min(5, Number(count) || 3));
   const lang = profile.language_name;
   const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
+  const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
+  const todaySlot = getTodayConveyorHint();
   const avoidBlock = avoidList.length
     ? `AVOID repeating or overlapping with these already-covered topics:\n${avoidList.map((t) => `- ${t}`).join("\n")}`
     : "No prior topics yet.";
@@ -117,6 +120,11 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     forbiddenBlock ? `\n${forbiddenBlock}` : "",
     "",
     avoidBlock,
+    "",
+    analyticsBlock,
+    "",
+    `TODAY CONVEYOR SLOT: ${todaySlot.promptHint}`,
+    "NOTE: Minimize T1 (static dark-text loop). Prefer T2 (Photo Carousel) or T3/T4/T5 (voiced cinema 35-55s).",
     "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",

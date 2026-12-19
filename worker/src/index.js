@@ -25,6 +25,14 @@ import {
 } from "./vault.js";
 import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
 import {
+  getTopAnalyticsVideos,
+  handleAnalyticsCallback,
+  handleAnalyticsCommand,
+  handleLogTikTokCommand,
+  handleSyncAnalyticsCommand,
+  upsertAnalytics,
+} from "./analytics.js";
+import {
   getActiveBrand,
   getBrandProfile,
   handleBrandCallback,
@@ -59,6 +67,7 @@ async function handleCommand(env, ctx, chatId, text) {
       "• <code>/new тема</code> — питч + выбор формата (T1–T5)",
       "• <code>/brand</code> — 🎛 сменить канал / проверить синхронизацию",
       "• <code>/sync_brands</code> — 🔄 обновить каналы из Google Drive",
+      "• <code>/analytics</code> — 📈 топ-ролики и обучение на аналитике",
       "• <code>/status</code> | <code>/limits</code> | <code>/yt_mode</code>",
     ].join("\n");
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -77,6 +86,21 @@ async function handleCommand(env, ctx, chatId, text) {
 
   if (trimmed.startsWith("/sync_brands")) {
     await handleSyncBrandsCommand(env, chatId);
+    return;
+  }
+
+  if (trimmed === "📈 Аналитика" || trimmed.startsWith("/analytics")) {
+    await handleAnalyticsCommand(env, chatId);
+    return;
+  }
+
+  if (trimmed.startsWith("/sync_analytics")) {
+    await handleSyncAnalyticsCommand(env, chatId);
+    return;
+  }
+
+  if (trimmed.startsWith("/log_tt")) {
+    await handleLogTikTokCommand(env, chatId, trimmed);
     return;
   }
 
@@ -235,6 +259,10 @@ async function handleCallback(env, ctx, callbackQuery) {
     return;
   }
 
+  if (await handleAnalyticsCallback(env, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
+
   if (action === "discover_signals") {
     await handleSignalsCallback(env, ctx, chatId, callbackQuery, jobId);
     return;
@@ -267,7 +295,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "3.1" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.0" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/settings/youtube_privacy") {
@@ -288,6 +316,20 @@ export default {
       const body = await request.json();
       const count = await upsertSyncedBrands(env, body.brands || []);
       return Response.json({ ok: true, synced: count });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/analytics/sync") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json();
+      const res = await upsertAnalytics(env, body);
+      return Response.json(res);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/analytics/top") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
+      const videos = await getTopAnalyticsVideos(env, brand, 15);
+      return Response.json({ ok: true, brand_slug: brand, videos });
     }
 
     const brandMatch = url.pathname.match(/^\/api\/brands\/([a-zA-Z0-9_-]+)$/);
@@ -383,7 +425,10 @@ export default {
       chat_id: chatId,
       text: summary,
       reply_markup: {
-        inline_keyboard: [[{ text: "🔄 Ещё 3 свежие темы", callback_data: "discover_signals:3" }]],
+        inline_keyboard: [[
+          { text: "📈 Аналитика", callback_data: "analytics_open:dashboard" },
+          { text: "🔄 Ещё 3 свежие темы", callback_data: "discover_signals:3" },
+        ]],
       },
     });
     await sendDailySignals(env, chatId, 3);

@@ -3,6 +3,8 @@
  */
 
 import { sendText, tgApi } from "./telegram.js";
+import { getActiveBrand } from "./brands.js";
+import { getAnalyticsBriefLine } from "./analytics.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
@@ -114,6 +116,8 @@ export async function buildMorningPage(env) {
     `SELECT job_id, brand_slug, topic, status FROM jobs ORDER BY created_at DESC LIMIT 5`
   ).all();
 
+  const activeBrand = await getActiveBrand(env);
+  const analyticsLine = await getAnalyticsBriefLine(env, activeBrand);
   const statusMap = Object.fromEntries((counts.results || []).map((r) => [r.status, r.cnt]));
   const lines = [
     "☀️ MediaLoop OS — Morning Page (07:00)",
@@ -122,6 +126,7 @@ export async function buildMorningPage(env) {
     `• Ждут решения: ${pending?.cnt || 0}`,
     `• Активных Loop Interruptions: ${openAlerts?.cnt || 0}`,
     `• Telegram-канал: ${env.TG_CHANNEL_ID ? env.TG_CHANNEL_ID : "не подключён"}`,
+    analyticsLine,
   ];
 
   if (recent.results && recent.results.length > 0) {

@@ -15,6 +15,7 @@ import {
   tgApi,
 } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { getTopInsightsForPrompt } from "./analytics.js";
 
 export function formatPitchCardHtml(jobId, brand, pitch) {
   const title = String(pitch.title || "Untitled").trim();
@@ -82,6 +83,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   const apiKey = env.GEMINI_API_KEY;
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile.language_name;
+  const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
   const angleNote = isRepitch
     ? "IMPORTANT: Propose a FRESH, non-obvious, contrarian angle DIFFERENT from generic advice."
     : "Propose a sharp, non-clickbait editorial angle tailored to this brand.";
@@ -98,6 +100,8 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     `Content language: ${lang}.`,
     `Topic: "${topic}"`,
     angleNote,
+    "",
+    analyticsBlock,
     "",
     sourcesLine,
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",

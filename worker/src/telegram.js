@@ -9,8 +9,9 @@ export const MAIN_REPLY_KEYBOARD = {
   keyboard: [
     [{ text: "🎬 Новый ролик" }, { text: "📡 Темы дня" }],
     [{ text: "📦 Хранилище" }, { text: "🗑 Мусорка" }],
-    [{ text: "📋 Статус" }, { text: "📊 Лимиты" }],
-    [{ text: "📁 Папки и музыка" }, { text: "🙈 Скрыть меню" }],
+    [{ text: "📈 Аналитика" }, { text: "📊 Лимиты" }],
+    [{ text: "📋 Статус" }, { text: "📁 Папки и музыка" }],
+    [{ text: "🙈 Скрыть меню" }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -19,6 +20,8 @@ export const MAIN_REPLY_KEYBOARD = {
 export const BOT_MENU_COMMANDS = [
   { command: "menu", description: "Открыть панель кнопок" },
   { command: "signals", description: "📡 Найти 3 свежие темы дня" },
+  { command: "analytics", description: "📈 Аналитика канала и топ-ролики" },
+  { command: "log_tt", description: "🎵 Записать метрики TikTok вручную" },
   { command: "new", description: "Создать контент: /new <тема>" },
   { command: "brand", description: "🎛 Активный канал / сменить бренд" },
   { command: "sync_brands", description: "🔄 Синхронизировать бренды с Drive" },
