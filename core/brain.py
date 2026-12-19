@@ -59,7 +59,7 @@ def research_trends_and_music(api_key: str, model_name: str, topic: str, languag
     query_prompt = (
         f"Research three things using Google Search for an intellectual psychology short in language '{language}' "
         f"about the topic: '{topic}'.\n"
-        f"1. 1-2 real, verifiable psychological mechanisms, cognitive biases, or peer-reviewed concepts related to this topic "
+        f"1. 1-2 real, verifiable facts, mechanisms, studies, or domain-authentic principles for this brand's niche "
         f"(name the exact effect/author/mechanism; NEVER invent statistics or fake studies).\n"
         f"2. Top 6-8 real search keywords/phrases people type into TikTok/YouTube search in '{language}' about this topic.\n"
         f"3. 2-3 real, well-known calm/intellectual/cinematic TikTok background audio tracks "
@@ -131,7 +131,7 @@ Return ONLY valid JSON with this exact schema:
   "title": "Short compelling title in {brand.language} (max 52 chars)",
   "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core psychological angle of this piece",
   "viewer_value": "1 specific, concrete takeaway or tool the viewer walks away with in {brand.language} (NEVER generic fluff)",
-  "research_basis": "1-2 sentences in {brand.language} naming the real psychological mechanism, cognitive effect, or study backing this topic",
+  "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study backing this topic",
   "key_points": [
     "Concise point 1 for T1 static card (max 9 words, {brand.language})",
     "Concise point 2 (max 9 words, {brand.language})",
@@ -222,7 +222,7 @@ Return ONLY valid JSON with this exact schema:
   "title": "Short cinematic title in {brand.language} (max 52 chars)",
   "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core psychological angle",
   "viewer_value": "1 specific, concrete psychological shift or practical takeaway in {brand.language}",
-  "research_basis": "1-2 sentences in {brand.language} naming the real psychological mechanism, cognitive bias, or study",
+  "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study",
   "visual_bible": {{
     "world": "A FRESH, topic-specific visual universe invented from scratch for THIS exact script (choose the authentic era, geography, architecture, nature, or interior that truly belongs to this topic—NEVER default to generic brutalist concrete or dark tunnels)",
     "protagonist_or_motif": "A topic-native recurring character, pair of hands, or symbolic visual anchor tailored to THIS story (vary age, gender, attire, or use non-human/environmental storytelling when it fits better—NEVER default to a generic man in a dark coat)",

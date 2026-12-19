@@ -142,6 +142,7 @@ def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
     for mood_name in ("dark", "calm", "tension"):
         top_ids[f"music_{mood_name}"] = ensure_folder(access_token, mood_name, parent_id=music_root)
     top_ids["flow_inbox"] = top_ids["05-FLOW-INBOX"]
+    top_ids["analytics_root"] = top_ids["06-ANALYTICS"]
     return top_ids
 
 

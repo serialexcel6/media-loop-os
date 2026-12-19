@@ -114,7 +114,7 @@ def render_t1_editorial_card(
 
     # Title
     title_font = _load_font(62, bold=True)
-    title_text = str(script.get("title") or "Психологія мислення").strip()
+    title_text = str(script.get("title") or "MediaLoop OS").strip()
     title_lines = _wrap_text(draw, title_text, title_font, max_w)[:3]
     for line in title_lines:
         draw.text((margin_x, y), line, font=title_font, fill=white)
@@ -226,7 +226,7 @@ def render_t2_carousel(
     draw.rounded_rectangle([margin_x, 310, margin_x + 110, 320], radius=5, fill=gold)
 
     y = 365
-    title = str(script.get("title") or "Психологія мислення").strip()
+    title = str(script.get("title") or "MediaLoop OS").strip()
     for line in _wrap_text(draw, title, cover_title_font, max_w)[:4]:
         draw.text((margin_x, y), line, font=cover_title_font, fill=white)
         y += 92

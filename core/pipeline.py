@@ -15,6 +15,7 @@ import urllib.request
 from typing import Any
 import wave
 
+from core.analytics import run_sync_analytics
 from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import (
@@ -141,16 +142,16 @@ def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
         "music_mood": "dark",
         "telegram_caption": "Твій мозок не лінується — він уникає невизначеності. Зменш перший крок до 2 хвилин, і опір зникне.",
         "tiktok_seo_caption": "Чому мозок уникає важливих рішень і як побороти прокрастинацію за 2 хвилини.",
-        "tiktok_hashtags": ["#психологія", "#прокрастинація", "#продуктивність", "#саморозвиток", "#мислення"],
+        "tiktok_hashtags": ["#media", "#demo", "#test", "#shorts", "#content"],
         "tiktok_music": {
             "track": "Øneheart x reidenshi - snowfall",
             "mood": "спокійний атмосферний ембієнт",
             "volume_pct": "5-8%",
         },
         "youtube_title": "Чому мозок уникає важливих рішень",
-        "youtube_description": "Як подолати прокрастинацію за 2 хвилини. #психологія #продуктивність",
+        "youtube_description": "Dry-run test video description. #media #demo",
         "caption": "Твій мозок не лінується — він уникає невизначеності.",
-        "hashtags": ["#психологія", "#прокрастинація", "#продуктивність", "#саморозвиток", "#мислення"],
+        "hashtags": ["#media", "#demo", "#test", "#shorts", "#content"],
         "qa_passed": True,
         "qa_notes": "Dry-run fixture passed.",
         "loop_interruption_reason": "",
@@ -502,8 +503,8 @@ def _ensure_full_script(
         raise RuntimeError("Missing required environment variable: GEMINI_API_KEY")
 
     approved_pitch = existing_script if existing_script else None
-    script = generate_script(gemini_key, brand, topic or "психологія", approved_pitch=approved_pitch, tier=tier)
-    return script, topic or str(script.get("title") or "психологія"), None, 0.0
+    script = generate_script(gemini_key, brand, topic or brand.display_name or "featured topic", approved_pitch=approved_pitch, tier=tier)
+    return script, topic or str(script.get("title") or brand.display_name or "featured topic"), None, 0.0
 
 
 def main() -> int:
@@ -515,7 +516,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -541,6 +542,8 @@ def main() -> int:
 
     if mode == "sync_brands":
         return _run_sync_brands()
+    if mode == "sync_analytics":
+        return run_sync_analytics(args.brand)
     if mode == "remix_music":
         return _run_remix_music(job_id, out_dir)
     if mode == "repair":
