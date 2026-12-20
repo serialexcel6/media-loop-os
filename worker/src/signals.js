@@ -184,7 +184,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     `      "research_basis": "1 sentence in ${lang} naming the real verifiable source, mechanism, or study",`,
     `      "key_points": ["Short point 1", "Point 2", "Point 3", "Point 4"],`,
     `      "hook": "Opening 2-second tension/paradox hook in ${lang}",`,
-    '      "recommended_tier": "t1 | t2 | t4 | t5",',
+    '      "recommended_tier": "t1 | t2 | t3 | t4 | t5",',
     `      "recommended_reason": "3-6 words in Russian explaining why this format fits",`,
     '      "music_mood": "dark | calm | tension"',
     "    }",
@@ -194,14 +194,14 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
 
   // Worker ctx.waitUntil() has a 30s hard limit: use fast Flash models with tight timeouts
   const attempts = [
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 11000 },
-    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 11000 },
-    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 6000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 9000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 8000 },
+    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 5000 },
   ];
   const attemptErrors = [];
 
   for (const { model, useSearch, timeoutMs } of attempts) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const payload = {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.75 },
@@ -214,7 +214,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs || 10000),
       });

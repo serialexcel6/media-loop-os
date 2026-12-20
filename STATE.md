@@ -1,9 +1,9 @@
 # MediaLoop OS — Current State
 
-**Version:** `v4.9.10` (2026-12-20)
-**Active Focus:** Signals/Pitch fast JSON timeouts (eliminating 429 Search & 5–6s aborts), Council `breakout_opportunities` surfaced in Telegram & Drive, Council anti-hallucination & `T1–T5` guardrail.
+**Version:** `v5.0.0` (2026-12-20)
+**Active Focus:** Full end-to-end stabilization of video production, subtitle sync, Cloudflare Worker cron/queue/timeouts, security hardening, and Google Drive alignment.
 
-## Changes in `v4.9.10`
-- **`worker/src/signals.js` & `worker/src/pitch.js`:** Dropped Search-grounded `gemini-3.8-flash+s` (was hitting HTTP 429), set realistic timeouts within Worker 30s limit (`gemini-flash-latest` 11s → `gemini-3.5-flash-lite` 11s → `gemini-3.8-flash` 6s), removed duplicate Council directives block in `signals.js`.
-- **`worker/src/analytics.js`:** Softened `DEEP AI STRATEGIST DIRECTIVES (FOLLOW STRICTLY THIS WEEK)` to `AI COUNCIL EDITORIAL GUIDANCE` so Council brainstorms never override hard `T1–T5` format/duration rules.
-- **`core/strategist.py`:** Surfaces `🚀 Идеи из малых прорывов` (`breakout_opportunities`) in both Telegram Council summary and Drive `council_debate_*.md` report; added explicit rule forbidding fabricated code bugs and `T1–T5` duration overrides.
+## Changes in `v5.0.0`
+- **Subtitle & Sync Core (`core/subtitles.py`, `core/render.py`):** Non-monotonic outlier rejection in Gemini Audio Alignment, fallback to Gemini Audio when Whisper snap match is `<30%` (never raw corrupted transcript), `vad_filter=True` with safe fallback, 200ms lead-pad alignment, unique per-job temp `.ass` paths (no concurrent clobber).
+- **Visuals, T1/T2/T3 & T5 (`core/visuals.py`, `core/cards.py`, `core/pipeline.py`, `core/gdrive.py`, `core/brain.py`, `core/critic.py`):** Magic-byte image validation & Telegram alert on empty FLUX, stronger hands/clock scrub, T1 uploads static `t1_card.png` alongside 9s MP4 + fixes digit regex & bullet highlight bugs + critic checks `key_points`, T2 unlocks 6th slide & drops wasted FLUX in repair, T3 aligned to `20–25s` & 4–7 scenes, T5 natural numeric file sorting, `0.0` score falsy fix.
+- **Cloudflare Worker Stability & Security (`worker/src/index.js`, `queue.js`, `pitch.js`, `signals.js`, `reports.js`):** Fixed odd-day cron crash (imported `makeJobId`), unlocked `card`/`short`/`flagship` in `queue.js` grid & `/queue` UI, wrapped `JSON.parse` & `scheduled()` safely, safe 2h cutoff on `/clean_pitches`, 22s Gemini timeout budget (`9s+8s+5s`), added `t3` to `signals.js` schema, scoped morning digest to active brand, constant-time secret comparison, `x-goog-api-key` headers, version bumped to `5.0.0`.

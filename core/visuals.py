@@ -34,6 +34,7 @@ _FACE_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bclose[\s-]?up(?:\s+shot)?\b", re.I), "medium-wide atmospheric shot"),
     (re.compile(r"\bmedium[\s-]?close\b", re.I), "medium-wide shot from behind"),
     (re.compile(r"\bface\b", re.I), "shadowed silhouette from behind"),
+    (re.compile(r"\b(?:human\s+)?(?:hands|palms|fingers|wrist|clock|wristwatch|stopwatch|phone\s+screen)\b", re.I), "dramatic shadow geometry on dark stone"),
 ]
 
 _HUMAN_RE = re.compile(r"\b(man|woman|person|people|couple|figure|human|protagonist|character|stranger|silhouette)\b", re.I)
@@ -88,6 +89,12 @@ def _generate_cf_flux_image(
                 img_bytes = base64.b64decode(b64_img)
             else:
                 img_bytes = raw
+            if len(img_bytes) < 2048 or not (
+                img_bytes[:3] == b"\xff\xd8\xff"
+                or img_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+                or img_bytes[:4] == b"RIFF"
+            ):
+                raise RuntimeError(f"Workers AI returned invalid image payload ({len(img_bytes)} bytes)")
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(img_bytes)
             return output_path

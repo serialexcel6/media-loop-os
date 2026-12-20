@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 import json
+import os
 import math
 import random
 import shutil
@@ -183,7 +184,7 @@ def _render_animated_scenes_backdrop(
     cinematic_grade: bool = False,
     scene_durations: list[float] | None = None,
 ) -> Path:
-    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with variable beat-synced pacing & 0.45s crossfades."""
+    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with variable beat-synced pacing & 0.22s crossfades."""
     fps = 30
     xfade_dur = 0.22 if len(scene_media) > 1 else 0.0
     n = len(scene_media)
@@ -317,7 +318,7 @@ def render_vertical_video(
     chunks = group_word_chunks(words, max_words=3, max_chars=22)
     build_interactive_ass(ass_path, brand_label, chunks, duration)
 
-    safe_ass_tmp = Path("/tmp/medialoop_active_subs.ass")
+    safe_ass_tmp = Path(f"/tmp/medialoop_subs_{abs(hash(str(output_mp4)))}_{os.getpid()}.ass")
     shutil.copy2(ass_path, safe_ass_tmp)
     ass_filter_path = str(safe_ass_tmp).replace("\\", "/").replace(":", r"\:")
     total_dur = duration + 0.4

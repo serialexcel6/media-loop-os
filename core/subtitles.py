@@ -263,9 +263,9 @@ def _gemini_audio_align(
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
             }
             req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 method="POST",
             )
             try:
@@ -287,6 +287,20 @@ def _gemini_audio_align(
                         s = max(0.0, min(float(it.get("s", 0.0)), total_duration))
                         e = max(s + 0.05, min(float(it.get("e", s + 0.2)), total_duration))
                         slots[idx] = WordTiming(text=ref_words[idx], start=s, end=e)
+
+                # Reject non-monotonic outliers so one hallucinated timestamp never drags the rest to the end
+                last_good_s = -1.0
+                for k in range(len(slots)):
+                    w = slots[k]
+                    if w is None:
+                        continue
+                    expected_pos = (k / max(len(slots), 1)) * total_duration
+                    if w.start < last_good_s - 0.35 or abs(w.start - expected_pos) > max(6.0, total_duration * 0.45):
+                        slots[k] = None
+                    else:
+                        last_good_s = max(last_good_s, w.start)
+                if sum(1 for w in slots if w is not None) < max(3, int(len(ref_words) * 0.45)):
+                    continue
 
                 # Fill any minor gaps smoothly
                 n = len(ref_words)
@@ -502,7 +516,10 @@ def align_words(
                     )
                     model = WhisperModel(model_size, device="cpu", compute_type="int8")
                     try:
-                        raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=False)
+                        try:
+                            raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=True)
+                        except Exception:
+                            raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=False)
                     except Exception as no_vad_exc:
                         print(f"[subtitles] Whisper {model_size} error: {no_vad_exc}", flush=True)
                         raw_aligned = []
@@ -521,10 +538,10 @@ def align_words(
                         flush=True,
                     )
                     return snapped, f"whisper-{used_model}"
-                merged = _strip_trailing_hallucination_burst(_merge_subword_tokens(raw_aligned))
-                if len(merged) >= 3:
-                    print(f"[subtitles] Whisper ({used_model}) aligned {len(merged)} merged words.", flush=True)
-                    return merged, f"whisper-{used_model}"
+                print(
+                    f"[subtitles] Whisper ({used_model}) snap match too low; falling back to Gemini Audio alignment instead of raw transcript.",
+                    flush=True,
+                )
             print("[subtitles] Whisper returned too few words; trying Gemini Audio alignment.", flush=True)
         except Exception as exc:
             print(f"[subtitles] faster-whisper unavailable ({exc}); trying Gemini Audio alignment.", flush=True)

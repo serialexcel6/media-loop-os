@@ -110,12 +110,12 @@ function _trimWord(str, maxLen = 52) {
 export async function buildMorningPage(env) {
   const activeBrand = await getActiveBrand(env);
   const counts = await env.DB.prepare(
-    `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') GROUP BY status`
-  ).all();
+    `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') GROUP BY status`
+  ).bind(activeBrand).all();
 
   const pending = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'pending_pitch', 'pending_approval', 'waiting_flow_assets')`
-  ).first();
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'pending_pitch', 'pending_approval', 'waiting_flow_assets') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+  ).bind(activeBrand).first();
 
   const schedRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'scheduled' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
@@ -126,14 +126,15 @@ export async function buildMorningPage(env) {
   ).bind(activeBrand).first();
 
   const ideaRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`
-  ).first();
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+  ).bind(activeBrand).first();
 
   const recent = await env.DB.prepare(
     `SELECT job_id, topic, status FROM jobs
-     WHERE status NOT IN ('deleted', 'archived', 'skipped')
+     WHERE status NOT IN ('deleted', 'archived', 'skipped', 'rejected')
+       AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')
      ORDER BY updated_at DESC LIMIT 5`
-  ).all();
+  ).bind(activeBrand).all();
 
   const analyticsLine = await getAnalyticsBriefLine(env, activeBrand);
   const statusMap = Object.fromEntries((counts.results || []).map((r) => [r.status, r.cnt]));
@@ -151,7 +152,7 @@ export async function buildMorningPage(env) {
   };
 
   const lines = [
-    `📊 <b>MediaLoop OS v4.9.8 — Статус</b>`,
+    `📊 <b>MediaLoop OS v5.0.0 — Статус</b>`,
     `• Канал: <code>${escapeHtml(activeBrand)}</code> | Telegram: ${env.TG_CHANNEL_ID ? escapeHtml(String(env.TG_CHANNEL_ID)) : "не подключён"}`,
     `• За 24ч: опубликовано <b>${statusMap.published || 0}</b> • пропущено <b>${statusMap.skipped || 0}</b>`,
     `• Очередь: <b>${schedRow?.cnt || 0}</b> | Готовые: <b>${vaultRow?.cnt || 0}</b> | Идеи: <b>${ideaRow?.cnt || 0}</b>`,

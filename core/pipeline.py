@@ -402,12 +402,8 @@ def _run_repair_carousel(
         script["carousel_slides"] = raw_slides
     print(f"[pipeline] T2 AI-fix applied {applied} slide updates for job {job_id}", flush=True)
 
+    # Pure matte obsidian editorial style (zero wasted FLUX calls on T2)
     bg_image = None
-    try:
-        imgs = generate_scene_images(script, out_dir / "t2_bg", max_scenes=1)
-        bg_image = imgs[0] if imgs else None
-    except Exception as exc:
-        print(f"[pipeline] T2 repair backdrop warning: {exc}", flush=True)
 
     from core.cards import render_t2_carousel
     slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image, brand_label=brand.display_name)
@@ -740,7 +736,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
         duration=float(video_meta.get("duration") or 0.0),
         subtitle_method=str(video_meta.get("subtitle_method") or ""),
     )
-    if not rev or not rev.get("score"):
+    if not rev or rev.get("score") is None:
         send_alert(tg_token, tg_chat, f"⚠️ Агенты не смогли завершить разбор превью ({job_id}). Попробуй ещё раз.")
         return 1
 
@@ -986,6 +982,7 @@ def main() -> int:
                     master_mp4=output_mp4,
                     tiktok_clean_mp4=output_clean_mp4,
                     script_json=script_json_path,
+                    scene_images=[card_png],
                 )
                 qa_info["drive_file_id"] = drive_info["id"]
                 qa_info["drive_url"] = drive_info["webViewLink"]
@@ -1082,8 +1079,10 @@ def main() -> int:
             print(f"[pipeline] T5 downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
         else:
             try:
-                max_sc = min(12, max(9, len(script.get("beats") or []))) if tier == "t4" else 4
+                max_sc = min(12, max(9, len(script.get("beats") or []))) if tier == "t4" else min(7, max(4, len(script.get("beats") or [])))
                 scene_media = generate_scene_images(script, out_dir / "scenes", max_scenes=max_sc)
+                if not scene_media and tg_token and tg_chat and not args.dry_run:
+                    send_alert(tg_token, tg_chat, f"⚠️ FLUX не вернул ни одной сцены для Job <code>{job_id}</code> — проверь квоту/токен Cloudflare Workers AI.", parse_mode="HTML")
             except Exception as exc:
                 print(f"[pipeline] Visual generation warning (continuing): {exc}", flush=True)
 

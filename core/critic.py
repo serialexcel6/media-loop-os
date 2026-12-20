@@ -33,9 +33,9 @@ def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
             },
         }
         req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "MediaLoopOS/4.6"},
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "User-Agent": "MediaLoopOS/5.0"},
         )
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
@@ -69,7 +69,7 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
             "FORMAT: T1 Swiss-minimal save-card (static PNG or 9s card with pure `#0E0F11` dark canvas, zero AI images).\n"
             "Score 1-10 on:\n"
             "1. Sharp, complete editorial headline & lead sentence (no truncation or empty slogans).\n"
-            "2. 3 rich, self-contained insight paragraphs (`beats`) preserving any `**bold gold**` highlight markers.\n"
+            "2. 3 rich, self-contained insight paragraphs (`key_points`) preserving any `**bold gold**` highlight markers.\n"
             "3. Memorable `t1_closing` reflective question/punchline + zero forbidden phrases."
         )
     elif tier_l == "t2":

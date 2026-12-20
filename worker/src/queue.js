@@ -136,7 +136,7 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
   if (cfg.format_grid && typeof cfg.format_grid === "object") {
     for (const [k, v] of Object.entries(cfg.format_grid)) {
       const dow = Number(k);
-      if (dow >= 0 && dow <= 6 && (v === "video" || v === "carousel")) {
+      if (dow >= 0 && dow <= 6 && ["card", "carousel", "short", "video", "flagship"].includes(v)) {
         formatGrid[dow] = v;
       }
     }
@@ -309,8 +309,14 @@ export async function sendQueueCalendar(env, chatId) {
     const dow = getDow(dateStr);
     const dayLabel = `${DAY_SHORT_RU[dow]} ${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
     const expectedFmt = schedCfg.formatGrid[dow] || "video";
-    const fmtIcon = expectedFmt === "carousel" ? "🎠" : "🎬";
-    const fmtName = expectedFmt === "carousel" ? "Карусель" : "Видео";
+    const fmtMap = {
+      card: ["🖼", "T1 Карточка"],
+      carousel: ["🎠", "T2 Карусель"],
+      short: ["🎬", "T3 Короткое"],
+      video: ["🎞", "T4 Видео"],
+      flagship: ["🔥", "T5 Флагман"],
+    };
+    const [fmtIcon, fmtName] = fmtMap[expectedFmt] || ["🎞", "Видео"];
 
     const items = byDate.get(dateStr) || [];
     let line = "";

@@ -123,14 +123,14 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   ].join("\n");
 
   const attempts = [
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 11000 },
-    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 11000 },
-    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 6000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 9000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 8000 },
+    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 5000 },
   ];
   const attemptErrors = [];
 
   for (const { model, useSearch, timeoutMs } of attempts) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const payload = {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: isRepitch ? 0.85 : 0.6 },
@@ -143,7 +143,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs || 10000),
       });
@@ -626,8 +626,14 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   const existing = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
 
   if (action === "approve") {
-    const script = existing?.script_json ? JSON.parse(existing.script_json) : {};
-    const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
+    if (!existing) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Задача не найдена" });
+      return true;
+    }
+    let script = {};
+    let videoMeta = {};
+    try { if (existing.script_json) script = JSON.parse(existing.script_json); } catch {}
+    try { if (existing.video_meta_json) videoMeta = JSON.parse(existing.video_meta_json); } catch {}
     const hasDriveMaster = Boolean(videoMeta.drive_file_id || videoMeta.carousel_folder_id);
     const tier = String(videoMeta.tier || "t3").toLowerCase();
 
@@ -766,7 +772,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const topic = existing?.topic || "fresh topic";
     const brand = existing?.brand_slug || activeBrand;
     const voice = existing?.voice || env.DEFAULT_VOICE || "Algenib";
-    const videoMeta = existing?.video_meta_json ? JSON.parse(existing.video_meta_json) : {};
+    let videoMeta = {};
+    try { if (existing?.video_meta_json) videoMeta = JSON.parse(existing.video_meta_json); } catch {}
     const tier = String(videoMeta.tier || "t3").toLowerCase();
     const newJobId = makeJobId();
 

@@ -7,8 +7,10 @@ import {
   RENDER_WORKFLOW,
   UPDATE_WORKFLOW,
   dispatchWorkflow,
+  escapeHtml,
   getBotMenuCommands,
   getMainReplyKeyboard,
+  makeJobId,
   sendText,
   tgApi,
 } from "./telegram.js";
@@ -277,7 +279,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
       `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_client_secret', ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
     ).bind(parts[1].trim()).run();
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "✅ Ключи TikTok сохранены в приватную D1! Сейчас покажу кнопку подключения:");
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "✅ Ключи TikTok сохранены в приватную D1! Рекомендую удалить своё сообщение выше с ClientSecret из истории чата.");
     await handleTikTokSetupCommand(env, chatId, requestUrl);
     return;
   }
@@ -325,7 +327,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
 
   if (trimmed.startsWith("/clean_pitches")) {
     const active = await getActiveBrand(env);
-    const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0, includeStuck: true });
+    const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 2, includeStuck: true });
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Воронка чиста — Коля оценит.`);
     return;
   }
@@ -541,7 +543,7 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await handleLangCommand(env, chatId, "/lang");
     } else if (jobId === "clean_pitches") {
       const active = await getActiveBrand(env);
-      const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0, includeStuck: true });
+      const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 2, includeStuck: true });
       await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено зависших и черновиков: ${cleaned}. Активная воронка чиста.`);
     } else if (jobId === "hide") {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -624,9 +626,20 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   await handlePitchAndRenderCallback(env, ctx, chatId, callbackQuery, action, jobId);
 }
 
+function timingSafeEqualStr(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (!sa || !sb || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 function isAuthorizedInternal(request, env) {
   const hdr = request.headers.get("X-Worker-Secret") || "";
-  return Boolean(env.WORKER_API_SECRET && hdr === env.WORKER_API_SECRET);
+  return timingSafeEqualStr(hdr, env.WORKER_API_SECRET);
 }
 
 export default {
@@ -634,7 +647,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.8" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.0.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -670,7 +683,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/api/tiktok/profile") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json();
+      const body = await request.json().catch(() => ({}));
       const brand = body.brand_slug || (await getActiveBrand(env));
       const res = await updateTikTokProfileStats(env, brand, body.profile || {});
       return Response.json(res);
@@ -697,7 +710,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/api/brands/sync") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json();
+      const body = await request.json().catch(() => ({}));
       const count = await upsertSyncedBrands(env, body.brands || []);
       return Response.json({ ok: true, synced: count });
     }
@@ -759,7 +772,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/api/analytics/sync") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json();
+      const body = await request.json().catch(() => ({}));
       const res = await upsertAnalytics(env, body);
       return Response.json(res);
     }
@@ -782,7 +795,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/api/competitors/sync") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json();
+      const body = await request.json().catch(() => ({}));
       const res = await upsertCompetitorScan(env, body);
       return Response.json(res);
     }
@@ -822,7 +835,7 @@ export default {
 
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json();
+      const body = await request.json().catch(() => ({}));
       await env.DB.prepare(
         `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -858,7 +871,7 @@ export default {
     const statusMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/status$/);
     if (statusMatch && request.method === "POST") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json();
+      const body = await request.json().catch(() => ({}));
       await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
         .bind(body.status || "published", statusMatch[1])
         .run();
@@ -867,7 +880,7 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
       const secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-      if (!env.TELEGRAM_WEBHOOK_SECRET || secretHeader !== env.TELEGRAM_WEBHOOK_SECRET) {
+      if (!timingSafeEqualStr(secretHeader, env.TELEGRAM_WEBHOOK_SECRET)) {
         return new Response("Forbidden", { status: 403 });
       }
 
@@ -892,8 +905,12 @@ export default {
   },
 
   async scheduled(event, env) {
-    await runScheduledPublications(env);
-    if (event?.cron && event.cron !== "0 5 * * *") {
+    try {
+      await runScheduledPublications(env);
+    } catch (err) {
+      console.error("[cron] runScheduledPublications error:", String(err));
+    }
+    if (!event?.cron || event.cron !== "0 5 * * *") {
       return;
     }
     const active = await getActiveBrand(env);

@@ -396,7 +396,12 @@ def download_flow_inbox_media(
         if str(f.get("name", "")).lower().endswith(MEDIA_EXTS)
         or str(f.get("mimeType", "")).startswith(("image/", "video/"))
     ]
-    media_files.sort(key=lambda x: str(x.get("name", "")).lower())
+    media_files.sort(
+        key=lambda x: [
+            int(tok) if tok.isdigit() else tok.lower()
+            for tok in re.split(r"(\d+)", str(x.get("name", "")))
+        ]
+    )
 
     downloaded: list[Path] = []
     dest_dir.mkdir(parents=True, exist_ok=True)

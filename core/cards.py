@@ -177,6 +177,8 @@ def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str
     # Auto-highlight a 2-3 word phrase with digits or quotes, else the last 3 meaningful words
     hl_indices: set[int] = set()
     for idx, w in enumerate(words):
+        if idx == 0 and re.match(r"^\d+[\.\)]$", w):
+            continue
         if any(ch.isdigit() for ch in w) or "«" in w or "»" in w:
             hl_indices.add(idx)
             if idx + 1 < len(words):
@@ -318,10 +320,10 @@ def render_t1_editorial_card(
         raw_points = [str(b.get("narration") or b.get("on_screen_text") or "").strip() for b in (script.get("beats") or [])[:3]]
     raw_points = [re.sub(r"^\d+[\.\)]\s*", "", p).strip() for p in raw_points if p]
 
-    # Respect exact number in title if 2..4, default to 3 rich paragraphs
-    m_num = re.search(r"\b([2-4])\b", title)
+    # Default to 3 rich paragraphs; only cap to 2 or 4 if title explicitly starts with a list count (e.g. "2 правила:")
+    m_num = re.match(r"^\s*([2-4])\s+(?:правил|причин|ознак|крок|фраз|спосіб|способи|принцип|секрет|помил)", title, flags=re.I)
     target_pts = int(m_num.group(1)) if m_num else 3
-    points = raw_points[:target_pts]
+    points = raw_points[:max(target_pts, min(3, len(raw_points)))]
 
     closing = str(script.get("t1_closing") or script.get("viewer_value") or "").strip()
 
@@ -469,7 +471,7 @@ def render_t2_carousel(
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
         raw_slides = [{"headline": f"Теза {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
-    raw_slides = raw_slides[:5]
+    raw_slides = raw_slides[:6]
     total_slides = len(raw_slides) + 2
 
     saved: list[Path] = []
