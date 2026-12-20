@@ -232,16 +232,14 @@ def send_video_for_approval(
     reply_markup = {
         "inline_keyboard": kb_rows + [
             [
-                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
                 {"text": "🎵 Музыка", "callback_data": f"remix_music:{job_id}"},
-            ],
-            [
                 {"text": "🔉 −2%", "callback_data": f"vol_down:{job_id}"},
                 {"text": "🔊 +2%", "callback_data": f"vol_up:{job_id}"},
             ],
             [
-                {"text": "🛠 Пересобрать монтаж", "callback_data": f"repair:{job_id}"},
+                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
                 {"text": "✏️ Правка", "callback_data": f"repair_help:{job_id}"},
+                {"text": "🛠 Монтаж", "callback_data": f"repair:{job_id}"},
             ],
             [
                 {"text": "🔄 Перегенерировать", "callback_data": f"regen:{job_id}"},

@@ -82,7 +82,7 @@ export async function getRecentTopicTitles(env, brand, limit = 30) {
 }
 
 
-export async function cleanStalePitches(env, brandSlug, { maxAgeHours = 0 } = {}) {
+export async function cleanStalePitches(env, brandSlug, { maxAgeHours = 0, includeStuck = false } = {}) {
   try {
     if (maxAgeHours > 0) {
       const res = await env.DB.prepare(
@@ -91,9 +91,12 @@ export async function cleanStalePitches(env, brandSlug, { maxAgeHours = 0 } = {}
       ).bind(brandSlug, `-${Math.floor(maxAgeHours)} hours`).run();
       return Number(res?.meta?.changes || 0);
     }
+    const statuses = includeStuck
+      ? "('signal_pitch', 'queued', 'pending_pitch', 'pending_approval', 'waiting_flow_assets')"
+      : "('signal_pitch')";
     const res = await env.DB.prepare(
       `UPDATE jobs SET status = 'archived', updated_at = datetime('now')
-       WHERE brand_slug = ? AND status = 'signal_pitch'`
+       WHERE (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') AND status IN ${statuses}`
     ).bind(brandSlug).run();
     return Number(res?.meta?.changes || 0);
   } catch {

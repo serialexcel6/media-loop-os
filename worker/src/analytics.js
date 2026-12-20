@@ -566,8 +566,8 @@ export async function handleAnalyticsCommand(env, chatId) {
           { text: "🏛 Совет ИИ (5 агентов)", callback_data: "council_hub:open" },
         ],
         [
-          { text: "📡 3 темы по стратегии", callback_data: "discover_signals:3" },
-          { text: "📅 Календарь 14 дн.", callback_data: "queue_view:14d" },
+          { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
+          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
         ],
       ],
     },
@@ -712,11 +712,11 @@ export async function sendCouncilHub(env, chatId) {
         ],
         [
           { text: "🎬 Дима • Упаковка", callback_data: "council_agent:producer" },
-          { text: "🧹 Очистить черновики", callback_data: "sys_open:clean_pitches" },
+          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
         ],
         [
-          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
-          { text: "📅 Календарь 14 дн.", callback_data: "queue_view:14d" },
+          { text: "📈 Моя аналитика", callback_data: "analytics_open:dashboard" },
+          { text: "📡 3 темы по консенсусу", callback_data: "discover_signals:3" },
         ],
       ],
     },

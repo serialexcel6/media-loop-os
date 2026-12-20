@@ -365,5 +365,23 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
     return true;
   }
 
+  if (action === "comp_breakouts") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🚀 Ищу малые прорывы..." });
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: active,
+      topic: "breakout_hunter",
+      voice: env.DEFAULT_VOICE || "Algenib",
+      job_id: makeJobId(),
+      mode: "breakout_hunter",
+      tier: "t4",
+    });
+    if (!dispatch.ok) {
+      await sendText(token, chatId, `⚠️ Не удалось запустить поиск прорывов: ${dispatch.error}`);
+      return true;
+    }
+    await sendText(token, chatId, `🚀 Запустил охоту за прорывными роликами на малых каналах для ${active} (~20–40 сек)...`);
+    return true;
+  }
+
   return false;
 }

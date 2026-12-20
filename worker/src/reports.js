@@ -2,7 +2,7 @@
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
 
-import { sendText, tgApi } from "./telegram.js";
+import { escapeHtml, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
 import { getAnalyticsBriefLine } from "./analytics.js";
 
@@ -99,7 +99,16 @@ export async function buildLimitsReport(env) {
   ].join("\n");
 }
 
+function _trimWord(str, maxLen = 52) {
+  const s = String(str || "").replace(/\s+/g, " ").trim();
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > 20 ? cut.slice(0, sp) : cut) + "…";
+}
+
 export async function buildMorningPage(env) {
+  const activeBrand = await getActiveBrand(env);
   const counts = await env.DB.prepare(
     `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') GROUP BY status`
   ).all();
@@ -108,34 +117,56 @@ export async function buildMorningPage(env) {
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'pending_pitch', 'pending_approval', 'waiting_flow_assets')`
   ).first();
 
-  const openAlerts = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM interruptions WHERE resolved = 0`
+  const schedRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'scheduled' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+  ).bind(activeBrand).first();
+
+  const vaultRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+  ).bind(activeBrand).first();
+
+  const ideaRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`
   ).first();
 
   const recent = await env.DB.prepare(
-    `SELECT job_id, brand_slug, topic, status FROM jobs ORDER BY created_at DESC LIMIT 5`
+    `SELECT job_id, topic, status FROM jobs
+     WHERE status NOT IN ('deleted', 'archived', 'skipped')
+     ORDER BY updated_at DESC LIMIT 5`
   ).all();
 
-  const activeBrand = await getActiveBrand(env);
   const analyticsLine = await getAnalyticsBriefLine(env, activeBrand);
   const statusMap = Object.fromEntries((counts.results || []).map((r) => [r.status, r.cnt]));
+
+  const statusIcons = {
+    published: "✅",
+    scheduled: "⏰",
+    vaulted: "📦",
+    idea: "💡",
+    pending_approval: "👀",
+    pending_pitch: "📝",
+    signal_pitch: "📡",
+    queued: "⏳",
+    waiting_flow_assets: "🔥",
+  };
+
   const lines = [
-    "☀️ MediaLoop OS — Morning Page (07:00)",
-    "",
-    `• За 24ч: published=${statusMap.published || 0} | approved=${statusMap.approved || 0} | skipped=${statusMap.skipped || 0}`,
-    `• Ждут решения: ${pending?.cnt || 0}`,
-    `• Активных Loop Interruptions: ${openAlerts?.cnt || 0}`,
-    `• Telegram-канал: ${env.TG_CHANNEL_ID ? env.TG_CHANNEL_ID : "не подключён"}`,
+    `📊 <b>MediaLoop OS v4.9.1 — Статус</b>`,
+    `• Канал: <code>${escapeHtml(activeBrand)}</code> | Telegram: ${env.TG_CHANNEL_ID ? escapeHtml(String(env.TG_CHANNEL_ID)) : "не подключён"}`,
+    `• За 24ч: опубликовано <b>${statusMap.published || 0}</b> • пропущено <b>${statusMap.skipped || 0}</b>`,
+    `• Очередь: <b>${schedRow?.cnt || 0}</b> | Готовые: <b>${vaultRow?.cnt || 0}</b> | Идеи: <b>${ideaRow?.cnt || 0}</b>`,
+    `• Ждут решения: <b>${pending?.cnt || 0}</b>`,
     analyticsLine,
   ];
 
   if (recent.results && recent.results.length > 0) {
-    lines.push("", "Последние задачи:");
+    lines.push("", "<b>Активные задачи:</b>");
     for (const row of recent.results) {
-      lines.push(`- [${row.status}] ${row.brand_slug}: ${String(row.topic).slice(0, 48)}`);
+      const ico = statusIcons[row.status] || "•";
+      lines.push(`${ico} ${escapeHtml(_trimWord(row.topic, 54))}`);
     }
   } else {
-    lines.push("", "Пока нет задач в базе. Отправь: /new <тема ролика>");
+    lines.push("", "<i>Активных хвостов нет — воронка чистая.</i>");
   }
 
   return lines.join("\n");

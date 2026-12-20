@@ -110,14 +110,13 @@ async function sendSystemHub(env, chatId) {
         ],
         [
           { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
-          { text: t(lang, "sys_btn_trash"), callback_data: "sys_open:trash" },
+          { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
         ],
         [
-          { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
+          { text: "🧹 Очистить зависшие", callback_data: "sys_open:clean_pitches" },
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
         ],
         [
-          { text: "🧹 Очистить черновики", callback_data: "sys_open:clean_pitches" },
           { text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" },
         ],
       ],
@@ -154,14 +153,14 @@ async function sendStatusMessage(env, chatId) {
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text: summary,
+    parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
         [
-          { text: t(lang, "btn_signals"), callback_data: "discover_signals:3" },
+          { text: "🧹 Очистить зависшие", callback_data: "sys_open:clean_pitches" },
           { text: t(lang, "sys_btn_limits"), callback_data: "show_limits:open" },
         ],
         [
-          { text: t(lang, "btn_competitors"), callback_data: "comp_open:dashboard" },
           { text: t(lang, "btn_update_os"), callback_data: "os_update:run" },
         ],
       ],
@@ -267,7 +266,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
 
   if (trimmed.startsWith("/clean_pitches")) {
     const active = await getActiveBrand(env);
-    const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0 });
+    const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0, includeStuck: true });
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Воронка чиста — Коля оценит.`);
     return;
   }
@@ -477,8 +476,8 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await handleLangCommand(env, chatId, "/lang");
     } else if (jobId === "clean_pitches") {
       const active = await getActiveBrand(env);
-      const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0 });
-      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Активная воронка чиста.`);
+      const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0, includeStuck: true });
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено зависших и черновиков: ${cleaned}. Активная воронка чиста.`);
     } else if (jobId === "hide") {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
@@ -570,7 +569,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.1" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -845,6 +844,7 @@ export default {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: summary,
+      parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [[
           { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },

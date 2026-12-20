@@ -20,16 +20,6 @@ export async function sendIdeasList(env, chatId) {
     `SELECT * FROM jobs WHERE status = 'idea' ORDER BY updated_at DESC LIMIT 10`
   ).all();
   const list = rows?.results || [];
-  if (isQueue && list.length > 1) {
-    list.sort((a, b) => {
-      let ma = {}, mb = {};
-      try { ma = JSON.parse(a.video_meta_json || "{}"); } catch {}
-      try { mb = JSON.parse(b.video_meta_json || "{}"); } catch {}
-      const ta = ma.scheduled_utc ? Date.parse(ma.scheduled_utc) : Number.MAX_SAFE_INTEGER;
-      const tb = mb.scheduled_utc ? Date.parse(mb.scheduled_utc) : Number.MAX_SAFE_INTEGER;
-      return ta - tb;
-    });
-  }
   if (!list.length) {
     await sendText(
       token,
@@ -150,6 +140,9 @@ export async function sendVaultList(env, chatId) {
         [
           { text: "📅 Календарь (14 дн.)", callback_data: "queue_view:14d" },
           { text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" },
+        ],
+        [
+          { text: "🗑 Мусорка", callback_data: "sys_open:trash" },
         ],
       ],
     },
