@@ -203,19 +203,9 @@ def send_video_for_approval(
     scenes_n = int(qa_info.get("scene_count") or 0)
     scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
     voice_tag = f" • 🎙 {qa_info['voice_label']}" if qa_info.get("voice_label") else ""
-    rev = qa_info.get("preview_review") or {}
-    rev_lines = []
-    if rev.get("score"):
-        scope_tag = "весь ролик + звук" if rev.get("full_media_reviewed") else "кадры"
-        rev_lines.append(f"🏛 Оценка превью ({scope_tag}): {rev.get('score')}/10")
-        if rev.get("dima"): rev_lines.append(f"🎬 Дима: {rev['dima']}")
-        if rev.get("vitya"): rev_lines.append(f"👁️ Витя: {rev['vitya']}")
-        if rev.get("izyum"): rev_lines.append(f"✂️ Изюм: {rev['izyum']}")
-        if rev.get("fix_summary"): rev_lines.append(f"💡 Правка: {rev['fix_summary']}")
-    rev_block = ("\n\n" + "\n".join(rev_lines)) if rev_lines else ""
     caption = (
         f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
-        f"{tg_caption}{rev_block}\n\n"
+        f"{tg_caption}\n\n"
         f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{voice_tag}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
@@ -226,9 +216,10 @@ def send_video_for_approval(
                 {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
+            [
+                {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
+            ],
     ]
-    if _has_actionable_ai_fix(rev):
-        kb_rows.append([{"text": "🔧 Исправить по замечаниям ИИ", "callback_data": f"ai_fix:{job_id}"}])
     reply_markup = {
         "inline_keyboard": kb_rows + [
             [
@@ -309,19 +300,9 @@ def send_carousel_for_approval(
 
     drive_url = str(qa_info.get("carousel_drive_url") or "")
     drive_line = f'\n📁 <a href="{html.escape(drive_url)}">Открыть папку со слайдами на Drive</a>' if drive_url else ""
-    rev = qa_info.get("preview_review") or {}
-    rev_html = ""
-    if rev.get("score"):
-        n_rev = int(rev.get("slides_reviewed") or len(slide_paths))
-        rl = [f"🏛 <b>Оценка превью (все {n_rev} слайдов): {html.escape(str(rev.get('score')))}/10</b>"]
-        if rev.get("dima"): rl.append(f"• <b>🎬 Дима:</b> {html.escape(str(rev['dima']))}")
-        if rev.get("vitya"): rl.append(f"• <b>👁️ Витя:</b> {html.escape(str(rev['vitya']))}")
-        if rev.get("izyum"): rl.append(f"• <b>✂️ Изюм:</b> {html.escape(str(rev['izyum']))}")
-        if rev.get("fix_summary"): rl.append(f"• <b>💡 Правка:</b> {html.escape(str(rev['fix_summary']))}")
-        rev_html = "\n\n" + "\n".join(rl)
     msg = (
         f"🎠 <b>Карусель T2 готова</b> ({len(slide_paths)} слайдов)\n"
-        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}{rev_html}\n\n"
+        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}\n\n"
         f"<i>При публикации: Telegram-канал (альбом) + TikTok/IG Kit. YouTube пропускается.</i>\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
@@ -330,9 +311,10 @@ def send_carousel_for_approval(
                 {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
+            [
+                {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
+            ],
     ]
-    if _has_actionable_ai_fix(rev):
-        car_rows.append([{"text": "🔧 Исправить по замечаниям ИИ", "callback_data": f"ai_fix:{job_id}"}])
     reply_markup = {
         "inline_keyboard": car_rows + [
             [
@@ -347,6 +329,71 @@ def send_carousel_for_approval(
         msg,
         parse_mode="HTML",
         reply_markup=reply_markup,
+        disable_web_page_preview=True,
+    )
+
+
+
+
+def send_preview_review_report(
+    bot_token: str,
+    chat_id: str,
+    job_id: str,
+    brand_slug: str,
+    tier: str,
+    title: str,
+    review: dict[str, Any],
+) -> dict[str, Any]:
+    """Sends an on-demand Russian AI Council review message with a 1-tap AI Auto-Fix button."""
+    score = review.get("score", "—")
+    is_carousel = tier.lower() == "t2"
+    if is_carousel:
+        n_rev = int(review.get("slides_reviewed") or 0)
+        scope_tag = f"все {n_rev} слайдов" if n_rev else "слайды"
+    else:
+        scope_tag = "весь ролик + звук" if review.get("full_media_reviewed") else "кадры"
+
+    lines = [
+        f"🏛 <b>Разбор агентов ({html.escape(scope_tag)}) — {html.escape(str(score))}/10</b>",
+        f"📌 <b>{html.escape(str(title or job_id))}</b>",
+        f"<code>[{html.escape(brand_slug)} • {html.escape(tier.upper())} • Job: {html.escape(job_id)}]</code>",
+        "",
+    ]
+    if review.get("dima"):
+        lines.append(f"🎬 <b>Дима (визуал/звук):</b> {html.escape(str(review['dima']))}")
+    if review.get("vitya"):
+        lines.append(f"👁️ <b>Витя (зритель):</b> {html.escape(str(review['vitya']))}")
+    if review.get("izyum"):
+        lines.append(f"✂️ <b>Изюм (редактор):</b> {html.escape(str(review['izyum']))}")
+    if review.get("fix_summary"):
+        lines.append("")
+        lines.append(f"💡 <b>Что поправить:</b> {html.escape(str(review['fix_summary']))}")
+
+    plan = review.get("fix_plan") if isinstance(review.get("fix_plan"), dict) else {}
+    scene_fixes = list(plan.get("scene_fixes") or [])
+    slide_fixes = list(plan.get("slide_fixes") or [])
+    if scene_fixes:
+        nums = ", ".join(f"#{int(fx.get('scene_idx', 0))}" for fx in scene_fixes if isinstance(fx, dict) and fx.get("scene_idx"))
+        if nums:
+            lines.append(f"🎨 <b>Сцены под замену:</b> {nums}")
+    if slide_fixes:
+        nums = ", ".join(f"#{int(fx.get('slide_no', 0))}" for fx in slide_fixes if isinstance(fx, dict) and fx.get("slide_no"))
+        if nums:
+            lines.append(f"🎠 <b>Слайды под правку:</b> {nums}")
+
+    kb_rows: list[list[dict[str, str]]] = []
+    if _has_actionable_ai_fix(review):
+        kb_rows.append([{"text": "🔧 Исправить по замечаниям ИИ", "callback_data": f"ai_fix:{job_id}"}])
+    kb_rows.append([
+        {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
+        {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+    ])
+    return send_alert(
+        bot_token,
+        chat_id,
+        "\n".join(lines),
+        parse_mode="HTML",
+        reply_markup={"inline_keyboard": kb_rows},
         disable_web_page_preview=True,
     )
 

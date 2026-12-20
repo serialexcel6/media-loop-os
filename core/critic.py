@@ -244,6 +244,9 @@ def review_rendered_preview(
     script: dict[str, Any],
     brand: Any,
     is_video: bool = False,
+    tier: str = "",
+    duration: float = 0.0,
+    subtitle_method: str = "",
 ) -> dict[str, Any]:
     """Full multimodal QA review (ALL carousel slides OR ENTIRE MP4 with audio) by Дима, Витя, Изюм + actionable fix_plan."""
     if not api_key or not media_paths:
@@ -283,41 +286,62 @@ def review_rendered_preview(
             if not parts:
                 return {}
 
+            tier_label = (tier or ("T4" if is_video else "T2")).upper()
+            dur_note = f"{duration:.1f} сек" if duration > 0 else "неизвестно"
+            sub_note = subtitle_method or "неизвестно"
             if is_video:
                 beats = list(script.get("beats") or [])
                 beats_summary = "\n".join(
-                    f"Scene {i}: {str(b.get('visual_prompt') or '')[:110]} | Text: {str(b.get('narration') or '')[:80]}"
+                    f"Сцена {i}: {str(b.get('visual_prompt') or '')[:110]} | Текст: {str(b.get('narration') or '')[:80]}"
                     for i, b in enumerate(beats, start=1)
                 )
-                prompt = f"""You are 3 studio reviewers inspecting the COMPLETE FINAL RENDERED VIDEO (visuals AND audio track) for {brand_name} ({lang_name}) before it goes to the owner:
-- Дима (Packaging & Visual Producer): check ALL scenes for uncanny closeup/frontal AI faces, visual glitches, logo/watermark visibility, safe zones (TikTok/IG edges), subtitle contrast, and audio balance (does music overpower voice or contain vocals/rap?).
-- Витя (Live Cold Viewer): blunt 1-sentence gut reaction — would you watch to the end & share, or swipe away?
-- Изюм (Editorial Critic): check title-to-content number match, hook sharpness, and {lang_name} grammar/spelling in narration & subtitles.
+                prompt = f"""Ты — строгая, жёсткая редакционная комиссия из 3 агентов для бренда {brand_name} (язык контента: {lang_name}).
+Перед тобой ГОТОВОЕ СРЕНДЕРЕННОЕ ВИДЕО (видеоряд + звук целиком). Никакой лести и завышенных оценок!
 
-TITLE: {script.get("title", "")}
-HOOK: {script.get("hook", "")}
-SCENES ({len(beats)}):
+ТЕХНИЧЕСКИЕ ДАННЫЕ:
+- Формат: {tier_label}
+- Хронометраж: {dur_note}
+- Синхронизация субтитров: {sub_note}
+- Заголовок: {script.get("title", "")}
+- Хук: {script.get("hook", "")}
+- СЦЕНЫ ({len(beats)}):
 {beats_summary}
 
-Return ONLY valid JSON (review text in Russian; visual_prompt fixes in English with NO closeup/frontal AI faces):
+ЖЁСТКИЕ КРИТЕРИИ ОЦЕНКИ (ОБЯЗАТЕЛЬНЫЕ ШТРАФЫ):
+- Если в {tier_label} (T3/T4) есть крупные или фронтальные AI-лица / портреты → ШТРАФ −1.5 балла! Обязательно назови конкретные номера сцен и внеси их в fix_plan.scene_fixes (до 4 сцен).
+- Если это T4 и хронометраж > 52 сек → ШТРАФ −1.0 балл (ролик затянут, просядет удержание).
+- Если подсветка субтитров рассинхронизирована с голосом или метод = proportional → ШТРАФ −1.0 балл.
+- Если в фоновой музыке есть вокал/рэп или музыка глушит голос → ШТРАФ −1.5 балла (укажи remix_music=true или music_volume_delta=-2).
+- Если текст/элементы заезжают в safe zones TikTok/IG (справа 170px, снизу 470px) или нет/плохо виден логотип → ШТРАФ −1.5 балла.
+- Оценка 9.0+ ставится ТОЛЬКО безупречному вирусному ролику без единого брака. Обычный нормальный ролик — 7.0–8.2. С AI-лицами или рассинхроном — не выше 6.8!
+
+РОЛИ АГЕНТОВ:
+- Дима (визуал, монтаж, звук): проверь КАЖДУЮ сцену на AI-лица, глитчи, safe zones, логотип, рассинхрон субтитров и баланс голоса/музыки.
+- Витя (холодный зритель): честно в 1–2 фразах — досмотришь до конца и сохранишь или свайпнешь на 3-й секунде и почему?
+- Изюм (редактор): проверь остроту хука, соответствие цифр в заголовке и в тексте, отсутствие воды и чистоту языка ({lang_name}).
+
+КРИТИЧЕСКОЕ ПРАВИЛО ЯЗЫКА:
+ВСЕ поля "dima", "vitya", "izyum", "fix_summary" ОБЯЗАНЫ быть написаны СТРОГО НА РУССКОМ ЯЗЫКЕ! Английский язык в этих полях ЗАПРЕЩЁН. На английском пишутся ТОЛЬКО промпты внутри fix_plan.scene_fixes[].visual_prompt.
+
+Верни ТОЛЬКО валидный JSON:
 {{
-  "score": 8.0,
-  "dima": "1 crisp sentence on visuals, audio mix, safe zones, or specific weak scene #",
-  "vitya": "1 crisp human sentence on retention & scroll-stop",
-  "izyum": "1 crisp sentence on hook, title accuracy, or language",
-  "fix_summary": "Short 1-line actionable fix summary in Russian (empty string if score >= 8.8 and no fixes needed)",
+  "score": 7.2,
+  "dima": "1–2 жёстких конкретных предложения на русском: номера слабых сцен, AI-лица, звук, субтитры, safe zones",
+  "vitya": "1–2 честных предложения на русском глазами живого зрителя",
+  "izyum": "1–2 конкретных предложения на русском про хук, темп, хронометраж, логику и язык",
+  "fix_summary": "Краткий конкретный план правок в 1 строку на русском (пустая строка только если score >= 8.8 и правок нет)",
   "fix_plan": {{
     "scene_fixes": [
-      {{"scene_idx": 4, "visual_prompt": "Atmospheric neo-noir silhouette..., no frontal face, vertical 9:16"}}
+      {{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural corridor, no visible face, 35mm film grain, vertical 9:16"}}
     ],
     "music_volume_delta": 0,
     "remix_music": false
   }}
 }}
-Rules for fix_plan:
-- Include at most 2 scene_fixes ONLY for genuinely weak/uncanny-face scenes (empty list [] if scenes are good).
-- music_volume_delta is an integer in percent (-4 to +4, e.g. -2 if music is too loud, 0 if balanced).
-- Set remix_music=true ONLY if background music has distracting vocals/rap or clashes with the mood."""
+Правила fix_plan:
+- Включай до 4 scene_fixes для всех сцен с AI-лицами, артефактами или слабой картинкой (пустой список [] только если все сцены без лиц и чистые).
+- music_volume_delta — целое число от -4 до +4 (0 если баланс нормальный).
+- remix_music=true ТОЛЬКО если музыка с вокалом/рэпом или не подходит по настроению."""
             else:
                 raw_slides = list(script.get("carousel_slides") or [])
                 total_s = len(media_paths)
@@ -335,30 +359,37 @@ Rules for fix_plan:
                     },
                     ensure_ascii=False,
                 )
-                prompt = f"""You are 3 studio reviewers inspecting ALL {total_s} SLIDES of a FINAL RENDERED CAROUSEL for {brand_name} ({lang_name}) before it goes to the owner:
-- Дима (Packaging & Visual Producer): inspect every slide (1..{total_s}) for layout balance, logo visibility, text clipping/overflow, contrast, and Instagram/TikTok safe zones.
-- Витя (Live Cold Viewer): blunt 1-sentence reaction — would you swipe through all {total_s} slides and save/share it?
-- Изюм (Editorial Critic): inspect every slide's {lang_name} text for typos, Russianisms/surzhyk, clarity, and punchiness.
+                prompt = f"""Ты — строгая редакционная комиссия из 3 агентов для бренда {brand_name} (язык контента: {lang_name}).
+Перед тобой ВСЕ {total_s} СЛАЙДОВ готовой карусели T2. Оценивай честно и строго, без лести!
 
-SLIDES DATA:
+ДАННЫЕ СЛАЙДОВ:
 {slides_dump}
 
-Return ONLY valid JSON (review text & fix_summary in Russian; slide_fixes headline/body strictly in literary {lang_name}):
+РОЛИ АГЕНТОВ:
+- Дима (дизайн и вёрстка): проверь каждый слайд (1..{total_s}) на баланс, видимость логотипа, переносы, обрезки текста, контраст и safe zones Instagram/TikTok.
+- Витя (холодный зритель): честно — пролистаешь все {total_s} слайдов и сохранишь, или пролистаешь мимо?
+- Изюм (редактор): проверь текст каждого слайда на воду, опечатки, суржик/русизмы, тире и силу формулировок на {lang_name}.
+
+КРИТИЧЕСКОЕ ПРАВИЛО ЯЗЫКА:
+Поля "dima", "vitya", "izyum", "fix_summary" ОБЯЗАНЫ быть СТРОГО НА РУССКОМ ЯЗЫКЕ!
+Тексты внутри fix_plan.slide_fixes (headline, body) — СТРОГО на литературном {lang_name}.
+
+Верни ТОЛЬКО валидный JSON:
 {{
-  "score": 8.0,
-  "dima": "1 crisp sentence mentioning exact slide # if any layout/safe-zone issue exists",
-  "vitya": "1 crisp human sentence on swipe-through & save appeal",
-  "izyum": "1 crisp sentence on text sharpness, typos, or exact slide # to tighten",
-  "fix_summary": "Short 1-line actionable fix summary in Russian (empty string if score >= 8.8 and no fixes needed)",
+  "score": 7.5,
+  "dima": "1–2 конкретных предложения на русском с точными номерами слайдов, если есть косяки вёрстки/safe zones",
+  "vitya": "1–2 честных предложения на русском про желание листать и сохранить",
+  "izyum": "1–2 конкретных предложения на русском про опечатки, воду и номера слайдов для усиления",
+  "fix_summary": "Краткий конкретный план правок в 1 строку на русском (пустая строка только если score >= 8.8 и правок нет)",
   "fix_plan": {{
     "slide_fixes": [
-      {{"slide_no": 3, "headline": "Improved short headline in {lang_name}", "body": "Tighter punchy body in {lang_name}"}}
+      {{"slide_no": 3, "headline": "Усиленный короткий заголовок на {lang_name}", "body": "Плотный конкретный текст на {lang_name}"}}
     ]
   }}
 }}
-Rules for fix_plan:
-- Include slide_fixes ONLY for slides that genuinely need correction (empty list [] if all slides are clean).
-- For slide_no=1 (cover), headline=title and body=hook. For slide_no={total_s} (final), headline=viewer_value and body=research_basis."""
+Правила fix_plan:
+- Добавляй в slide_fixes ТОЛЬКО те слайды, которые реально нужно поправить ([] если все чистые).
+- Для slide_no=1 (обложка): headline=title, body=hook. Для slide_no={total_s} (финал): headline=viewer_value, body=research_basis."""
 
             parts.append({"text": prompt})
 

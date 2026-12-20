@@ -297,7 +297,7 @@ def generate_script(
     if models:
         trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
 
-    if tier in ("t4", "t5"):
+    if tier == "t5":
         prompt = build_t5_cinema_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch)
     else:
         prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier)
@@ -322,14 +322,48 @@ def generate_script(
                 beats = script.get("beats")
                 if not beats or not isinstance(beats, list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
-                if tier in ("t4", "t5"):
+                if tier == "t4":
+                    wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
+                    if len(beats) < 8 or wc < 65:
+                        raise ValueError(
+                            f"T4 script too short ({len(beats)} beats, {wc} words; need >=8 beats and 70-100 words)"
+                        )
+                    if wc > 112:
+                        # Hard cap so T4 never bloats to 70+ seconds
+                        tighten_prompt = (
+                            f"Tighten this {brand.language} vertical video script to STRICTLY 75-95 words total across "
+                            f"the SAME {len(beats)} beats (around 38-45 seconds spoken). Keep the exact 4-act arc, sharp hook, "
+                            f"and every visual_prompt (NO closeup/frontal faces). Return ONLY valid JSON with the exact same schema:\n"
+                            + json.dumps(script, ensure_ascii=False)
+                        )
+                        try:
+                            t_resp = _http_json(
+                                url,
+                                payload={
+                                    "contents": [{"parts": [{"text": tighten_prompt}]}],
+                                    "generationConfig": {"temperature": 0.35, "responseMimeType": "application/json"},
+                                },
+                                timeout=60,
+                            )
+                            t_raw = "".join(p.get("text", "") for p in t_resp["candidates"][0]["content"]["parts"]).strip()
+                            t_script = _parse_json_response(t_raw)
+                            t_beats = t_script.get("beats")
+                            if isinstance(t_beats, list) and len(t_beats) >= 7:
+                                new_wc = len(" ".join(str(b.get("narration", "")) for b in t_beats).split())
+                                if 55 <= new_wc < wc:
+                                    print(f"[brain] Tightened T4 script from {wc} -> {new_wc} words.", flush=True)
+                                    script = t_script
+                                    beats = t_beats
+                        except Exception as t_exc:
+                            print(f"[brain] T4 word-cap tighten warning (keeping original {wc}w): {t_exc}", flush=True)
+                elif tier == "t5":
                     wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
                     if len(beats) < 8 or wc < 85:
                         raise ValueError(
-                            f"{tier.upper()} script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
+                            f"T5 script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
                         )
-                if tier in ("t4", "t5") and not isinstance(script.get("visual_bible"), dict):
-                    raise ValueError("T5 cinema script missing visual_bible")
+                    if not isinstance(script.get("visual_bible"), dict):
+                        raise ValueError("T5 cinema script missing visual_bible")
 
                 # Preserve approved pitch fields if present
                 if approved_pitch:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 from pathlib import Path
 import urllib.error
@@ -15,10 +16,41 @@ CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
 QUALITY_GUARD_SUFFIX = (
     ", vertical 9:16 high-craft editorial cinematography, 35mm film grain, rich authentic lighting and texture, "
-    "cinematic wide or medium atmospheric framing, no isolated close-up of hands or palms or fingers, "
-    "no close-up necks, no plastic AI faces, no uncanny frontal portraits, no text, no letters, no numbers, "
-    "no clocks, no watches, no stopwatches, no dials, no screens with text, no watermark, no logos"
+    "cinematic wide or medium atmospheric framing, figure seen strictly from behind or in deep silhouette with NO visible face, "
+    "no isolated close-up of hands or palms or fingers, no close-up necks, no frontal portraits, no human faces, "
+    "no eyes looking at camera, no text, no letters, no numbers, no clocks, no watches, no stopwatches, no dials, "
+    "no screens with text, no watermark, no logos"
 )
+
+_FACE_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:extreme\s+)?close[\s-]?up(?:\s+shot)?\s+of\s+(?:a\s+)?(?:man'?s|woman'?s|person'?s|human|his|her|their)?\s*(?:face|eyes|portrait|head|expression)\b", re.I),
+     "wide atmospheric shot of a dark backlit silhouette seen from behind, face completely hidden in shadow"),
+    (re.compile(r"\b(?:frontal\s+)?portrait(?:\s+of)?\b", re.I),
+     "atmospheric wide shot of a silhouetted figure from behind"),
+    (re.compile(r"\b(?:man'?s|woman'?s|person'?s|human|his|her|their)\s+face\b", re.I),
+     "shadowed back-lit silhouette seen from behind with no visible face"),
+    (re.compile(r"\b(?:piercing|intense|sad|tired|anxious|expressive|haunting)?\s*(?:eyes|gaze|staring\s+into\s+the?\s*camera|looking\s+(?:directly\s+)?at\s+the?\s*camera|facial\s+expression)\b", re.I),
+     "dramatic chiaroscuro shadow across a distant silhouette turned away from camera"),
+    (re.compile(r"\bclose[\s-]?up(?:\s+shot)?\b", re.I), "medium-wide atmospheric shot"),
+    (re.compile(r"\bmedium[\s-]?close\b", re.I), "medium-wide shot from behind"),
+    (re.compile(r"\bface\b", re.I), "shadowed silhouette from behind"),
+]
+
+_HUMAN_RE = re.compile(r"\b(man|woman|person|people|couple|figure|human|protagonist|character|stranger|silhouette)\b", re.I)
+_SAFE_FRAMING_RE = re.compile(r"\b(from behind|back view|over the shoulder|silhouette|face hidden|turned away|no visible face)\b", re.I)
+
+
+def sanitize_flux_prompt(prompt: str) -> str:
+    """Programmatically strips closeup/portrait/face triggers so FLUX never renders uncanny AI faces."""
+    cleaned = str(prompt or "").strip()
+    if not cleaned:
+        return "Atmospheric moody architectural corridor, dramatic light beams and rain shadows, no people"
+    for pattern, repl in _FACE_REPLACEMENTS:
+        cleaned = pattern.sub(repl, cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.")
+    if _HUMAN_RE.search(cleaned) and not _SAFE_FRAMING_RE.search(cleaned):
+        cleaned = f"Wide atmospheric rear-view shot, dark backlit silhouette seen strictly from behind with face hidden in shadow, {cleaned}"
+    return cleaned
 
 
 def _generate_cf_flux_image(
@@ -28,9 +60,10 @@ def _generate_cf_flux_image(
     output_path: Path,
 ) -> Path:
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_IMAGE_MODEL}"
+    safe_prompt = sanitize_flux_prompt(prompt)
     payload = json.dumps(
         {
-            "prompt": f"{prompt.strip()[:520]}{QUALITY_GUARD_SUFFIX}",
+            "prompt": f"{safe_prompt[:500]}{QUALITY_GUARD_SUFFIX}",
             "steps": 4,
         }
     ).encode("utf-8")

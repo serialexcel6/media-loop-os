@@ -44,6 +44,7 @@ from core.render import mix_background_music, render_hybrid_videos, render_t1_ca
 from core.telegram_handoff import (
     send_alert,
     send_carousel_for_approval,
+    send_preview_review_report,
     send_pitch_for_approval,
     format_t5_director_sheet_text,
     send_t5_flow_kit,
@@ -431,8 +432,6 @@ def _run_repair_carousel(
         thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
         if thumb_b64:
             qa_info["preview_thumb_b64"] = thumb_b64
-    gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
-    qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, slide_paths, script, brand, is_video=False)
     resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
     msg_id = resp.get("result", {}).get("message_id")
     _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -517,7 +516,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
 
     scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
     ai_fix_plan = video_meta.get("ai_fix_plan") or {}
-    ai_scene_fixes = list(ai_fix_plan.get("scene_fixes") or [])[:3]
+    ai_scene_fixes = list(ai_fix_plan.get("scene_fixes") or [])[:4]
     ai_scenes_repaired = 0
     if ai_scene_fixes:
         beats = list(script.get("beats") or [])
@@ -632,9 +631,6 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["repair_voice_name"] = ""
     qa_info["repair_voice_style"] = ""
     qa_info["ai_fix_plan"] = {}
-    gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
-    if gemini_key_qa:
-        qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, [output_mp4], script, brand, is_video=True)
 
     drive_info = upload_job_bundle(
         access_token=g_token,
@@ -658,6 +654,100 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
     msg_id = resp.get("result", {}).get("message_id")
     _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
+    return 0
+
+
+def _run_review_preview(job_id: str, out_dir: Path) -> int:
+    """On-demand AI Council preview review (triggered by 🏛 Разбор агентов button)."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not (tg_token and tg_chat and gemini_key):
+        raise RuntimeError("Missing TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID / GEMINI_API_KEY")
+
+    existing = _worker_request("GET", f"/api/jobs/{job_id}")
+    if not existing:
+        send_alert(tg_token, tg_chat, f"⚠️ Задача {job_id} не найдена в D1.")
+        return 1
+
+    brand_slug = str(existing.get("brand_slug") or "default")
+    topic = str(existing.get("topic") or "")
+    voice_name = str(existing.get("voice") or "Algenib")
+    script = json.loads(existing.get("script_json") or "{}")
+    video_meta = json.loads(existing.get("video_meta_json") or "{}")
+    tier = str(video_meta.get("tier") or "t4").lower()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    brand = load_brand(repo_root, brand_slug)
+    g_token = get_google_access_token()
+    if not g_token:
+        send_alert(tg_token, tg_chat, "⚠️ Нет токена Google Drive для загрузки превью на разбор.")
+        return 1
+
+    media_paths: list[Path] = []
+    is_video = tier != "t2"
+    review_dir = out_dir / "review_media"
+    review_dir.mkdir(parents=True, exist_ok=True)
+
+    if not is_video:
+        folder_id = str(video_meta.get("carousel_folder_id") or video_meta.get("drive_file_id") or "").strip()
+        file_ids = list(video_meta.get("carousel_file_ids") or [])
+        if folder_id:
+            try:
+                media_paths = sorted(download_folder_media(g_token, folder_id, review_dir), key=lambda p: p.name)
+            except Exception as exc:
+                print(f"[pipeline] review_preview folder download warning: {exc}", flush=True)
+        if not media_paths and file_ids:
+            for idx, fid in enumerate(file_ids[:10], start=1):
+                dest = review_dir / f"slide_{idx:02d}.png"
+                download_file(g_token, str(fid), dest)
+                media_paths.append(dest)
+    else:
+        drive_file_id = str(video_meta.get("drive_file_id") or "").strip()
+        if drive_file_id:
+            mp4_path = review_dir / f"{job_id}_preview.mp4"
+            download_file(g_token, drive_file_id, mp4_path)
+            media_paths = [mp4_path]
+
+    if not media_paths:
+        send_alert(tg_token, tg_chat, f"⚠️ Не удалось скачать медиа превью ({job_id}) с Google Drive для разбора.")
+        return 1
+
+    rev = review_rendered_preview(
+        gemini_key,
+        media_paths,
+        script,
+        brand,
+        is_video=is_video,
+        tier=tier,
+        duration=float(video_meta.get("duration") or 0.0),
+        subtitle_method=str(video_meta.get("subtitle_method") or ""),
+    )
+    if not rev or not rev.get("score"):
+        send_alert(tg_token, tg_chat, f"⚠️ Агенты не смогли завершить разбор превью ({job_id}). Попробуй ещё раз.")
+        return 1
+
+    video_meta["preview_review"] = rev
+    _register_job_in_worker(
+        job_id=job_id,
+        brand_slug=brand_slug,
+        topic=topic,
+        voice=voice_name,
+        script=script,
+        video_meta=video_meta,
+        telegram_message_id=existing.get("telegram_message_id"),
+        status=str(existing.get("status") or "pending_approval"),
+    )
+    send_preview_review_report(
+        bot_token=tg_token,
+        chat_id=tg_chat,
+        job_id=job_id,
+        brand_slug=brand_slug,
+        tier=tier,
+        title=str(script.get("title") or topic or job_id),
+        review=rev,
+    )
+    print(f"[pipeline] On-demand AI preview review sent for {job_id}: score={rev.get('score')}", flush=True)
     return 0
 
 
@@ -686,7 +776,7 @@ def _ensure_full_script(
 
     # Check if we already have a complete script with beats (not just a lightweight Worker pitch)
     min_beats = 8 if tier in ("t4", "t5") else 3
-    min_words = 85 if tier in ("t4", "t5") else 20
+    min_words = 85 if tier == "t5" else (65 if tier == "t4" else 20)
     existing_beats = existing_script.get("beats") if isinstance(existing_script, dict) else None
     existing_wc = len(" ".join(str(b.get("narration", "")) for b in (existing_beats or [])).split())
     needs_bible = tier == "t5" and not isinstance((existing_script or {}).get("visual_bible"), dict)
@@ -717,7 +807,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "agent_report", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "review_preview", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "agent_report", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -755,6 +845,8 @@ def main() -> int:
         return run_breakout_hunter(args.brand)
     if mode == "agent_report":
         return run_single_agent(args.brand, args.topic)
+    if mode == "review_preview":
+        return _run_review_preview(job_id, out_dir)
     if mode == "remix_music":
         return _run_remix_music(job_id, out_dir)
     if mode == "repair":
@@ -901,8 +993,6 @@ def main() -> int:
             thumb_b64 = _extract_preview_thumb_b64(card_png, out_dir) or _extract_preview_thumb_b64(output_mp4, out_dir)
             if thumb_b64:
                 qa_info["preview_thumb_b64"] = thumb_b64
-            gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
-            qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, [output_mp4], script, brand, is_video=True)
             resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -940,8 +1030,6 @@ def main() -> int:
                 thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
                 if thumb_b64:
                     qa_info["preview_thumb_b64"] = thumb_b64
-            gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
-            qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, slide_paths, script, brand, is_video=False)
             resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -1057,7 +1145,6 @@ def main() -> int:
             qa_info["preview_thumb_b64"] = thumb_b64
         if not tg_token or not tg_chat:
             raise RuntimeError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
-        qa_info["preview_review"] = review_rendered_preview(gemini_key, [output_mp4], script, brand, is_video=True)
         resp = send_video_for_approval(
             bot_token=tg_token,
             chat_id=tg_chat,

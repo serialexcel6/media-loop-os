@@ -346,6 +346,35 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     return true;
   }
 
+  if (action === "ai_review") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: existingJob.brand_slug || activeBrand,
+      topic: existingJob.topic || "review_preview",
+      voice: existingJob.voice || env.DEFAULT_VOICE || "Algenib",
+      job_id: jobId,
+      mode: "review_preview",
+      tier: String(meta.tier || "t4"),
+    });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🏛 Отправляю превью агентам..." });
+    if (dispatch.ok) {
+      await sendText(
+        token,
+        chatId,
+        `🏛 Отправил превью (${jobId}) на разбор агентам (Дима, Витя, Изюм). Вердикт на русском + кнопка правок придут отдельным сообщением через ~30–45 сек.`
+      );
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить разбор агентов: ${dispatch.error}`);
+    }
+    return true;
+  }
+
   if (action === "ai_fix") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
