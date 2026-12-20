@@ -24,8 +24,8 @@ const CONVEYOR_SLOTS = {
   },
   3: {
     dayRu: "Среда",
-    slotLabel: "🎬 Озвученный ролик (40–55с)",
-    promptHint: "Today is Wednesday: prioritize a 40–55s voiced vertical video (T3/T4/T5) exploring a distinct pillar from this brand's passport.",
+    slotLabel: "🎬 Озвученный ролик (36–46с)",
+    promptHint: "Today is Wednesday: prioritize a 36–46s voiced vertical video (T3/T4/T5) exploring a distinct pillar from this brand's passport.",
     preferredTier: "t4",
   },
   4: {

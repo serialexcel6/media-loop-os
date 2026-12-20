@@ -428,7 +428,7 @@ def review_rendered_preview(
 }"""
 
                 izyum_prompt = f"""Ты — Изюм, въедливый шеф-редактор и копирайтер бренда {brand_name} (язык контента: {lang_name}). Ты оцениваешь ролик НЕЗАВИСИМО от других агентов.
-Проверь: остроту хука, соответствие цифр в заголовке и в тексте, отсутствие воды и банальностей, темп монолога ({dur_note}) и чистоту {lang_name} языка (опечатки, тире, суржик).
+Проверь: остроту хука, соответствие цифр в заголовке и в тексте, выполнена ли обещанная в заголовке/хуке конкретика (например, дана ли сама конкретная фраза/пример, а не общие рассуждения), отсутствие воды и банальностей, темп монолога ({dur_note}) и безупречную чистоту {lang_name} языка (ловить любые русизмы, кальки, опечатки, тире, суржик — назови точное неверное слово, если оно есть).
 
 ЗАГОЛОВОК: {script.get("title", "")}
 ХУК: {script.get("hook", "")}
@@ -512,17 +512,33 @@ def review_rendered_preview(
                 return {}
 
             avg_score = round(sum(scores) / len(scores), 1)
-            fix_plan: dict[str, Any] = {}
+            fallback_plan: dict[str, Any] = {}
             if is_video and isinstance(res_dima.get("fix_plan"), dict):
-                fix_plan = res_dima["fix_plan"]
+                fallback_plan = res_dima["fix_plan"]
             elif not is_video:
                 s_fixes = list(res_izyum.get("slide_fixes") or [])
                 if s_fixes:
-                    fix_plan = {"slide_fixes": s_fixes}
+                    fallback_plan = {"slide_fixes": s_fixes}
 
-            fix_summary = str(
+            fallback_summary = str(
                 (res_dima.get("fix_summary") if is_video else res_izyum.get("fix_summary")) or ""
             ).strip()
+
+            min_score = min(scores)
+            fix_plan, fix_summary = _synthesize_repair_plan(
+                api_key=api_key,
+                tier_label=tier_label,
+                lang_name=lang_name,
+                script=script,
+                res_dima=res_dima,
+                res_vitya=res_vitya,
+                res_izyum=res_izyum,
+                is_video=is_video,
+                is_t1=is_t1,
+                fallback_plan=fallback_plan,
+                fallback_summary=fallback_summary,
+                min_score=min_score,
+            )
 
             return {
                 "score": avg_score,
@@ -544,3 +560,158 @@ def review_rendered_preview(
         if uploaded_file_name:
             _delete_gemini_file(api_key, uploaded_file_name)
     return {}
+
+
+def _synthesize_repair_plan(
+    api_key: str,
+    tier_label: str,
+    lang_name: str,
+    script: dict[str, Any],
+    res_dima: dict[str, Any],
+    res_vitya: dict[str, Any],
+    res_izyum: dict[str, Any],
+    is_video: bool,
+    is_t1: bool,
+    fallback_plan: dict[str, Any],
+    fallback_summary: str,
+    min_score: float,
+) -> tuple[dict[str, Any], str]:
+    """Synthesizes a surgical, strictly grounded fix_plan directly from the verbatim remarks of Dima, Vitya, and Izyum."""
+    # If every agent scored >= 8.8 and no fallback plan exists, don't invent fake edits.
+    if min_score >= 8.8 and not fallback_plan:
+        return {}, ""
+
+    dima_txt = f"Дима ({res_dima.get('score', '—')}/10): {res_dima.get('comment', '')}"
+    vitya_txt = f"Витя ({res_vitya.get('score', '—')}/10): {res_vitya.get('comment', '')}"
+    izyum_txt = f"Изюм ({res_izyum.get('score', '—')}/10): {res_izyum.get('comment', '')}"
+    critique_block = f"{dima_txt}\n{vitya_txt}\n{izyum_txt}"
+
+    if is_t1:
+        content_dump = json.dumps(
+            {
+                "title": script.get("title", ""),
+                "key_points": script.get("key_points") or [],
+                "t1_closing": script.get("t1_closing") or script.get("viewer_value") or "",
+            },
+            ensure_ascii=False,
+        )
+        schema_block = f"""Верни ТОЛЬКО валидный JSON:
+{{
+  "fix_summary": "1–2 коротких предложения на русском: ЧТО ИМЕННО изменится на основе замечаний (пустая строка если реальных проблем нет)",
+  "fix_plan": {{
+    "t1_fixes": {{
+      "title": "Новый заголовок на {lang_name} или пустая строка если менять не нужно",
+      "key_points": ["Оставь пустым списком [] если пункты менять не нужно; иначе ровно 3 обновлённых пункта на {lang_name} с **выделением**"],
+      "t1_closing": "Новый финал на {lang_name} или пустая строка если менять не нужно"
+    }},
+    "music_volume_delta": 0,
+    "remix_music": false
+  }}
+}}"""
+    elif not is_video:
+        raw_slides = list(script.get("carousel_slides") or [])
+        total_s = len(raw_slides) + 2
+        content_dump = json.dumps(
+            {
+                "slide_1_cover": {"title": script.get("title", ""), "hook": script.get("hook", "")},
+                "middle_slides": [
+                    {"slide_no": i + 2, "headline": s.get("headline", ""), "body": s.get("body", "")}
+                    for i, s in enumerate(raw_slides)
+                ],
+                f"slide_{total_s}_final": {
+                    "viewer_value": script.get("viewer_value", ""),
+                    "research_basis": script.get("research_basis", ""),
+                },
+            },
+            ensure_ascii=False,
+        )
+        schema_block = f"""Верни ТОЛЬКО валидный JSON:
+{{
+  "fix_summary": "1–2 коротких предложения на русском: какие именно слайды и почему будут поправлены (пустая строка если реальных проблем нет)",
+  "fix_plan": {{
+    "slide_fixes": [
+      {{"slide_no": 1, "headline": "Новый заголовок на {lang_name}", "body": "Новый плотный текст на {lang_name}", "reason": "Кратко на русском какая именно претензия агента закрыта"}}
+    ]
+  }}
+}}"""
+    else:
+        beats = list(script.get("beats") or [])
+        content_dump = json.dumps(
+            {
+                "title": script.get("title", ""),
+                "hook": script.get("hook", ""),
+                "voice_style": (script.get("voice_cast") or {}).get("voice_style", ""),
+                "beats": [
+                    {
+                        "scene_idx": i + 1,
+                        "narration": str(b.get("narration") or ""),
+                        "visual_prompt": str(b.get("visual_prompt") or "")[:180],
+                    }
+                    for i, b in enumerate(beats)
+                ],
+            },
+            ensure_ascii=False,
+        )
+        schema_block = f"""Верни ТОЛЬКО валидный JSON:
+{{
+  "fix_summary": "1–2 конкретных предложения на русском: какие именно сцены/биты/голос/музыка будут исправлены (пустая строка если реальных проблем нет)",
+  "fix_plan": {{
+    "scene_fixes": [
+      {{"scene_idx": 1, "visual_prompt": "Detailed English visual prompt fixing ONLY the criticized frame (brighter/dynamic framing, NO frontal AI face, NO clocks/text, vertical 9:16)", "reason": "Кратко на русском"}}
+    ],
+    "beat_fixes": [
+      {{"scene_idx": 1, "narration": "Точечно исправленный текст ТОЛЬКО этого бита на чистом литературном {lang_name}", "reason": "Кратко на русском"}}
+    ],
+    "title_fix": "Исправленный заголовок на {lang_name} ТОЛЬКО если в заголовке есть ошибка/русизм/несоответствие, иначе пустая строка",
+    "voice_style": "English TTS delivery style ONLY if agents criticized slow/pompous/monotone voice (e.g. 'brisk, grounded, conversational editorial cadence, zero theatrical pathos'), else empty string",
+    "music_volume_delta": 0,
+    "remix_music": false
+  }}
+}}"""
+
+    prompt = f"""Ты — Главный продюсер точечного ремонта MediaLoop OS ({tier_label}).
+Твоя задача — перевести ТОЛЬКО реальные замечания трёх независимых агентов в хирургически точный план правок.
+
+ЗАМЕЧАНИЯ АГЕНТОВ (единственный источник правды):
+{critique_block}
+
+ТЕКУЩИЙ КОНТЕНТ:
+{content_dump}
+
+ЖЁСТКИЕ ПРАВИЛА ХИРУРГИЧЕСКОЙ ПРАВКИ:
+1. Исправляй ТОЛЬКО то, на что прямо указали Дима, Витя или Изюм. ЗАПРЕЩЕНО придумывать лишние правки или переписывать удачные сцены/биты/слайды.
+2. Если агенты ругают первые секунды / скучный пустой кадр / AI-лицо → добавь в `scene_fixes` ТОЛЬКО эти номера сцен (макс 4 сцены) с сильным новым `visual_prompt` на английском.
+3. Если агенты ругают русизм/опечатку, слабый хук, воду, затянутость или отсутствие обещанной конкретной фразы → добавь в `beat_fixes` ТОЛЬКО те 1–3 бита, которые нужно подправить (остальные биты не включай — они останутся нетронутыми).
+4. Если Витя или Дима прямо ругают пафосную/нудную/тянучую озвучку → заполни `voice_style` короткой чёткой английской инструкцией для живой, энергичной, не-пафосной подачи. Если голос не ругали — оставь `voice_style` пустым `""`.
+5. Если все три агента довольны и реальных проблем нет — верни пустые списки и пустой `fix_summary`.
+
+{schema_block}"""
+
+    for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+        }
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+            txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
+            parsed = json.loads(txt)
+            if isinstance(parsed, dict) and isinstance(parsed.get("fix_plan"), dict):
+                plan = parsed["fix_plan"]
+                summary = str(parsed.get("fix_summary") or fallback_summary or "").strip()
+                # Merge fallback scene_fixes if synthesizer missed Dima's explicit scene_fixes
+                if is_video and not is_t1 and not plan.get("scene_fixes") and fallback_plan.get("scene_fixes"):
+                    plan["scene_fixes"] = fallback_plan["scene_fixes"]
+                return plan, summary
+        except Exception as exc:
+            print(f"[critic] _synthesize_repair_plan ({m}) warn: {exc}", flush=True)
+
+    return fallback_plan, fallback_summary

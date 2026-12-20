@@ -386,6 +386,20 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const rev = meta.preview_review || {};
     const fixPlan = rev.fix_plan || {};
     const fixSummary = String(rev.fix_summary || "точечные правки по замечаниям агентов").trim();
+    const hasPlan = Boolean(
+      (fixPlan.scene_fixes && fixPlan.scene_fixes.length) ||
+      (fixPlan.beat_fixes && fixPlan.beat_fixes.length) ||
+      (fixPlan.slide_fixes && fixPlan.slide_fixes.length) ||
+      (fixPlan.title_fix && String(fixPlan.title_fix).trim()) ||
+      (fixPlan.voice_style && String(fixPlan.voice_style).trim()) ||
+      (fixPlan.t1_fixes && (fixPlan.t1_fixes.title || fixPlan.t1_fixes.t1_closing || (fixPlan.t1_fixes.key_points && fixPlan.t1_fixes.key_points.length))) ||
+      fixPlan.remix_music ||
+      Number(fixPlan.music_volume_delta || 0) !== 0
+    );
+    if (!hasPlan) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "План правок пуст — сначала запусти Разбор агентов" });
+      return true;
+    }
 
     meta.ai_fix_plan = fixPlan;
     meta.repair_scene_idx = 0;
@@ -529,7 +543,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       mode: "render",
       tier: "t4",
       toast: "🎞 Запускаю T4 Про-монтаж!",
-      msg: `🎞 Питч утверждён (T4 Про-монтаж: глубокий разбор 40–55с + 8–9 динамичных сцен + цветокор + переходы, Job: ${jobId}) — превью скоро придёт.`,
+      msg: `🎞 Питч утверждён (T4 Про-монтаж: глубокий разбор 36–46с + 9–12 динамичных сцен + цветокор + переходы, Job: ${jobId}) — превью скоро придёт.`,
       clearButtons: true,
     },
     render_job: {

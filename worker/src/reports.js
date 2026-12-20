@@ -152,7 +152,7 @@ export async function buildMorningPage(env) {
   };
 
   const lines = [
-    `📊 <b>MediaLoop OS v5.0.0 — Статус</b>`,
+    `📊 <b>MediaLoop OS v5.0.1 — Статус</b>`,
     `• Канал: <code>${escapeHtml(activeBrand)}</code> | Telegram: ${env.TG_CHANNEL_ID ? escapeHtml(String(env.TG_CHANNEL_ID)) : "не подключён"}`,
     `• За 24ч: опубликовано <b>${statusMap.published || 0}</b> • пропущено <b>${statusMap.skipped || 0}</b>`,
     `• Очередь: <b>${schedRow?.cnt || 0}</b> | Готовые: <b>${vaultRow?.cnt || 0}</b> | Идеи: <b>${ideaRow?.cnt || 0}</b>`,

@@ -415,6 +415,9 @@ def _run_repair_carousel(
     qa_info["slide_count"] = len(slide_paths)
     qa_info["qa_passed"] = True
     qa_info["ai_fix_plan"] = {}
+    qa_info.pop("preview_review", None)
+    fixed_nums = [f"#{int(fx.get('slide_no') or fx.get('index') or 0)}" for fx in slide_fixes if isinstance(fx, dict) and (fx.get("slide_no") or fx.get("index"))]
+    qa_info["repair_applied_summary"] = f"слайды {', '.join(fixed_nums)}" if fixed_nums else f"обновлено слайдов: {applied}"
 
     g_token = get_google_access_token()
     if g_token:
@@ -434,6 +437,102 @@ def _run_repair_carousel(
     return 0
 
 
+def _run_repair_t1(
+    job_id: str,
+    repo_root: Path,
+    out_dir: Path,
+    job: dict[str, Any],
+    script: dict[str, Any],
+    video_meta: dict[str, Any],
+    brand: Any,
+) -> int:
+    """Surgical T1 repair: applies only agents' t1_fixes / music tweaks and re-renders the 9s card."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    topic = str(job.get("topic") or "")
+    voice_name = str(job.get("voice") or "Algenib")
+    ai_fix_plan = video_meta.get("ai_fix_plan") or {}
+    t1_fx = ai_fix_plan.get("t1_fixes") if isinstance(ai_fix_plan.get("t1_fixes"), dict) else {}
+
+    applied_parts: list[str] = []
+    if str(t1_fx.get("title") or "").strip():
+        script["title"] = str(t1_fx["title"]).strip()
+        applied_parts.append("заголовок")
+    new_pts = [str(p).strip() for p in (t1_fx.get("key_points") or []) if str(p).strip()]
+    if new_pts:
+        script["key_points"] = new_pts[:3]
+        applied_parts.append("3 пункта")
+    if str(t1_fx.get("t1_closing") or "").strip():
+        script["t1_closing"] = str(t1_fx["t1_closing"]).strip()
+        applied_parts.append("финал")
+
+    g_token = get_google_access_token()
+    mood = str(script.get("music_mood") or "dark")
+    prev_track = "" if ai_fix_plan.get("remix_music") else str(video_meta.get("music_track") or "")
+    if ai_fix_plan.get("remix_music"):
+        applied_parts.append("музыка")
+    drive_music_path: Path | None = None
+    if g_token:
+        try:
+            drive_music_path, _ = pick_and_download_drive_music(
+                access_token=g_token,
+                brand_slug=brand.slug,
+                mood=mood,
+                dest_dir=out_dir / "bg_music",
+                preferred_name=prev_track,
+            )
+        except Exception as exc:
+            print(f"[pipeline] T1 repair music warning: {exc}", flush=True)
+
+    from core.cards import render_t1_editorial_card
+    card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=None, brand_label=brand.display_name)
+    readable_name = make_readable_basename(str(script.get("title", "")), job_id)
+    output_mp4 = out_dir / f"{readable_name}.mp4"
+    output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
+    script_json_path = out_dir / "script.json"
+    script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    qa_info, output_clean_mp4, _ = render_t1_card_videos(
+        card_png=card_png,
+        output_music_mp4=output_mp4,
+        output_clean_mp4=output_clean_mp4,
+        repo_root=repo_root,
+        mood=mood,
+        duration=9.0,
+        bg_music_override=drive_music_path,
+    )
+    qa_info["readable_filename"] = output_mp4.name
+    qa_info["music_volume_pct"] = int(video_meta.get("music_volume_pct") or 10)
+    qa_info["ai_fix_plan"] = {}
+    qa_info["repair_applied_summary"] = ", ".join(applied_parts) if applied_parts else "пересборка карточки T1"
+    if g_token:
+        drive_info = upload_job_bundle(
+            access_token=g_token,
+            brand_slug=brand.slug,
+            title=str(script.get("title", "")),
+            job_id=job_id,
+            master_mp4=output_mp4,
+            tiktok_clean_mp4=output_clean_mp4,
+            script_json=script_json_path,
+            scene_files=[card_png],
+        )
+        qa_info["drive_file_id"] = drive_info["id"]
+        qa_info["drive_url"] = drive_info["webViewLink"]
+        if drive_info.get("tiktok_id"):
+            qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
+        if drive_info.get("tiktok_webViewLink"):
+            qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+        if drive_info.get("scenes_folder_id"):
+            qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
+    thumb_b64 = _extract_preview_thumb_b64(card_png, out_dir) or _extract_preview_thumb_b64(output_mp4, out_dir)
+    if thumb_b64:
+        qa_info["preview_thumb_b64"] = thumb_b64
+    resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
+    msg_id = resp.get("result", {}).get("message_id")
+    _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
+    return 0
+
+
 def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     """Zero-waste repair: re-renders subtitles/FFmpeg using saved Drive voice + scenes (0% TTS/Gemini; optional 1-scene FLUX)."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -448,8 +547,11 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
     brand = load_brand(repo_root, brand_slug)
-    if str(video_meta.get("tier") or "").lower() == "t2":
+    tier_lower = str(video_meta.get("tier") or "").lower()
+    if tier_lower == "t2":
         return _run_repair_carousel(job_id, repo_root, out_dir, job, script, video_meta, brand)
+    if tier_lower == "t1":
+        return _run_repair_t1(job_id, repo_root, out_dir, job, script, video_meta, brand)
 
     g_token = get_google_access_token()
     if not g_token:
@@ -475,9 +577,45 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
             if fi and fi.get("id"):
                 scenes_folder_id = str(fi["id"])
 
-    repair_voice_name_pre = str(video_meta.get("repair_voice_name") or "").strip()
-    repair_voice_style_pre = str(video_meta.get("repair_voice_style") or "").strip()
-    need_old_audio = not (repair_voice_name_pre or repair_voice_style_pre)
+    ai_fix_plan = video_meta.get("ai_fix_plan") or {}
+    applied_parts: list[str] = []
+
+    # 1. Surgical title fix
+    ai_title_fix = str(ai_fix_plan.get("title_fix") or "").strip()
+    if ai_title_fix:
+        script["title"] = ai_title_fix
+        applied_parts.append("заголовок")
+        print(f"[pipeline] AI-fix updated title -> {ai_title_fix}", flush=True)
+
+    # 2. Surgical beat narration fixes (touch ONLY flagged beats)
+    ai_beat_fixes = list(ai_fix_plan.get("beat_fixes") or [])[:4]
+    repaired_beat_nums: list[str] = []
+    if ai_beat_fixes:
+        beats = list(script.get("beats") or [])
+        for bfx in ai_beat_fixes:
+            if not isinstance(bfx, dict):
+                continue
+            try:
+                bidx = int(bfx.get("scene_idx") or 0)
+            except Exception:
+                continue
+            new_narr = str(bfx.get("narration") or "").strip()
+            if 1 <= bidx <= len(beats) and new_narr:
+                beats[bidx - 1]["narration"] = new_narr
+                if bidx == 1:
+                    script["hook"] = new_narr
+                repaired_beat_nums.append(f"#{bidx}")
+        if repaired_beat_nums:
+            script["beats"] = beats
+            applied_parts.append(f"текст бита {', '.join(repaired_beat_nums)}")
+            print(f"[pipeline] AI-fix updated narration beats {repaired_beat_nums}", flush=True)
+
+    # 3. Surgical voice delivery style fix
+    ai_voice_style = str(ai_fix_plan.get("voice_style") or "").strip()
+    repair_voice_name = str(video_meta.get("repair_voice_name") or "").strip()
+    repair_voice_style = str(video_meta.get("repair_voice_style") or "").strip() or ai_voice_style
+    need_revoice = bool(repair_voice_name or repair_voice_style or repaired_beat_nums)
+    need_old_audio = not need_revoice
     if not scenes_folder_id or (need_old_audio and not audio_file_id):
         send_alert(
             tg_token,
@@ -487,13 +625,11 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         return 1
 
     audio_wav = out_dir / f"{job_id}_voice.wav"
-    repair_voice_name = str(video_meta.get("repair_voice_name") or "").strip()
-    repair_voice_style = str(video_meta.get("repair_voice_style") or "").strip()
     revoiced = False
-    if repair_voice_name or repair_voice_style:
+    if need_revoice:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not gemini_key:
-            raise RuntimeError("Missing GEMINI_API_KEY for /fix_voice")
+            raise RuntimeError("Missing GEMINI_API_KEY for voice repair")
         narration_text = " ".join(
             str(b.get("narration", "")).strip() for b in (script.get("beats") or []) if str(b.get("narration", "")).strip()
         )
@@ -503,6 +639,13 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
             voice_override=repair_voice_name,
             style_override=repair_voice_style,
         )
+        if ai_voice_style:
+            vc = dict(script.get("voice_cast") or {})
+            vc["voice_style"] = ai_voice_style
+            script["voice_cast"] = vc
+            applied_parts.append("подача голоса")
+        elif repair_voice_name or repair_voice_style:
+            applied_parts.append("голос")
         _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=effective_style)
         revoiced = True
         print(f"[pipeline] Re-voiced job {job_id} -> voice={voice_name} ({duration:.2f}s) using saved scenes.", flush=True)
@@ -511,9 +654,9 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         duration = probe_duration(audio_wav)
 
     scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
-    ai_fix_plan = video_meta.get("ai_fix_plan") or {}
     ai_scene_fixes = list(ai_fix_plan.get("scene_fixes") or [])[:4]
     ai_scenes_repaired = 0
+    repaired_scene_nums: list[str] = []
     if ai_scene_fixes:
         beats = list(script.get("beats") or [])
         for fx in ai_scene_fixes:
@@ -539,8 +682,11 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
                 except Exception as exc:
                     print(f"[pipeline] AI-fix scene upload warning: {exc}", flush=True)
                 ai_scenes_repaired += 1
+                repaired_scene_nums.append(f"#{sidx}")
                 print(f"[pipeline] AI-fix repaired scene #{sidx}", flush=True)
         script["beats"] = beats
+        if repaired_scene_nums:
+            applied_parts.append(f"сц. {', '.join(repaired_scene_nums)}")
 
     repair_idx = int(video_meta.get("repair_scene_idx") or 0)
     if repair_idx >= 1:
@@ -621,12 +767,19 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["audio_file_id"] = audio_file_id
     qa_info["scenes_folder_id"] = scenes_folder_id
     qa_info["voice_label"] = voice_display_label(voice_name)
-    qa_info["tts_calls"] = int(video_meta.get("tts_calls") or 1) + (1 if (repair_voice_name or repair_voice_style) else 0)
-    qa_info["flux_calls"] = int(video_meta.get("flux_calls") or len(scene_media)) + (1 if int(video_meta.get("repair_scene_idx") or 0) > 0 else 0)
+    if ai_fix_plan.get("remix_music"):
+        applied_parts.append("новый трек")
+    elif int(ai_fix_plan.get("music_volume_delta") or 0) != 0:
+        applied_parts.append(f"музыка {int(ai_fix_plan.get('music_volume_delta') or 0):+d}%")
+    if repair_idx >= 1:
+        applied_parts.append(f"сц. #{repair_idx}")
+    qa_info["tts_calls"] = int(video_meta.get("tts_calls") or 1) + (1 if revoiced else 0)
+    qa_info["flux_calls"] = int(video_meta.get("flux_calls") or len(scene_media)) + ai_scenes_repaired + (1 if int(video_meta.get("repair_scene_idx") or 0) > 0 else 0)
     qa_info["repair_scene_idx"] = 0
     qa_info["repair_voice_name"] = ""
     qa_info["repair_voice_style"] = ""
     qa_info["ai_fix_plan"] = {}
+    qa_info["repair_applied_summary"] = "; ".join(applied_parts) if applied_parts else "пересборка монтажа"
 
     drive_info = upload_job_bundle(
         access_token=g_token,
@@ -982,7 +1135,7 @@ def main() -> int:
                     master_mp4=output_mp4,
                     tiktok_clean_mp4=output_clean_mp4,
                     script_json=script_json_path,
-                    scene_images=[card_png],
+                    scene_files=[card_png],
                 )
                 qa_info["drive_file_id"] = drive_info["id"]
                 qa_info["drive_url"] = drive_info["webViewLink"]

@@ -173,8 +173,18 @@ def _has_actionable_ai_fix(rev: dict[str, Any]) -> bool:
     plan = rev.get("fix_plan") if isinstance(rev, dict) else None
     if not isinstance(plan, dict):
         return False
-    if plan.get("slide_fixes") or plan.get("scene_fixes"):
+    if plan.get("slide_fixes") or plan.get("scene_fixes") or plan.get("beat_fixes"):
         return True
+    if str(plan.get("title_fix") or "").strip():
+        return True
+    if str(plan.get("voice_style") or "").strip():
+        return True
+    t1_fx = plan.get("t1_fixes")
+    if isinstance(t1_fx, dict):
+        if str(t1_fx.get("title") or "").strip() or str(t1_fx.get("t1_closing") or "").strip():
+            return True
+        if any(str(x).strip() for x in (t1_fx.get("key_points") or [])):
+            return True
     if plan.get("remix_music"):
         return True
     try:
@@ -203,10 +213,12 @@ def send_video_for_approval(
     scenes_n = int(qa_info.get("scene_count") or 0)
     scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
     voice_tag = f" • 🎙 {qa_info['voice_label']}" if qa_info.get("voice_label") else ""
+    repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
+    repair_line = f"\n🔧 Правки: {repair_note}" if repair_note else ""
     caption = (
         f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
         f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{voice_tag}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}"
+        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{voice_tag}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}{repair_line}"
     )
     if len(caption) > 1000:
         caption = caption[:997] + "..."
@@ -300,9 +312,11 @@ def send_carousel_for_approval(
 
     drive_url = str(qa_info.get("carousel_drive_url") or "")
     drive_line = f'\n📁 <a href="{html.escape(drive_url)}">Открыть папку со слайдами на Drive</a>' if drive_url else ""
+    repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
+    repair_line = f"\n🔧 <b>Правки:</b> {html.escape(repair_note)}" if repair_note else ""
     msg = (
         f"🎠 <b>Карусель T2 готова</b> ({len(slide_paths)} слайдов)\n"
-        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}\n\n"
+        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}{repair_line}\n\n"
         f"<i>При публикации: Telegram-канал (альбом) + TikTok/IG Kit. YouTube пропускается.</i>\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
@@ -371,19 +385,46 @@ def send_preview_review_report(
         lines.append(f"✂️ <b>Изюм{html.escape(i_sc)}:</b> {html.escape(str(review['izyum']))}")
     if review.get("fix_summary"):
         lines.append("")
-        lines.append(f"💡 <b>Что поправить:</b> {html.escape(str(review['fix_summary']))}")
+        lines.append(f"🛠 <b>План точечных правок:</b> {html.escape(str(review['fix_summary']))}")
 
     plan = review.get("fix_plan") if isinstance(review.get("fix_plan"), dict) else {}
     scene_fixes = list(plan.get("scene_fixes") or [])
+    beat_fixes = list(plan.get("beat_fixes") or [])
     slide_fixes = list(plan.get("slide_fixes") or [])
+    title_fix = str(plan.get("title_fix") or "").strip()
+    voice_style_fix = str(plan.get("voice_style") or "").strip()
+    t1_fx = plan.get("t1_fixes") if isinstance(plan.get("t1_fixes"), dict) else {}
     if scene_fixes:
         nums = ", ".join(f"#{int(fx.get('scene_idx', 0))}" for fx in scene_fixes if isinstance(fx, dict) and fx.get("scene_idx"))
         if nums:
             lines.append(f"🎨 <b>Сцены под замену:</b> {nums}")
+    if beat_fixes:
+        nums = ", ".join(f"#{int(fx.get('scene_idx', 0))}" for fx in beat_fixes if isinstance(fx, dict) and fx.get("scene_idx"))
+        if nums:
+            lines.append(f"✍️ <b>Правка текста (биты):</b> {nums}")
+    if title_fix:
+        lines.append(f"🏷 <b>Заголовок:</b> {html.escape(title_fix)}")
+    if voice_style_fix:
+        lines.append("🎙 <b>Подача голоса:</b> переозвучить с новым ритмом/интонацией")
+    if t1_fx:
+        t1_parts = []
+        if str(t1_fx.get("title") or "").strip():
+            t1_parts.append("заголовок")
+        if any(str(x).strip() for x in (t1_fx.get("key_points") or [])):
+            t1_parts.append("3 пункта")
+        if str(t1_fx.get("t1_closing") or "").strip():
+            t1_parts.append("финал")
+        if t1_parts:
+            lines.append(f"📝 <b>Карточка T1:</b> {', '.join(t1_parts)}")
     if slide_fixes:
         nums = ", ".join(f"#{int(fx.get('slide_no', 0))}" for fx in slide_fixes if isinstance(fx, dict) and fx.get("slide_no"))
         if nums:
             lines.append(f"🎠 <b>Слайды под правку:</b> {nums}")
+    if plan.get("remix_music"):
+        lines.append("🎵 <b>Музыка:</b> заменить фоновый трек")
+    elif int(plan.get("music_volume_delta") or 0) != 0:
+        d_vol = int(plan.get("music_volume_delta") or 0)
+        lines.append(f"🎵 <b>Громкость музыки:</b> {d_vol:+d}%")
 
     kb_rows: list[list[dict[str, str]]] = []
     if _has_actionable_ai_fix(review):
@@ -391,6 +432,10 @@ def send_preview_review_report(
     kb_rows.append([
         {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
         {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+    ])
+    kb_rows.append([
+        {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+        {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
     ])
     return send_alert(
         bot_token,
