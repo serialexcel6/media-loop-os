@@ -32,6 +32,16 @@ class BrandKnowledge:
     files: dict[str, str]
     config: dict[str, Any] | None = None
 
+    @property
+    def display_name(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("display_name") or cfg.get("watermark") or self.slug).strip()
+
+    @property
+    def language_name(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("language_name") or self.language or "Ukrainian").strip()
+
     def as_prompt_context(self) -> str:
         sections: list[str] = []
         if self.config:
