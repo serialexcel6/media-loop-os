@@ -26,6 +26,7 @@ from core.strategist import run_breakout_council, run_breakout_hunter, run_singl
 from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import (
+    download_drive_sfx,
     download_file,
     download_folder_media,
     download_flow_inbox_media,
@@ -672,18 +673,21 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
                     beats[sidx - 1]["visual_prompt"] = vprompt
                 eff_prompt = str(beats[sidx - 1].get("visual_prompt") or "").strip() or f"Atmospheric neo-noir silhouette scene {sidx}, no frontal face"
                 new_scene_path = out_dir / "scenes" / f"scene_{sidx:02d}.jpg"
-                regenerate_single_scene(eff_prompt, new_scene_path)
-                if sidx <= len(scene_media):
-                    scene_media[sidx - 1] = new_scene_path
-                else:
-                    scene_media.append(new_scene_path)
                 try:
-                    upload_file_to_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{sidx:02d}.jpg", "image/jpeg")
+                    regenerate_single_scene(eff_prompt, new_scene_path)
+                    if sidx <= len(scene_media):
+                        scene_media[sidx - 1] = new_scene_path
+                    else:
+                        scene_media.append(new_scene_path)
+                    try:
+                        upload_file_to_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{sidx:02d}.jpg", "image/jpeg")
+                    except Exception as exc:
+                        print(f"[pipeline] AI-fix scene upload warning: {exc}", flush=True)
+                    ai_scenes_repaired += 1
+                    repaired_scene_nums.append(f"#{sidx}")
+                    print(f"[pipeline] AI-fix repaired scene #{sidx}", flush=True)
                 except Exception as exc:
-                    print(f"[pipeline] AI-fix scene upload warning: {exc}", flush=True)
-                ai_scenes_repaired += 1
-                repaired_scene_nums.append(f"#{sidx}")
-                print(f"[pipeline] AI-fix repaired scene #{sidx}", flush=True)
+                    print(f"[pipeline] AI-fix scene #{sidx} FLUX warning (keeping saved scene): {exc}", flush=True)
         script["beats"] = beats
         if repaired_scene_nums:
             applied_parts.append(f"сц. {', '.join(repaired_scene_nums)}")
@@ -736,6 +740,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     script_json_path = out_dir / "script.json"
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    sfx_map = download_drive_sfx(g_token, brand_slug, out_dir / "sfx") if g_token else {"hook": None, "whoosh": None}
     qa_info, output_clean_mp4, _ = render_hybrid_videos(
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
@@ -750,6 +755,8 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         scene_images=scene_media,
         cinematic_grade=(tier in ("t4", "t5")),
         music_volume=vol_pct / 100.0,
+        sfx_hook=sfx_map.get("hook"),
+        sfx_whoosh=sfx_map.get("whoosh"),
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
@@ -1244,6 +1251,7 @@ def main() -> int:
     readable_name = make_readable_basename(str(script.get("title", "")), job_id)
     output_mp4 = out_dir / f"{readable_name}.mp4"
     output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
+    sfx_map = download_drive_sfx(g_token, brand.slug, out_dir / "sfx") if (g_token and not args.dry_run) else {"hook": None, "whoosh": None}
     qa_info, output_clean_mp4, _ = render_hybrid_videos(
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
@@ -1257,6 +1265,8 @@ def main() -> int:
         bg_music_override=drive_music_path,
         scene_images=scene_media,
         cinematic_grade=(tier in ("t4", "t5")),
+        sfx_hook=sfx_map.get("hook"),
+        sfx_whoosh=sfx_map.get("whoosh"),
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier

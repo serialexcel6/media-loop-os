@@ -512,14 +512,36 @@ def mix_background_music(
     duration: float,
     music_only: bool = False,
     music_volume: float | None = None,
+    sfx_hook: Path | None = None,
+    sfx_whoosh: Path | None = None,
+    scene_count: int = 0,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with smart music segment selection, loudness normalization & sidechain ducking."""
+    """Remuxes video (-c:v copy, <1s) with smart music segment selection, loudness normalization, ducking & optional SFX."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.2)
     vol = music_volume if music_volume is not None else 0.10
     vol = max(0.01, min(0.80, float(vol)))
     start_sec = _pick_best_music_offset(bg_music, total_dur)
     trim_expr = f"atrim=start={start_sec:.2f}:duration={total_dur:.2f},asetpts=PTS-STARTPTS"
+
+    extra_inputs: list[str] = []
+    sfx_chains: list[str] = []
+    sfx_labels: list[str] = []
+    next_idx = 2
+    if not music_only:
+        if sfx_hook and sfx_hook.is_file():
+            extra_inputs.extend(["-i", str(sfx_hook)])
+            sfx_chains.append(f"[{next_idx}:a]atrim=0:1.6,asetpts=PTS-STARTPTS,volume=0.28,adelay=80|80[sfx_h]")
+            sfx_labels.append("[sfx_h]")
+            next_idx += 1
+        if sfx_whoosh and sfx_whoosh.is_file() and scene_count >= 3 and total_dur >= 12.0:
+            step = total_dur / float(scene_count)
+            cut_ms = [int(step * k * 1000) for k in range(1, min(scene_count, 4)) if 1.5 < step * k < total_dur - 1.5]
+            for wi, ms in enumerate(cut_ms[:3]):
+                extra_inputs.extend(["-i", str(sfx_whoosh)])
+                sfx_chains.append(f"[{next_idx}:a]atrim=0:1.2,asetpts=PTS-STARTPTS,volume=0.16,adelay={ms}|{ms}[sfx_w{wi}]")
+                sfx_labels.append(f"[sfx_w{wi}]")
+                next_idx += 1
 
     if music_only:
         filter_complex = (
@@ -528,12 +550,15 @@ def mix_background_music(
             f"alimiter=limit=0.95[aout]"
         )
     else:
+        mix_inputs = ["[voice_main]", "[bg_ducked]"] + sfx_labels
+        sfx_prefix = (";".join(sfx_chains) + ";") if sfx_chains else ""
         filter_complex = (
             f"[0:a]asplit=2[voice_main][voice_sc];"
             f"[1:a]{trim_expr},loudnorm=I=-16:TP=-2:LRA=11,"
             f"volume={vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2[bg_pre];"
             f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=20:release=320[bg_ducked];"
-            f"[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+            f"{sfx_prefix}"
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2:normalize=0,"
             f"alimiter=limit=0.95[aout]"
         )
 
@@ -546,6 +571,7 @@ def mix_background_music(
         "-1",
         "-i",
         str(bg_music),
+        *extra_inputs,
         "-filter_complex",
         filter_complex,
         "-map",
@@ -655,6 +681,8 @@ def render_hybrid_videos(
     scene_images: list[Path] | None = None,
     cinematic_grade: bool = False,
     music_volume: float | None = None,
+    sfx_hook: Path | None = None,
+    sfx_whoosh: Path | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -676,7 +704,21 @@ def render_hybrid_videos(
         bg_path, track_name = pick_background_music(repo_root, mood)
 
     if bg_path:
-        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=False, music_volume=music_volume)
+        try:
+            mix_background_music(
+                output_clean_mp4,
+                bg_path,
+                output_music_mp4,
+                duration,
+                music_only=False,
+                music_volume=music_volume,
+                sfx_hook=sfx_hook,
+                sfx_whoosh=sfx_whoosh,
+                scene_count=len(scene_images or []),
+            )
+        except Exception as exc:
+            print(f"[render] SFX mix fallback to standard music: {exc}", flush=True)
+            mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=False, music_volume=music_volume)
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["subtitle_method"] = qa_clean["subtitle_method"]
         qa["subtitle_chunks"] = qa_clean["subtitle_chunks"]

@@ -693,3 +693,40 @@ def move_file_to_folder(access_token: str, file_id: str, src_folder_id: str, dst
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def download_drive_sfx(
+    access_token: str,
+    brand_slug: str,
+    dest_dir: Path,
+) -> dict[str, Path | None]:
+    """Ensures 04-MUSIC/sfx/ exists and optionally downloads 1 hook SFX + 1 whoosh SFX if uploaded by user."""
+    out: dict[str, Path | None] = {"hook": None, "whoosh": None}
+    try:
+        tree = ensure_project_tree(access_token, brand_slug)
+        sfx_folder_id = ensure_folder(access_token, "sfx", parent_id=tree["music_root"])
+        files = list_files_in_folder(access_token, sfx_folder_id)
+        audio_files = [
+            f
+            for f in files
+            if str(f.get("name", "")).lower().endswith(AUDIO_EXTS)
+            or str(f.get("mimeType", "")).startswith("audio/")
+        ]
+        if not audio_files:
+            return out
+        hooks = [f for f in audio_files if any(k in str(f.get("name", "")).lower() for k in ("hook", "snap", "boom", "hit", "impact", "click"))]
+        whooshes = [f for f in audio_files if any(k in str(f.get("name", "")).lower() for k in ("whoosh", "swoosh", "trans", "swipe", "riser"))]
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if hooks:
+            pick = random.choice(hooks)
+            p = dest_dir / f"hook_{Path(str(pick['name'])).name}"
+            download_file(access_token, str(pick["id"]), p)
+            out["hook"] = p
+        if whooshes:
+            pick = random.choice(whooshes)
+            p = dest_dir / f"whoosh_{Path(str(pick['name'])).name}"
+            download_file(access_token, str(pick["id"]), p)
+            out["whoosh"] = p
+    except Exception as exc:
+        print(f"[gdrive] SFX lookup warning (continuing without SFX): {exc}", flush=True)
+    return out

@@ -153,17 +153,23 @@ def generate_scene_images(
 
 
 def regenerate_single_scene(prompt: str, output_path: Path) -> Path:
-    """Regenerates a single 9:16 scene image via Cloudflare FLUX (60 Neurons) with 1x retry."""
+    """Regenerates a single 9:16 scene image via Cloudflare FLUX (60 Neurons) with 3x retry + safe fallback prompt."""
     account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
     api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
     if not (account_id and api_token):
         raise RuntimeError("Missing CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN")
     last_exc: Exception | None = None
-    for attempt in range(2):
+    for attempt in range(3):
+        eff_prompt = (
+            prompt
+            if attempt < 2
+            else "Atmospheric minimalist architectural hall with warm golden sunbeams cutting through glass, cinematic silhouette from behind, high contrast"
+        )
         try:
-            return _generate_cf_flux_image(account_id, api_token, prompt, output_path)
+            return _generate_cf_flux_image(account_id, api_token, eff_prompt, output_path)
         except Exception as exc:
             last_exc = exc
-            if attempt == 0:
-                time.sleep(2)
+            print(f"[visuals] regenerate_single_scene try {attempt + 1}/3 warn: {exc}", flush=True)
+            if attempt < 2:
+                time.sleep(2 if attempt == 0 else 5)
     raise RuntimeError(f"Single scene regeneration failed: {last_exc}")

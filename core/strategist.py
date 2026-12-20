@@ -98,7 +98,12 @@ def _esc(s: Any) -> str:
     )
 
 
-def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool = False) -> dict[str, Any]:
+def _call_gemini_role(
+    prompt: str,
+    prefer_pro: bool = True,
+    allow_search: bool = False,
+    media_parts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Calls Gemini in a clean isolated role context (Pro -> Flash fallback)."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -121,8 +126,9 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
 
     last_err = ""
     for idx, (model, use_search) in enumerate(chain):
+        req_parts = list(media_parts or []) + [{"text": prompt}]
         body: dict[str, Any] = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "contents": [{"role": "user", "parts": req_parts}],
             "generationConfig": {"temperature": 0.35},
         }
         if use_search:
@@ -927,36 +933,89 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
     brand_lang = str(profile.get("language_name") or profile.get("language") or "Ukrainian")
     brand_name = str(profile.get("display_name") or brand_slug)
 
+    # Fetch real top viewer comments under this breakout video (free via YouTube Data API)
+    yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("GOOGLE_REFRESH_TOKEN")
+    vid_id = str(target.get("video_id") or "").strip()
+    video_url = str(target.get("url") or "").strip()
+    if not vid_id and video_url:
+        m_id = re.search(r"(?:shorts/|v=|youtu\.be/)([A-Za-z0-9_-]{11})", video_url)
+        if m_id:
+            vid_id = m_id.group(1)
+    top_comments: list[str] = []
+    if yt_token and vid_id:
+        try:
+            cdata = _yt_get(
+                yt_token,
+                "commentThreads",
+                {"part": "snippet", "videoId": vid_id, "order": "relevance", "maxResults": 8, "textFormat": "plainText"},
+            )
+            for item in cdata.get("items", []):
+                sn = (item.get("snippet") or {}).get("topLevelComment", {}).get("snippet") or {}
+                txt = str(sn.get("textDisplay") or "").strip()
+                if txt:
+                    top_comments.append(txt[:180])
+        except Exception as exc:
+            print(f"[breakout_council] Comments fetch warning: {exc}", flush=True)
+
+    comments_block = (
+        "\nРЕАЛЬНЫЕ ТОП-КОММЕНТАРИИ ЗРИТЕЛЕЙ ПОД ЭТИМ РОЛИКОМ:\n" + "\n".join(f"- {c}" for c in top_comments[:8])
+        if top_comments
+        else ""
+    )
+
     prompt = f"""Ты модерируешь сфокусированный Совет из 5 агентов бренда {brand_name} (язык контента: {brand_lang}).
-Агенты обсуждают НЕ общую аналитику, а КОНКРЕТНО ОДИН найденный прорывной ролик с малого канала:
+Агенты разбирают КОНКРЕТНО ОДИН прорывной ролик с малого канала (если к запросу прикреплено само YouTube-видео — опирайтесь на то, что РЕАЛЬНО видно и слышно в видео: первые 2 секунды, визуал, монтаж, речь и ритм, а не додумывайте!).
 
 ПРОРЫВНОЙ РОЛИК:
 - Название: {target.get('title', '')}
 - Канал: {target.get('handle', '')} ({target.get('subs', 0)} подп.)
 - Просмотры: {target.get('views', 0)} ({target.get('breakout_ratio', 0)}x от подписчиков!)
-- URL: {target.get('url', '')}
+- URL: {video_url}{comments_block}
 
 КОНТЕКСТ БРЕНДА:
 - Ниша: {profile.get('niche', '')}
 - Столпы: {json.dumps(profile.get('content_pillars') or [], ensure_ascii=False)}
-- Форматы: T1 (9с карточка), T2 (карусель 5–7 слайдов), T3 (20–25с видео), T4 (36–46с глубокий разбор), T5 (флагман).
+- Форматы: T1 (9с статичная карточка с музыкой), T2 (карусель 5–7 слайдов), T3 (20–25с быстрый инсайт), T4 (36–46с глубокий разбор), T5 (флагман).
 
-Задача: разобрать, ПОЧЕМУ именно эта идея выстрелила на малом канале, и превратить её в сильный, оригинальный угол для {brand_name} (НЕ копия, а наш интеллектуальный взгляд).
-Все комментарии агентов — на русском. Поля `adapted_topic` и `hook_idea` — СТРОГО на чистом литературном {brand_lang}.
+ПРАВИЛА ОТВЕТА:
+- Все комментарии агентов — СТРОГО на чистом русском языке (БЕЗ английских слов вроде 'sabotages' и БЕЗ повтора имени агента в начале строки).
+- Дима предлагает ТОЛЬКО реальные приёмы нашего движка (сильные кадры без AI-лиц, ритм сцен, музыка, стартовый SFX-акцент).
+- Поля `adapted_topic` и `hook_idea` — СТРОГО на чистом литературном {brand_lang}.
 
 Верни ТОЛЬКО валидный JSON:
 {{
-  "why_it_exploded": "1–2 предложения на русском: почему ролик пробил 10x+ при маленьком канале",
-  "strategist": "1 предложение от {st_name}: какой сегмент аудитории и какой формат T1–T5 выбрать",
-  "critic": "1 предложение от {cr_name}: как убрать клише и сделать мысль глубже",
-  "viewer": "1 живое предложение от {vw_name}: на чём зритель реально залипнет",
-  "producer": "1 предложение от {pr_name}: визуальный приём / ритм первых 2 секунд",
+  "why_it_exploded": "1–2 конкретных предложения на русском: что именно в этом видео и/или комментариях пробило 10x+",
+  "strategist": "1 предложение без имени в начале: какой сегмент аудитории и какой формат T1–T5 выбрать",
+  "critic": "1 предложение без имени в начале: как убрать клише и сделать мысль глубже",
+  "viewer": "1 живое предложение без имени в начале: на чём зритель реально залипнет",
+  "producer": "1 предложение без имени в начале: конкретный визуальный/ритмовый ход для первых 2 секунд",
   "recommended_tier": "T1 | T2 | T3 | T4 | T5",
   "adapted_topic": "Готовая тема для питча на литературном {brand_lang} (до 85 символов)",
   "hook_idea": "Острый 2-секундный хук на литературном {brand_lang}"
 }}"""
 
-    res = _call_gemini_role(prompt, prefer_pro=True, allow_search=False)
+    video_watched = False
+    res: dict[str, Any] = {}
+    watch_url = f"https://www.youtube.com/watch?v={vid_id}" if vid_id else video_url
+    if watch_url:
+        try:
+            res = _call_gemini_role(
+                prompt,
+                prefer_pro=True,
+                allow_search=False,
+                media_parts=[{"file_data": {"file_uri": watch_url}}],
+            )
+            video_watched = True
+        except Exception as exc:
+            print(f"[breakout_council] Native YouTube video watch fallback: {exc}", flush=True)
+    if not res:
+        res = _call_gemini_role(prompt, prefer_pro=True, allow_search=False)
+
+    def _clean_agent_line(raw_val: Any, agent_label: str) -> str:
+        s = str(raw_val or "").strip()
+        s = re.sub(rf"^(?:{re.escape(agent_label)}\s*[:—–-]\s*)+", "", s, flags=re.IGNORECASE).strip()
+        return s
+
     adapted_topic = str(res.get("adapted_topic") or target.get("title") or "").strip()
     hook_idea = str(res.get("hook_idea") or "").strip()
     rec_tier = str(res.get("recommended_tier") or "T4").strip().upper()
@@ -972,15 +1031,19 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
         print(f"[breakout_council] D1 save warning: {exc}", flush=True)
 
     if tg_token and tg_chat:
+        scope_badge = "👁️ Видео просмотрено" if video_watched else "📝 По метаданным"
+        if top_comments:
+            scope_badge += f" + {len(top_comments)} комм."
         lines = [
             f"🏛 <b>Разбор прорыва #{idx} Советом ИИ ({_esc(brand_slug)})</b>",
-            f"🔥 <a href=\"{_esc(target.get('url', ''))}\">{_esc(str(target.get('title', ''))[:75])}</a> (<b>{target.get('breakout_ratio', '')}×</b>)",
+            f"<i>{scope_badge}</i>",
+            f"🔥 <a href=\"{_esc(video_url)}\">{_esc(str(target.get('title', ''))[:75])}</a> (<b>{target.get('breakout_ratio', '')}×</b>)",
             "",
             f"💡 <b>Почему выстрелил:</b> {_esc(res.get('why_it_exploded', ''))}",
-            f"🧠 <b>{_esc(st_name)}:</b> {_esc(res.get('strategist', ''))}",
-            f"✂️ <b>{_esc(cr_name)}:</b> {_esc(res.get('critic', ''))}",
-            f"👁️ <b>{_esc(vw_name)}:</b> {_esc(res.get('viewer', ''))}",
-            f"🎬 <b>{_esc(pr_name)}:</b> {_esc(res.get('producer', ''))}",
+            f"🧠 <b>{_esc(st_name)}:</b> {_esc(_clean_agent_line(res.get('strategist', ''), st_name))}",
+            f"✂️ <b>{_esc(cr_name)}:</b> {_esc(_clean_agent_line(res.get('critic', ''), cr_name))}",
+            f"👁️ <b>{_esc(vw_name)}:</b> {_esc(_clean_agent_line(res.get('viewer', ''), vw_name))}",
+            f"🎬 <b>{_esc(pr_name)}:</b> {_esc(_clean_agent_line(res.get('producer', ''), pr_name))}",
             "",
             f"🎯 <b>Наш угол ({_esc(rec_tier)}):</b> {_esc(adapted_topic)}",
         ]
