@@ -279,14 +279,16 @@ def _gemini_audio_align(
                     continue
 
                 slots: list[WordTiming | None] = [None] * len(ref_words)
+                max_plausible = max(total_duration * 1.65, total_duration + 6.0)
                 for it in items:
                     if not isinstance(it, dict):
                         continue
                     idx = int(it.get("i", -1))
                     if 0 <= idx < len(ref_words):
-                        s = max(0.0, min(float(it.get("s", 0.0)), total_duration))
-                        e = max(s + 0.05, min(float(it.get("e", s + 0.2)), total_duration))
-                        slots[idx] = WordTiming(text=ref_words[idx], start=s, end=e)
+                        s = max(0.0, float(it.get("s", 0.0)))
+                        e = max(s + 0.05, float(it.get("e", s + 0.2)))
+                        if s <= max_plausible:
+                            slots[idx] = WordTiming(text=ref_words[idx], start=s, end=min(e, max_plausible))
 
                 # Reject non-monotonic outliers so one hallucinated timestamp never drags the rest to the end
                 last_good_s = -1.0
@@ -295,12 +297,15 @@ def _gemini_audio_align(
                     if w is None:
                         continue
                     expected_pos = (k / max(len(slots), 1)) * total_duration
-                    if w.start < last_good_s - 0.35 or abs(w.start - expected_pos) > max(6.0, total_duration * 0.45):
+                    if w.start < last_good_s - 0.35 or abs(w.start - expected_pos) > max(6.0, total_duration * 0.55):
                         slots[k] = None
                     else:
                         last_good_s = max(last_good_s, w.start)
                 if sum(1 for w in slots if w is not None) < max(3, int(len(ref_words) * 0.45)):
                     continue
+
+                # Anchor-calibrate Gemini timestamps ONLY if they drifted past actual FFmpeg speech boundaries
+                slots = _calibrate_slots_to_speech(slots, audio_wav, total_duration)
 
                 # Fill any minor gaps smoothly
                 n = len(ref_words)
@@ -338,6 +343,47 @@ def _gemini_audio_align(
     except Exception as exc:
         print(f"[subtitles] Gemini Audio alignment error: {exc}", flush=True)
     return None
+
+
+def _calibrate_slots_to_speech(
+    slots: list[WordTiming | None],
+    audio_wav: Path,
+    total_duration: float,
+) -> list[WordTiming | None]:
+    """Rescales drifted Gemini word timings to real FFmpeg speech bounds; untouched if already within ±0.40s."""
+    valid = [w for w in slots if w is not None]
+    if len(valid) < 3:
+        return slots
+    segments = _detect_speech_segments(audio_wav, total_duration)
+    real_start = segments[0][0] if segments else 0.05
+    real_end = segments[-1][1] if segments else max(0.5, total_duration - 0.05)
+    real_span = max(0.5, real_end - real_start)
+
+    raw_first = valid[0].start
+    raw_last = valid[-1].end
+    raw_span = max(0.5, raw_last - raw_first)
+
+    over_tail = raw_last > real_end + 0.40
+    under_tail = raw_last < real_end - max(1.5, total_duration * 0.12)
+    late_start = raw_first > real_start + 0.45
+    if not (over_tail or under_tail or late_start):
+        return slots
+
+    print(
+        f"[subtitles] Calibrating drifted Gemini timings [{raw_first:.2f}..{raw_last:.2f}s] -> real speech [{real_start:.2f}..{real_end:.2f}s]",
+        flush=True,
+    )
+    calibrated: list[WordTiming | None] = []
+    for w in slots:
+        if w is None:
+            calibrated.append(None)
+            continue
+        ns = real_start + ((w.start - raw_first) / raw_span) * real_span
+        ne = real_start + ((w.end - raw_first) / raw_span) * real_span
+        ns = max(0.0, min(ns, total_duration))
+        ne = max(ns + 0.04, min(ne, total_duration))
+        calibrated.append(WordTiming(text=w.text, start=ns, end=ne))
+    return calibrated
 
 
 def _detect_speech_segments(audio_wav: Path, total_duration: float) -> list[tuple[float, float]]:
