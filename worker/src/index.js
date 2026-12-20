@@ -37,7 +37,7 @@ import {
   tryHandlePendingManualSchedule,
 } from "./vault.js";
 import { handleQueueCallback, sendQueueCalendar } from "./queue.js";
-import { handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
+import { cleanStalePitches, handleSignalsCallback, handleSignalsCommand, sendDailySignals } from "./signals.js";
 import {
   handleAddCompetitorCommand,
   handleCompetitorsCallback,
@@ -115,7 +115,10 @@ async function sendSystemHub(env, chatId) {
           { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
         ],
-        [{ text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" }],
+        [
+          { text: "🧹 Очистить черновики", callback_data: "sys_open:clean_pitches" },
+          { text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" },
+        ],
       ],
     },
   });
@@ -258,6 +261,13 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
 
   if (isKeyboardMatch(trimmed, "kb_analytics") || trimmed.startsWith("/analytics")) {
     await handleAnalyticsCommand(env, chatId);
+    return;
+  }
+
+  if (trimmed.startsWith("/clean_pitches")) {
+    const active = await getActiveBrand(env);
+    const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0 });
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Воронка чиста — Коля оценит.`);
     return;
   }
 
@@ -459,6 +469,10 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await sendTrashList(env, chatId);
     } else if (jobId === "lang") {
       await handleLangCommand(env, chatId, "/lang");
+    } else if (jobId === "clean_pitches") {
+      const active = await getActiveBrand(env);
+      const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0 });
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Активная воронка чиста.`);
     } else if (jobId === "hide") {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
@@ -550,7 +564,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.6.2" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.6.3" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -634,7 +648,7 @@ export default {
       const brkRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`breakouts:${brandSlug}`).first().catch(() => null);
       const prevStratRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`weekly_strategy:${brandSlug}`).first().catch(() => null);
       const jobsRes = await env.DB.prepare(
-        `SELECT job_id, topic, status, created_at FROM jobs WHERE brand_slug = ? ORDER BY created_at DESC LIMIT 10`
+        `SELECT job_id, topic, status, created_at FROM jobs WHERE brand_slug = ? AND status NOT IN ('archived', 'rejected') ORDER BY created_at DESC LIMIT 10`
       ).bind(brandSlug).all().catch(() => ({ results: [] }));
       let audience_profile = {};
       let breakouts = [];

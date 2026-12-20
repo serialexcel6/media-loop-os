@@ -15,7 +15,7 @@ import urllib.request
 
 
 def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
-    models = [model] if model else ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    models = [model] if model else ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
     last_err: Exception | None = None
     for m in models:
         body = {

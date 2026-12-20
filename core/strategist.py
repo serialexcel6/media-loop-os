@@ -97,9 +97,11 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
 
     chain: list[tuple[str, bool]] = []
     if prefer_pro:
+        chain.append(("gemini-4-neon", allow_search))
         chain.append(("gemini-4-hydrogen", allow_search))
         chain.append(("gemini-3.8-flash", allow_search))
     else:
+        chain.append(("gemini-4-hydrogen", allow_search))
         chain.append(("gemini-3.8-flash", allow_search))
     chain.append(("gemini-3.6-flash", allow_search))
     chain.append(("gemini-flash-latest", allow_search))
@@ -311,6 +313,79 @@ def run_breakout_hunter(brand_slug: str) -> int:
     return 0
 
 
+def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
+    """Computes YouTube Studio / TikTok Analytics-style retention, save/share ratios, and duration buckets."""
+    if not videos:
+        return {"sample_size": 0, "note": "No published video telemetry yet — rely on competitor outliers & breakouts."}
+    enriched = []
+    buckets: dict[str, list[int]] = {"<25s": [], "25-45s": [], "45-65s": [], "65s+": []}
+    for v in videos:
+        views = max(1, int(v.get("views") or 0))
+        dur = float(v.get("duration_sec") or 0)
+        avg_w = float(v.get("avg_watch_sec") or 0)
+        pct_viewed = round((avg_w / dur) * 100, 1) if dur > 0 and avg_w > 0 else None
+        saves = int(v.get("saves") or 0)
+        shares = int(v.get("shares") or 0)
+        likes = int(v.get("likes") or 0)
+        comments = int(v.get("comments") or 0)
+        eng_vel = round(((likes + comments * 2 + shares * 3 + saves * 4) / views) * 100, 2)
+        if dur > 0:
+            if dur < 25: buckets["<25s"].append(views)
+            elif dur <= 45: buckets["25-45s"].append(views)
+            elif dur <= 65: buckets["45-65s"].append(views)
+            else: buckets["65s+"].append(views)
+        enriched.append({
+            "platform": v.get("platform"),
+            "title": str(v.get("title") or "")[:65],
+            "views": int(v.get("views") or 0),
+            "duration_sec": int(dur) if dur else None,
+            "avg_pct_viewed": pct_viewed,
+            "full_watch_rate": v.get("full_watch_rate"),
+            "save_rate_pct": round((saves / views) * 100, 2),
+            "share_rate_pct": round((shares / views) * 100, 2),
+            "engagement_velocity": eng_vel,
+        })
+    bucket_avg = {k: int(sum(vals) / len(vals)) for k, vals in buckets.items() if vals}
+    by_views = sorted(enriched, key=lambda x: x["views"], reverse=True)
+    by_eng = sorted(enriched, key=lambda x: x["engagement_velocity"], reverse=True)
+    return {
+        "sample_size": len(enriched),
+        "avg_views_by_duration_bucket": bucket_avg,
+        "top_by_views": by_views[:5],
+        "top_by_engagement_velocity": by_eng[:4],
+        "weakest_by_views": by_views[-3:] if len(by_views) >= 6 else [],
+    }
+
+
+def _run_funnel_audit_tool(recent_jobs: list[dict[str, Any]], videos: list[dict[str, Any]]) -> dict[str, Any]:
+    """Computes production funnel conversion, status breakdown, and automatic duplicate-topic flags."""
+    status_counts: dict[str, int] = {}
+    for j in recent_jobs:
+        st = str(j.get("status") or "unknown")
+        status_counts[st] = status_counts.get(st, 0) + 1
+    pub_titles = [str(v.get("title") or "").lower() for v in videos if v.get("title")]
+    dup_flags = []
+    for j in recent_jobs:
+        t = str(j.get("topic") or "").lower()
+        words = {w for w in re.findall(r"[\wа-яіїєґ]{5,}", t)}
+        if not words:
+            continue
+        for pt in pub_titles[:30]:
+            pwords = {w for w in re.findall(r"[\wа-яіїєґ]{5,}", pt)}
+            overlap = words & pwords
+            if len(overlap) >= 2 and str(j.get("status")) != "published":
+                dup_flags.append(f"Job {j.get('job_id')} overlaps published '{pt[:45]}' on {sorted(list(overlap))[:3]}")
+                break
+    total = len(recent_jobs)
+    published = status_counts.get("published", 0)
+    return {
+        "active_jobs_checked": total,
+        "status_breakdown": status_counts,
+        "publish_conversion_pct": round((published / total) * 100, 1) if total else 0.0,
+        "auto_duplicate_flags": dup_flags[:5],
+    }
+
+
 def _get_agent_names(brand: dict[str, Any] | None) -> tuple[str, str, str]:
     cfg = (brand or {}).get("council_agents") if isinstance(brand, dict) else None
     cfg = cfg if isinstance(cfg, dict) else {}
@@ -345,6 +420,8 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
         except Exception as exc:
             print(f"[council] Breakout hunter warning: {exc}", flush=True)
 
+    retention_diag = _run_retention_diagnostics(videos)
+    funnel_diag = _run_funnel_audit_tool(recent_jobs, videos)
     top_videos = sorted(videos, key=lambda v: int(v.get("views") or 0), reverse=True)[:12]
     low_videos = sorted(videos, key=lambda v: int(v.get("views") or 0))[:6] if len(videos) >= 8 else []
 
@@ -362,14 +439,16 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
         "audience": audience,
         "competitor_outliers": outliers[:6],
         "micro_breakouts": breakouts[:6],
+        "retention_diagnostics": retention_diag,
+        "funnel_diagnostics": funnel_diag,
     }
 
     # --- ROUND 1A: STRATEGIST PROPOSAL (Pro + Google Search) ---
     print("[council] Round 1A: Strategist proposing...", flush=True)
     strategist_draft = _call_gemini_role(
         f"""You are the Chief Growth Strategist in a 3-agent MediaLoop OS Council.
-Analyze the brand's live data, audience demographics, competitor outliers, micro-channel breakouts, and current Google Search trends.
-Propose a bold growth plan for the next 48-72 hours (including explicit Female/Male/Universal audience A/B tests and micro-channel breakout adaptations).
+Operate strictly like a data-driven YouTube/TikTok growth analyst using REAL diagnostic tool outputs provided below (Retention & Engagement Velocity Dashboard, Duration Bucket Performance, Competitor Outlier Multiplier 1of10/vidIQ-style data, Micro-Channel Breakout Scanner, and live Google Search).
+NEVER rely on vague opinions or subjective taste — ground EVERY proposal in concrete metrics (views, save/share rates, duration buckets, breakout ratios) and specify the exact winning production mechanics (0-2s hook structure, visual format, pacing, length).
 
 LIVE DATA:
 {json.dumps(data_snapshot, ensure_ascii=False)}
@@ -389,8 +468,8 @@ Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's la
     print("[council] Round 1B: Auditor & Critic challenging Strategist...", flush=True)
     challenge = _call_gemini_role(
         f"""You are TWO independent strict reviewers in a 3-agent Council:
-1. LOOP AUDITOR "{auditor_name}" (facts, control & execution): Audit real D1 execution logs vs previous directives. Check whether everything was actually done, tested, and learned, or if the pipeline is repeating topics/stalling. Give an honest Loop Health Score (1-10) and concrete red flags.
-2. EDITORIAL CRITIC "{critic_name}" (relentless, nitpicky quality critic): Ruthlessly tear apart the Strategist's draft proposal below — call out weak hooks, generic clichés, audience blind spots, or unverified assumptions.
+1. LOOP AUDITOR "{auditor_name}" (Analytics & Funnel Auditor): Rely strictly on the `funnel_audit_tools` output (conversion rate, status breakdown, `auto_duplicate_flags`) and real D1 logs vs previous directives. Verify execution with numbers, not opinions. Give an honest Loop Health Score (1-10) and concrete red flags.
+2. EDITORIAL CRITIC "{critic_name}" (Retention & Hook Specialist): Audit the Strategist's draft using real retention-engineering frameworks (0-2s Pattern Interrupt, 2-5s Stakes, pacing density, save/share triggers from `retention_tools`, and outlier mechanics). Reject any idea that lacks proven retention structure, specific visual/hook mechanics, or relies on clichés.
 
 PREVIOUS CONSENSUS DIRECTIVES:
 {json.dumps(prev_strategy.get("next_week_directives", []), ensure_ascii=False)}
@@ -401,8 +480,8 @@ RECENT D1 JOBS (actual production history):
 STRATEGIST DRAFT PROPOSAL TO CHALLENGE:
 {json.dumps(strategist_draft, ensure_ascii=False)}
 
-BRAND TONE & LIVE DATA:
-{json.dumps(data_snapshot["brand"], ensure_ascii=False)}
+BRAND TONE & RETENTION DIAGNOSTICS:
+{json.dumps({"brand": data_snapshot["brand"], "retention_tools": data_snapshot["retention_diagnostics"], "funnel_audit_tools": data_snapshot["funnel_diagnostics"]}, ensure_ascii=False)}
 
 Return ONLY valid JSON (in Russian):
 {{

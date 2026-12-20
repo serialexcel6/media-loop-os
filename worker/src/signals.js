@@ -75,6 +75,26 @@ export async function getRecentTopicTitles(env, brand, limit = 30) {
   }
 }
 
+
+export async function cleanStalePitches(env, brandSlug, { maxAgeHours = 0 } = {}) {
+  try {
+    if (maxAgeHours > 0) {
+      const res = await env.DB.prepare(
+        `UPDATE jobs SET status = 'archived', updated_at = datetime('now')
+         WHERE brand_slug = ? AND status = 'signal_pitch' AND created_at < datetime('now', ?)`
+      ).bind(brandSlug, `-${Math.floor(maxAgeHours)} hours`).run();
+      return Number(res?.meta?.changes || 0);
+    }
+    const res = await env.DB.prepare(
+      `UPDATE jobs SET status = 'archived', updated_at = datetime('now')
+       WHERE brand_slug = ? AND status = 'signal_pitch'`
+    ).bind(brandSlug).run();
+    return Number(res?.meta?.changes || 0);
+  } catch {
+    return 0;
+  }
+}
+
 export async function discoverDailySignals(env, brandSlug, count = 3) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -213,6 +233,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
 
 export async function sendDailySignals(env, chatId, count = 3) {
   const brand = await getActiveBrand(env);
+  await cleanStalePitches(env, brand, { maxAgeHours: 48 });
   const profile = await getBrandProfile(env, brand);
   const voice = profile.default_voice || env.DEFAULT_VOICE || "Algenib";
   const { signals, error } = await discoverDailySignals(env, brand, count);
