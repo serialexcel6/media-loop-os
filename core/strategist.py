@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import random
 import re
 import tempfile
 import time
@@ -176,44 +177,95 @@ def _call_gemini_role(
 
 
 def _build_niche_queries(profile: dict[str, Any]) -> list[str]:
+    """Builds a rotated set of niche + pillar search queries so repeat runs discover fresh breakouts."""
     niche = str(profile.get("niche") or "educational shorts").strip()
-    pillars = profile.get("content_pillars") or []
-    queries = []
-    base = " ".join(niche.replace(",", " ").split()[:5])
+    pillars = [str(p).strip() for p in (profile.get("content_pillars") or []) if str(p).strip()]
+    keywords = [str(k).strip() for k in (profile.get("keywords") or []) if str(k).strip()]
+
+    queries: list[str] = []
+    base = " ".join(re.sub(r"[,/|—–-]+", " ", niche).split()[:4])
     if base:
         queries.append(f"{base} shorts")
-    for p in pillars[:2]:
-        clean = " ".join(str(p).replace(":", " ").replace(",", " ").split()[:4])
-        if clean:
-            queries.append(clean)
-    return queries[:3] or ["educational shorts"]
+
+    pool: list[str] = []
+    for raw in pillars + keywords:
+        clean = " ".join(re.sub(r"[:;,/|—–()-]+", " ", raw).split()[:4])
+        if clean and len(clean) >= 4:
+            pool.append(f"{clean} shorts")
+
+    if pool:
+        random.shuffle(pool)
+        for q in pool:
+            if q.lower() not in {x.lower() for x in queries}:
+                queries.append(q)
+            if len(queries) >= 4:
+                break
+
+    return queries[:4] or ["educational shorts"]
+
+
+def _filter_breakout_candidates(
+    candidates: list[dict[str, Any]],
+    max_subs: int,
+    min_views: int,
+    min_ratio: float,
+    exclude_ids: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Filters scored video candidates into (fresh_breakouts, previously_seen_breakouts)."""
+    fresh: list[dict[str, Any]] = []
+    seen_before: list[dict[str, Any]] = []
+    for c in candidates:
+        subs = int(c.get("subs", 0) or 0)
+        views = int(c.get("views", 0) or 0)
+        if subs <= 0 or subs > max_subs or views < min_views:
+            continue
+        ratio = round(views / max(subs, 50), 1)
+        if ratio < min_ratio:
+            continue
+        item = dict(c)
+        item["breakout_ratio"] = ratio
+        if str(item.get("video_id", "")) in exclude_ids:
+            seen_before.append(item)
+        else:
+            fresh.append(item)
+    fresh.sort(key=lambda x: (x["breakout_ratio"], x["views"]), reverse=True)
+    seen_before.sort(key=lambda x: (x["breakout_ratio"], x["views"]), reverse=True)
+    return fresh, seen_before
 
 
 def hunt_micro_channel_breakouts(
     yt_token: str,
     profile: dict[str, Any],
-    max_subs: int = 15000,
+    max_subs: int = 25000,
     min_views: int = 10000,
-    min_ratio: float = 8.0,
+    min_ratio: float = 5.0,
+    exclude_video_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Finds recent videos on small channels (<=15K subs) with massive views-to-subs breakout ratios."""
+    """Finds fresh recent Shorts on small channels with high views-to-subs breakout ratios.
+
+    Uses rotated pillar queries and mixes relevance + viewCount ordering (with and without
+    relevanceLanguage restriction) so small-channel outliers aren't crowded out by mega-channels.
+    """
     since_iso = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%dT00:00:00Z")
     lang = str(profile.get("language") or "").strip().lower()
     queries = _build_niche_queries(profile)
+    exclude_ids = {str(v).strip() for v in (exclude_video_ids or set()) if str(v).strip()}
 
     video_ids: list[str] = []
     seen_vids: set[str] = set()
-    for q in queries:
+    for q_idx, q in enumerate(queries):
+        # Mix relevance (surfaces small viral channels!) and viewCount; alternate local vs global
+        order_mode = "relevance" if q_idx % 2 == 0 else "viewCount"
         params: dict[str, Any] = {
             "part": "snippet",
             "type": "video",
             "q": q,
-            "order": "viewCount",
+            "order": order_mode,
             "publishedAfter": since_iso,
-            "maxResults": 15,
+            "maxResults": 25,
             "videoDuration": "short",
         }
-        if lang in ("uk", "ru", "en", "es", "de", "pl"):
+        if lang in ("uk", "ru", "en", "es", "de", "pl") and q_idx < 2:
             params["relevanceLanguage"] = lang
         try:
             res = _yt_get(yt_token, "search", params)
@@ -223,7 +275,7 @@ def hunt_micro_channel_breakouts(
                     seen_vids.add(vid)
                     video_ids.append(vid)
         except Exception as exc:
-            print(f"[breakout] Search warning for '{q}': {exc}", flush=True)
+            print(f"[breakout] Search warning for '{q}' ({order_mode}): {exc}", flush=True)
 
     if not video_ids:
         return []
@@ -258,7 +310,7 @@ def hunt_micro_channel_breakouts(
         except Exception as exc:
             print(f"[breakout] Channels stats warning: {exc}", flush=True)
 
-    breakouts: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for v in vid_items:
         snip = v.get("snippet") or {}
         st = v.get("statistics") or {}
@@ -276,36 +328,44 @@ def hunt_micro_channel_breakouts(
         clean_words = re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ0-9]{2,}", clean_title)
         if hashtag_count / max(len(tokens), 1) >= 0.5 or len(clean_words) < 3 or len(" ".join(clean_words)) < 14:
             continue
-        subs = ch["subs"]
-        views = int(st.get("viewCount", 0) or 0)
-        if subs <= 0 or subs > max_subs or views < min_views:
-            continue
-        ratio = round(views / max(subs, 50), 1)
-        if ratio < min_ratio:
-            continue
         vid = str(v.get("id", ""))
-        breakouts.append(
+        candidates.append(
             {
                 "video_id": vid,
                 "channel_id": cid,
                 "title": title,
                 "url": f"https://www.youtube.com/shorts/{vid}",
                 "published_at": str(snip.get("publishedAt", ""))[:10],
-                "views": views,
+                "views": int(st.get("viewCount", 0) or 0),
                 "likes": int(st.get("likeCount", 0) or 0),
                 "comments": int(st.get("commentCount", 0) or 0),
                 "channel_title": ch["title"],
                 "handle": ch["handle"] if ch["handle"].startswith("@") else f"@{ch['handle']}",
-                "subs": subs,
-                "breakout_ratio": ratio,
+                "subs": ch["subs"],
             }
         )
 
-    breakouts.sort(key=lambda x: (x["breakout_ratio"], x["views"]), reverse=True)
+    # Primary tier: small channels (<=25K subs, >=10K views, >=5x ratio)
+    fresh, seen_before = _filter_breakout_candidates(candidates, max_subs, min_views, min_ratio, exclude_ids)
+    # Soft fallback if fewer than 3 fresh breakouts found: widen to <=50K subs, >=5K views, >=3x ratio
+    if len(fresh) < 3:
+        soft_fresh, soft_seen = _filter_breakout_candidates(
+            candidates, max(max_subs, 50000), min(min_views, 5000), min(min_ratio, 3.0), exclude_ids
+        )
+        seen_v = {b["video_id"] for b in fresh}
+        for b in soft_fresh:
+            if b["video_id"] not in seen_v:
+                fresh.append(b)
+                seen_v.add(b["video_id"])
+        if not seen_before:
+            seen_before = soft_seen
+
+    ordered = fresh if len(fresh) >= 3 else (fresh + seen_before)
+
     # Deduplicate by channel: max 1 breakout video per channel so no single spammer monopolizes the list
     diverse: list[dict[str, Any]] = []
     seen_channels: set[str] = set()
-    for b in breakouts:
+    for b in ordered:
         cid = str(b.get("channel_id") or b.get("handle") or "").lower()
         if cid and cid in seen_channels:
             continue
@@ -326,7 +386,12 @@ def run_breakout_hunter(brand_slug: str) -> int:
 
     ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
     profile = ctx.get("brand") or {}
-    breakouts = hunt_micro_channel_breakouts(yt_token, profile)
+    prev_ids = {
+        str(b.get("video_id") or "").strip()
+        for b in (ctx.get("breakouts") or [])
+        if isinstance(b, dict) and b.get("video_id")
+    }
+    breakouts = hunt_micro_channel_breakouts(yt_token, profile, exclude_video_ids=prev_ids)
 
     if breakouts:
         _worker_api("POST", "/api/strategy/save", {"brand_slug": brand_slug, "breakouts": breakouts})
@@ -336,13 +401,13 @@ def run_breakout_hunter(brand_slug: str) -> int:
             send_alert(
                 tg_token,
                 tg_chat,
-                f"🚀 Малые прорывы ({brand_slug}): за последние 90 дней не нашлось роликов с соотношением ≥8× на малых каналах (≤15K подп.).",
+                f"🚀 Малые прорывы ({brand_slug}): за последние 90 дней не нашлось свежих прорывных роликов на малых каналах.",
             )
             return 0
 
         lines = [
             f"🚀 <b>Малые каналы-прорывы ({_esc(brand_slug)})</b>",
-            "<i>Каналы до 15K подписчиков, у которых выстрелила именно ИДЕЯ и ХУК:</i>",
+            "<i>Малые каналы, у которых выстрелила именно ИДЕЯ и ХУК:</i>",
             "",
         ]
         for i, b in enumerate(breakouts[:6], 1):
@@ -352,7 +417,7 @@ def run_breakout_hunter(brand_slug: str) -> int:
             )
         lines.extend(["", "<i>Нажми кнопку ниже, чтобы Совет разобрал конкретный прорыв или сразу превратил его в питч:</i>"])
         kb: list[list[dict[str, str]]] = []
-        for idx in range(1, min(len(breakouts), 3) + 1):
+        for idx in range(1, min(len(breakouts), 4) + 1):
             kb.append([
                 {"text": f"🏛 Разобрать #{idx} Советом", "callback_data": f"breakout_council:{idx}"},
                 {"text": f"⚡ В питч #{idx}", "callback_data": f"breakout_pitch:{idx}"},
