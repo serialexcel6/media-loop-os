@@ -396,12 +396,23 @@ def download_flow_inbox_media(
         if str(f.get("name", "")).lower().endswith(MEDIA_EXTS)
         or str(f.get("mimeType", "")).startswith(("image/", "video/"))
     ]
-    media_files.sort(
-        key=lambda x: [
-            int(tok) if tok.isdigit() else tok.lower()
-            for tok in re.split(r"(\d+)", str(x.get("name", "")))
-        ]
-    )
+    def _has_explicit_index(name: str) -> bool:
+        return bool(re.match(r"^\s*0?\d{1,2}(?:[._\-\s]|$)", str(name or "")))
+
+    # If user numbered files (01.mp4, 02.png...), sort naturally by number;
+    # otherwise (raw iPhone/Flow uploads), preserve upload order via createdTime!
+    numbered_count = sum(1 for f in media_files if _has_explicit_index(str(f.get("name", ""))))
+    if numbered_count >= max(1, len(media_files) // 2):
+        media_files.sort(
+            key=lambda x: [
+                int(tok) if tok.isdigit() else tok.lower()
+                for tok in re.split(r"(\d+)", str(x.get("name", "")))
+            ]
+        )
+    else:
+        media_files.sort(
+            key=lambda x: (str(x.get("createdTime") or ""), str(x.get("name") or "").lower())
+        )
 
     downloaded: list[Path] = []
     dest_dir.mkdir(parents=True, exist_ok=True)

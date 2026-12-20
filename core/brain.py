@@ -203,7 +203,7 @@ def build_t5_cinema_prompt(
     trend_brief: str,
     approved_pitch: dict[str, Any] | None = None,
 ) -> str:
-    """Flagship T5 Mini-Film Studio prompt: Screenwriter + Marketer + Art Director (Visual Bible) + Director/DP Shot List."""
+    """Pass 1 of T5 Cinema Production (0:45-1:30): Lead Showrunner + Screenwriter + Production Designer."""
     trend_section = (
         f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
         if trend_brief
@@ -216,8 +216,9 @@ def build_t5_cinema_prompt(
             f"{json.dumps(approved_pitch, ensure_ascii=False)}\n"
         )
 
-    return f"""You are the Lead Showrunner, Screenwriter, Art Director, Director of Photography, and Retention Strategist of MediaLoop OS (T5 Flagship Cinema Studio).
-Create a cohesive 45–58 second vertical mini-film package strictly in content language `{brand.language}` for Google Flow (Veo 3.1 + Nano Banana Pro).
+    return f"""You are the Lead Showrunner, Screenwriter, and Production Designer of MediaLoop OS (T5 Flagship Vertical Mini-Film — Pass 1: Beat Sheet & Lookbook).
+Create an absorbing, watch-to-the-end 50–85 second vertical mini-film script strictly in content language `{brand.language}` (0:45 to 1:30 spoken — rich, cinematic, zero filler, zero repetition).
+Do NOT write camera/shot prompts yet — a dedicated Director of Photography & Editor will build the Shot List and Cut Sheet in Pass 2. Spend 100% of your craft on deep storytelling, real verifiable psychology/science, human recognition, pacing, and ONE unforgettable physical visual metaphor.
 
 TOPIC: {topic}
 
@@ -231,26 +232,22 @@ Return ONLY valid JSON with this exact schema:
   "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core editorial angle",
   "viewer_value": "1 specific, concrete mental shift or practical takeaway in {brand.language}",
   "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study",
+  "core_visual_metaphor": "1 vivid English sentence defining the central PHYSICAL visual metaphor that evolves from Act 1 to Act 5 (something tactile that tips, fractures, floods, ignites, shifts, or unravels—NEVER a static empty room)",
   "visual_bible": {{
-    "world": "A FRESH, topic-specific visual universe invented from scratch for THIS exact script (choose the authentic era, geography, architecture, nature, or interior that truly belongs to this topic—NEVER default to generic brutalist concrete or dark tunnels)",
-    "protagonist_or_motif": "A topic-native recurring character, pair of hands, or symbolic visual anchor tailored to THIS story (vary age, gender, attire, or use non-human/environmental storytelling when it fits better—NEVER default to a generic man in a dark coat)",
-    "color_palette": "A fresh, cohesive 2-3 color palette chosen specifically for THIS topic's mood (e.g., daylight forest greens & parchment, sunlit terracotta & ivory, crisp winter daylight, warm library oak & gold, muted urban rain, or dark moody tones ONLY if the topic genuinely calls for darkness)",
-    "lighting_and_lens": "Topic-appropriate cinematography, lighting, and lens style (e.g., soft natural daylight, golden-hour documentary, crisp studio macro, handheld realism, or moody evening light—match the story, never force one fixed preset)"
+    "world": "A FRESH, atmospheric, film-grade visual universe invented specifically for THIS topic (architecture, weather, tactile materials, lived-in mood—NEVER a sterile furniture catalog)",
+    "protagonist_or_motif": "Exact recurring character (age, silhouette, attire, hands) and/or symbolic object with consistent material details across all shots",
+    "color_palette": "60/30/10 cinema color palette tailored to THIS story's emotional arc",
+    "lighting_and_lens": "Exact cinema optics & motivated lighting signature (e.g., 35mm anamorphic + 85mm prime, chiaroscuro rim light, practical warm tungsten vs cool window light, organic 35mm film grain)"
   }},
+  "anchor_reference_prompt": "65-90 word English Nano Banana MASTER REFERENCE prompt (Shot 00, 9:16 vertical) that establishes the exact world, lighting, color palette, film grain, and protagonist/symbolic object so the creator can attach this single image as a Style/Character Ingredient Reference in Google Flow for 100% continuity across all scenes. STRICTLY NO text, letters, numbers, clocks, or screens.",
   "key_points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"],
-  "carousel_slides": [
-    {{"headline": "Headline", "body": "2 crisp sentences"}}
-  ],
-  "hook": "Opening 2-second pattern-interrupt hook in {brand.language}",
+  "hook": "Opening 2-3 second pattern-interrupt hook in {brand.language}",
   "beats": [
     {{
-      "act": "Act 1: Hook | Act 2: Mechanism | Act 3: Climax | Act 4: Shift",
-      "shot_type": "ECU (Macro) | Close-Up | Medium | Wide | OTS",
-      "camera_move": "Slow push-in | Static locked | Slow pan | Subtle handheld drift | Slow pull-back",
-      "flow_tool": "VEO_3_1 | NANO_BANANA",
-      "on_screen_text": "Punchy caption in {brand.language} (max 8 words)",
-      "narration": "Rhythmic spoken line in {brand.language} (use natural pauses with punctuation for expressive voiceover)",
-      "visual_prompt": "Full self-contained English Google Flow prompt embedding the Visual Bible, exact shot_type, camera_move, lighting, subject, and mood (9:16 vertical; STRICTLY NO clocks, watches, stopwatches, dials, numbers, screens, books with text, or letters)"
+      "act": "Act 1: Hook | Act 2: Recognition | Act 3: Deep Mechanism | Act 4: Turn | Act 5: Resolution",
+      "emotional_beat": "Short English direction describing the subtext & energy of this beat (e.g., cold shock, quiet recognition, rising tension, stillness before insight, calm authority)",
+      "on_screen_text": "Punchy editorial phrase in {brand.language} (max 7 words)",
+      "narration": "Rhythmic, deeply engaging spoken line in {brand.language} (use punctuation for deliberate cinematic pauses; zero filler, zero clichés)"
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences + subtle discussion question; NO hashtag spam)",
@@ -260,7 +257,7 @@ Return ONLY valid JSON with this exact schema:
   "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
     "gender": "male | female",
-    "voice_style": "English delivery direction tailored from scratch to THIS specific topic and brand tone (specify exact pace, emotion, suspense, warmth, or intensity that fits THIS story)"
+    "voice_style": "English delivery direction tailored from scratch to THIS story (exact pace, deliberate pauses, intimacy, emotional arc from opening tension to grounded resolution)"
   }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real ambient/cinematic track)",
@@ -270,26 +267,78 @@ Return ONLY valid JSON with this exact schema:
   "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts (max 95 chars)",
   "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
-  "qa_notes": "Brief verification note in English",
-  "loop_interruption_reason": ""
+  "qa_notes": "Brief verification note in English"
 }}
 
-STRICT CINEMA RULES:
-1. Build a 4-Act Micro-Film with 8 to 10 beats total (95 to 130 words total narration, ~45–58 seconds spoken):
-   - Act 1 (Beats 1–2): FAST pacing — 2 short, razor-sharp hook lines (6–10 words each) so the first 6 seconds cut dynamically.
-   - Act 2 (Beats 3–5): Hidden underlying mechanism — deeper, measured sentences (12–18 words each).
-   - Act 3 (Beats 6–8): Visceral real-life scene / emotional climax.
-   - Act 4 (Beats 9–10): Paradigm shift + save-worthy closing line.
-2. FRESH VISUAL WORLD PER VIDEO + WITHIN-VIDEO CONTINUITY (CRITICAL): Invent a completely fresh visual world, setting, color palette, and lighting tailored to THIS exact topic (do NOT recycle generic neo-noir, brutalist concrete, blue-amber lighting, or black coats across unrelated topics). Within THIS single video, every `visual_prompt` MUST stay faithful to this script's own `visual_bible` so all shots feel like one cohesive film — NEVER mix unrelated metaphors. If a human character appears across multiple shots in this video, repeat their exact appearance and clothing from this script's `visual_bible.protagonist_or_motif` consistently (never shirtless/bare chest or sudden outfit swaps).
-2b. ADAPTIVE VOICE & MOOD CASTING (`voice_cast`): Choose the best narrator gender, studio voice, and emotional delivery purely for THIS exact topic and the brand's tone — Male: `Algenib` (deep resonant), `Orus` (firm articulate), `Enceladus` (soft intimate); Female: `Kore` (clear confident), `Gacrux` (mature grounded), `Despina` (smooth warm). Tailor `voice_style` from scratch to THIS story's true mood (whether suspenseful, warm, curious, light, contemplative, or intense—never force a gloomy tone on a light or warm topic).
-3. SHOT VARIETY: Alternate `shot_type` across consecutive beats (e.g., Close-Up -> Wide -> ECU Macro -> Medium) to sustain visual tension.
-4. SMART FLOW BUDGET: Assign `"flow_tool": "VEO_3_1"` to EXACTLY 2 or 3 hero shots (Shot 1 Hook + main Climax shot + optional final shot), and `"NANO_BANANA"` to the remaining 5–7 shots.
-5. NO TEXT/CLOCKS: NEVER depict clocks, watches, stopwatches, dials, calendars, signs, phone screens, or any object with numbers or letters.
-6. Proofread every `{brand.language}` sentence for exact orthography and natural rhythm (zero typos).
-7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in `{brand.language}`.
-8. No invented statistics, no fake studies, no fake track names.
+STRICT STORYTELLING RULES (0:45 TO 1:30 FLAGSHIP):
+1. Build an unforgettable 5-Act Mini-Film with **10 to 13 beats** total (**125 to 195 words** total narration = ~52 to 82 seconds spoken):
+   - Act 1 — Hook (Beats 1–2): FAST, sharp opening (7–12 words each) that shatters an everyday illusion in the first 5 seconds.
+   - Act 2 — Recognition (Beats 3–5): Concrete, visceral real-life scenarios where the viewer immediately recognizes themselves (specific moments, NOT textbook abstractions).
+   - Act 3 — Deep Mechanism (Beats 6–8): Real verifiable study/experiment/cognitive mechanism with concrete details and a surprising twist that keeps retention high past the 30-second mark.
+   - Act 4 — Emotional Turn (Beats 9–10): The deeper hidden cost + a sharp reframe that makes the viewer pause.
+   - Act 5 — Resolution (Beats 11–13): ONE concrete, memorable mental tool or verbatim phrase + a lingering final line worth rewatching and saving.
+2. Every single beat must advance the story (ZERO filler, ZERO repetition, ZERO generic motivational platitudes, ZERO Russianisms/calques).
+3. Proofread `{brand.language}` for flawless literary rhythm and natural spoken cadence.
+4. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in `{brand.language}`.
+5. Never invent fake statistics, fake studies, or fake track names.
 """
 
+
+def _build_t5_director_pass_prompt(script: dict[str, Any]) -> str:
+    """Pass 2 of T5 Cinema Production: Director of Photography + Film Editor Cut Sheet (hybrid Veo + Nano Banana)."""
+    beats_in = [
+        {
+            "index": i + 1,
+            "act": b.get("act", ""),
+            "emotional_beat": b.get("emotional_beat", ""),
+            "narration": b.get("narration", ""),
+            "est_sec": max(3, min(9, round(len(str(b.get("narration", "")).split()) / 2.35))),
+        }
+        for i, b in enumerate(script.get("beats") or [])
+    ]
+    n_beats = len(beats_in)
+    return f"""You are an A24-level Director of Photography and Film Editor preparing the official Production Shot List & Cut Sheet for a vertical 9:16 mini-film in Google Flow.
+You are receiving the locked Beat Sheet, Lookbook (`visual_bible`), and Master Reference (`anchor_reference_prompt`).
+Your job is to make EVERY cut, lens choice, lighting setup, negative-space composition, and subtitle placement work together seamlessly in real FFmpeg assembly.
+
+CORE VISUAL METAPHOR:
+{script.get("core_visual_metaphor", "")}
+
+VISUAL BIBLE (HOLD 100% CONTINUITY WITH SHOT 00 ANCHOR):
+{json.dumps(script.get("visual_bible") or {}, ensure_ascii=False)}
+
+BEATS TO DIRECT ({n_beats} shots):
+{json.dumps(beats_in, ensure_ascii=False)}
+
+RETURN ONLY VALID JSON:
+{{
+  "shots": [
+    {{
+      "index": 1,
+      "flow_tool": "VEO_3_1 | NANO_BANANA",
+      "shot_type": "ECU (Macro) | Close-Up | Medium | Wide | Low-Angle | Overhead | OTS",
+      "lens": "35mm anamorphic | 50mm prime | 85mm prime | 100mm macro",
+      "camera_move": "Slow dolly push-in | Slow pull-back | Smooth pan left | Smooth pan right | Slow tilt up",
+      "cut_type": "hard_cut | fade_black",
+      "subtitle_layout": "center_hero | upper_left | upper_right | lower_safe",
+      "physical_action": "4-8 word summary of the concrete physical moment or visual tension",
+      "frame_prompt": "60-90 word rich English Nano Banana Start-Frame prompt (9:16 vertical, exact lens/lighting/35mm grain/Visual Bible continuity, explicitly leaving clean negative space matching `subtitle_layout` so text never covers the focal subject; STRICTLY NO text, letters, numbers, clocks, watches, dials, or screens)",
+      "motion_prompt": "25-45 word clean English Veo 3.1 Frames-to-Video prompt: ONLY the single concrete physical action unfolding + ONE smooth motivated camera move (so the creator can animate ANY shot in Flow if they wish)"
+    }}
+  ]
+}}
+
+NON-NEGOTIABLE PRODUCTION RULES:
+1. SMART HYBRID BUDGET: Assign `"flow_tool": "VEO_3_1"` to **4 or 5 key hero shots** (Shot 1 Visual Hook + mid-film Turning Point + emotional Climax + Final Resolution shot) and `"NANO_BANANA"` to the remaining shots (which FFmpeg will animate seamlessly with camera-matched motion + 35mm grain, OR the creator can animate in Flow using `motion_prompt`). ALWAYS write BOTH rich `frame_prompt` AND clean `motion_prompt` for EVERY shot!
+2. ZERO "FURNITURE CATALOG" BOREDOM: STRICTLY FORBIDDEN to use "static locked", "standing contemplatively", "resting calmly", "empty table", or lifeless poses. Every shot must depict visual tension, lived-in atmosphere, or an active physical moment.
+3. SHOT 1 (0–3s VISUAL HOOK): Must be an unmistakable, scroll-stopping visual event (macro/slow-motion physical metaphor) that hooks the eye even with sound muted.
+4. SHOT SCALE ALTERNATION: Never repeat the same `shot_type` on two consecutive shots. Alternate dynamically (ECU Macro -> Wide -> Close-Up -> Overhead -> Medium -> Low-Angle).
+5. EDITOR CUT SHEET (`cut_type`): Use `"hard_cut"` on at least 75% of shots (clean cinema cuts, zero cheap slides/dissolves). Use `"fade_black"` ONLY on 1–3 major Act transitions where the film needs a brief 0.2s dark breath.
+6. CREATIVE SAFE-ZONE SUBTITLES (`subtitle_layout`): Vary subtitle placement purposefully across shots to match each frame's negative space!
+   - Use `"center_hero"` ONLY for 2–3 high-impact punch beats (e.g., Shot 1 Hook, main Turn/Climax, or Final Line).
+   - Alternate `"upper_left"`, `"upper_right"`, and `"lower_safe"` across the rest of the film (and compose `frame_prompt` so that area has clean dark/negative space). Never put `center_hero` on 3+ consecutive beats.
+7. STRICTLY NO clocks, watches, stopwatches, dials, numbers, letters, books with readable text, or phone screens anywhere.
+"""
 
 def generate_script(
     api_key: str,
@@ -364,12 +413,55 @@ def generate_script(
                             print(f"[brain] T4 word-cap tighten warning (keeping original {wc}w): {t_exc}", flush=True)
                 elif tier == "t5":
                     wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
-                    if len(beats) < 8 or wc < 85:
+                    if len(beats) < 9 or wc < 105:
                         raise ValueError(
-                            f"T5 script too short ({len(beats)} beats, {wc} words; need >=8 beats and >=85 words)"
+                            f"T5 script too short ({len(beats)} beats, {wc} words; need >=9 beats and >=105 words for 0:45-1:30 flagship)"
                         )
                     if not isinstance(script.get("visual_bible"), dict):
                         raise ValueError("T5 cinema script missing visual_bible")
+                    # Pass 2: Dedicated Director + DP pass for rich Nano Banana + Veo 3.1 dual prompts
+                    try:
+                        print(f"[brain] T5 Pass 2: Directing {len(beats)} Cinema Studio shots with {model_name}...", flush=True)
+                        dir_prompt = _build_t5_director_pass_prompt(script)
+                        dir_resp = _http_json(
+                            url,
+                            payload={
+                                "contents": [{"parts": [{"text": dir_prompt}]}],
+                                "generationConfig": {
+                                    "temperature": 0.72,
+                                    "responseMimeType": "application/json",
+                                },
+                            },
+                            timeout=100,
+                        )
+                        dir_raw = "".join(
+                            p.get("text", "") for p in dir_resp["candidates"][0]["content"]["parts"]
+                        ).strip()
+                        dir_data = _parse_json_response(dir_raw)
+                        shots = dir_data.get("shots") if isinstance(dir_data, dict) else None
+                        if isinstance(shots, list) and len(shots) >= len(beats):
+                            for idx_b, beat in enumerate(beats):
+                                sh = shots[idx_b] if idx_b < len(shots) and isinstance(shots[idx_b], dict) else {}
+                                fp = str(sh.get("frame_prompt") or beat.get("visual_prompt") or "").strip()
+                                mp = str(sh.get("motion_prompt") or "").strip()
+                                ft = str(sh.get("flow_tool") or "NANO_BANANA").strip().upper()
+                                beat["flow_tool"] = "VEO_3_1" if ft == "VEO_3_1" else "NANO_BANANA"
+                                beat["shot_type"] = str(sh.get("shot_type") or beat.get("shot_type") or "Close-Up").strip()
+                                beat["lens"] = str(sh.get("lens") or "50mm prime").strip()
+                                beat["camera_move"] = str(sh.get("camera_move") or beat.get("camera_move") or "Slow dolly push-in").strip()
+                                ct = str(sh.get("cut_type") or "hard_cut").strip().lower()
+                                beat["cut_type"] = "fade_black" if ct == "fade_black" else "hard_cut"
+                                sl = str(sh.get("subtitle_layout") or "lower_safe").strip().lower()
+                                beat["subtitle_layout"] = sl if sl in ("center_hero", "upper_left", "upper_right", "lower_safe") else "lower_safe"
+                                beat["physical_action"] = str(sh.get("physical_action") or "").strip()
+                                beat["frame_prompt"] = fp
+                                beat["motion_prompt"] = mp
+                                beat["visual_prompt"] = fp
+                            print(f"[brain] T5 Pass 2 complete: directed {len(beats)} dual-prompt Veo 3.1 shots.", flush=True)
+                        else:
+                            print("[brain] T5 Pass 2 returned incomplete shots list; keeping Pass 1 beats.", flush=True)
+                    except Exception as dir_exc:
+                        print(f"[brain] T5 Pass 2 director warning (keeping Pass 1 beats): {dir_exc}", flush=True)
 
                 # Preserve approved pitch fields if present
                 if approved_pitch:

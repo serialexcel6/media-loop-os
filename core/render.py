@@ -53,8 +53,9 @@ def build_interactive_ass(
     brand_label: str,
     chunks: list[list[WordTiming]],
     total_duration: float,
+    beat_layouts: list[tuple[float, float, str]] | None = None,
 ) -> None:
-    """Creates 1080x1920 safe-zone ASS file with live word-by-word highlight (76px, WrapStyle 0)."""
+    """Creates 1080x1920 safe-zone ASS file with live word-by-word highlight (supports T5 dynamic layouts)."""
     sub_font = _detect_subtitle_font()
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -66,6 +67,10 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,{sub_font},76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
+Style: T5CenterHero,{sub_font},84,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,1,0,1,6,3,5,90,120,260,1
+Style: T5UpperLeft,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,7,88,260,310,1
+Style: T5UpperRight,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,9,260,135,310,1
+Style: T5LowerSafe,{sub_font},66,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,2,90,135,470,1
 Style: BrandMark,{sub_font},34,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,72,72,185,1
 
 [Events]
@@ -107,8 +112,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         w_end = min(w_end, total_duration + 0.25)
         if w_end - w_start < 0.02:
             continue
+        style_name = "Caption"
+        if beat_layouts:
+            mid_t = (w_start + w_end) / 2.0
+            layout_key = "lower_safe"
+            for b_st, b_en, b_lay in beat_layouts:
+                if b_st <= mid_t <= b_en + 0.05:
+                    layout_key = b_lay
+                    break
+            style_map = {
+                "center_hero": "T5CenterHero",
+                "upper_left": "T5UpperLeft",
+                "upper_right": "T5UpperRight",
+                "lower_safe": "T5LowerSafe",
+            }
+            style_name = style_map.get(layout_key, "T5LowerSafe")
         events.append(
-            f"Dialogue: 1,{_format_ass_time(w_start)},{_format_ass_time(w_end)},Caption,,0,0,0,,{fade}{line_text}"
+            f"Dialogue: 1,{_format_ass_time(w_start)},{_format_ass_time(w_end)},{style_name},,0,0,0,,{fade}{line_text}"
         )
 
     clean_brand = _escape_ass_text(str(brand_label or "").strip().upper())
@@ -177,19 +197,183 @@ def _compute_scene_durations(
     durs[-1] = max(1.4, durs[-1] + diff)
     return durs
 
+def _probe_media_duration(media_path: Path) -> float:
+    """Returns duration in seconds of a video clip via ffprobe, or 0.0 on failure."""
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return max(0.0, float((res.stdout or "0").strip()))
+    except Exception:
+        return 0.0
+
+
 def _render_animated_scenes_backdrop(
     scene_media: list[Path],
     backdrop_mp4: Path,
     total_dur: float,
     cinematic_grade: bool = False,
     scene_durations: list[float] | None = None,
+    t5_cinema_mode: bool = False,
+    beats: list[dict[str, Any]] | None = None,
 ) -> Path:
-    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with variable beat-synced pacing & 0.22s crossfades."""
+    """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow).
+
+    When t5_cinema_mode=True:
+    - ZERO cheap smoothleft/smoothright slides or muddy vignettes.
+    - Executes Editor Cut Sheet: crisp hard_cut by default, 0.18s fadeblack ONLY on Act turns.
+    - Smoothly slows slightly-short MP4s via setpts instead of jarring loop jumps.
+    - Matches PNG camera motion to beat.camera_move + adds subtle 35mm grain to blend with Veo MP4s.
+    """
     fps = 30
-    xfade_dur = 0.22 if len(scene_media) > 1 else 0.0
     n = len(scene_media)
+    beat_list = list(beats or [])
+
+    if t5_cinema_mode:
+        # Compute per-cut transition type from Editor Cut Sheet
+        cut_types: list[str] = []
+        for idx in range(1, n):
+            b_meta = beat_list[idx] if idx < len(beat_list) and isinstance(beat_list[idx], dict) else {}
+            ct = str(b_meta.get("cut_type") or "hard_cut").strip().lower()
+            cut_types.append("fade_black" if ct == "fade_black" else "hard_cut")
+        fade_dur = 0.18
+        if scene_durations and len(scene_durations) == n:
+            clip_durs = [
+                max(1.2, d + (fade_dur if (i < n - 1 and cut_types[i] == "fade_black") else 0.0))
+                for i, d in enumerate(scene_durations)
+            ]
+        else:
+            extra = sum(fade_dur for ct in cut_types if ct == "fade_black")
+            eq = (total_dur + extra) / max(1, n)
+            clip_durs = [eq] * n
+
+        cmd: list[str] = ["ffmpeg", "-y"]
+        is_video_flags: list[bool] = []
+        vid_src_durs: list[float] = []
+        for idx, media in enumerate(scene_media):
+            cd = clip_durs[idx]
+            is_vid = media.suffix.lower() in VIDEO_EXTENSIONS
+            is_video_flags.append(is_vid)
+            if is_vid:
+                src_d = _probe_media_duration(media)
+                vid_src_durs.append(src_d)
+                # If clip is within 45% of needed duration, slow it smoothly instead of jarring loop
+                if src_d > 0.5 and src_d < cd and (cd / src_d) <= 1.45:
+                    cmd.extend(["-i", str(media)])
+                else:
+                    cmd.extend(["-stream_loop", "-1", "-t", f"{cd:.3f}", "-i", str(media)])
+            else:
+                vid_src_durs.append(0.0)
+                cmd.extend(["-loop", "1", "-t", f"{cd:.3f}", "-i", str(media)])
+
+        filter_parts: list[str] = []
+        for idx in range(n):
+            cd = clip_durs[idx]
+            cf = max(30, int(round(cd * fps)))
+            b_meta = beat_list[idx] if idx < len(beat_list) and isinstance(beat_list[idx], dict) else {}
+            cam_move = str(b_meta.get("camera_move") or "").lower()
+
+            if is_video_flags[idx]:
+                src_d = vid_src_durs[idx]
+                slow_factor = (cd / src_d) if (src_d > 0.5 and src_d < cd and (cd / src_d) <= 1.45) else 1.0
+                pts_expr = f"{slow_factor:.4f}*(PTS-STARTPTS)" if slow_factor > 1.01 else "PTS-STARTPTS"
+                filter_parts.append(
+                    f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+                    f"crop=1080:1920,setsar=1,setpts={pts_expr},fps={fps},trim=duration={cd:.3f},"
+                    f"setpts=PTS-STARTPTS,format=yuv420p[s{idx}]"
+                )
+                continue
+
+            # Camera-matched smooth PNG motion + subtle 35mm film grain to blend invisibly with Veo clips
+            if "pull" in cam_move or "out" in cam_move:
+                z_expr = f"1.12-0.12*(on/{cf})"
+                x_expr = "iw/2-(iw/zoom/2)"
+                y_expr = "ih/2-(ih/zoom/2)"
+            elif "pan left" in cam_move:
+                z_expr = "1.09"
+                x_expr = f"(iw-iw/zoom)*(1-on/{cf})"
+                y_expr = "ih/2-(ih/zoom/2)"
+            elif "pan right" in cam_move or "pan" in cam_move:
+                z_expr = "1.09"
+                x_expr = f"(iw-iw/zoom)*(on/{cf})"
+                y_expr = "ih/2-(ih/zoom/2)"
+            elif "tilt" in cam_move:
+                z_expr = "1.09"
+                x_expr = "iw/2-(iw/zoom/2)"
+                y_expr = f"(ih-ih/zoom)*(1-on/{cf})"
+            else:
+                # Default: motivated slow dolly push-in
+                z_expr = f"1+0.11*(on/{cf})"
+                x_expr = "iw/2-(iw/zoom/2)"
+                y_expr = "ih/2-(ih/zoom/2)"
+
+            filter_parts.append(
+                f"[{idx}:v]scale=2160:3840:force_original_aspect_ratio=increase,"
+                f"crop=2160:3840,setsar=1,"
+                f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={cf}:s=1080x1920:fps={fps},"
+                f"noise=alls=3:allf=t,format=yuv420p[s{idx}]"
+            )
+
+        if n == 1:
+            prev = "s0"
+        else:
+            prev = "s0"
+            cum_dur = clip_durs[0]
+            for idx in range(1, n):
+                out_lbl = f"c{idx}"
+                if cut_types[idx - 1] == "fade_black":
+                    offset = max(0.4, cum_dur - fade_dur)
+                    filter_parts.append(
+                        f"[{prev}][s{idx}]xfade=transition=fadeblack:duration={fade_dur:.2f}:offset={offset:.3f}[{out_lbl}]"
+                    )
+                    cum_dur = offset + clip_durs[idx]
+                else:
+                    # Clean cinema hard cut — ZERO cheap slides or muddy dissolves
+                    filter_parts.append(f"[{prev}][s{idx}]concat=n=2:v=1:a=0[{out_lbl}]")
+                    cum_dur += clip_durs[idx]
+                prev = out_lbl
+
+        fade_out_st = max(0.5, total_dur - 0.45)
+        filter_parts.append(f"[{prev}]fade=t=in:st=0:d=0.25,fade=t=out:st={fade_out_st:.2f}:d=0.45[final_t5]")
+        final_v = "[final_t5]"
+
+        cmd.extend(
+            [
+                "-filter_complex",
+                ";".join(filter_parts),
+                "-map",
+                final_v,
+                "-t",
+                f"{total_dur:.2f}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
+                str(backdrop_mp4),
+            ]
+        )
+        subprocess.run(cmd, check=True)
+        return backdrop_mp4
+
+    # Standard T3/T4 path (100% unchanged!)
+    xfade_dur = 0.22 if len(scene_media) > 1 else 0.0
     if scene_durations and len(scene_durations) == n:
-        # Each non-final clip gets +xfade_dur overlap so net timeline matches beat durations
         clip_durs = [
             max(1.2, d + (xfade_dur if i < n - 1 else 0.0))
             for i, d in enumerate(scene_durations)
@@ -198,8 +382,8 @@ def _render_animated_scenes_backdrop(
         eq = (total_dur + xfade_dur * (n - 1)) / n
         clip_durs = [eq] * n
 
-    cmd: list[str] = ["ffmpeg", "-y"]
-    is_video_flags: list[bool] = []
+    cmd = ["ffmpeg", "-y"]
+    is_video_flags = []
     for idx, media in enumerate(scene_media):
         cd = clip_durs[idx]
         is_vid = media.suffix.lower() in VIDEO_EXTENSIONS
@@ -209,7 +393,7 @@ def _render_animated_scenes_backdrop(
         else:
             cmd.extend(["-loop", "1", "-t", f"{cd:.3f}", "-i", str(media)])
 
-    filter_parts: list[str] = []
+    filter_parts = []
     for idx in range(n):
         cd = clip_durs[idx]
         cf = max(30, int(round(cd * fps)))
@@ -291,7 +475,6 @@ def _render_animated_scenes_backdrop(
     subprocess.run(cmd, check=True)
     return backdrop_mp4
 
-
 def render_vertical_video(
     audio_wav: Path,
     output_mp4: Path,
@@ -302,6 +485,7 @@ def render_vertical_video(
     allow_whisper: bool = True,
     scene_images: list[Path] | None = None,
     cinematic_grade: bool = False,
+    t5_cinema_mode: bool = False,
 ) -> dict[str, Any]:
     """Renders 1080x1920 H.264/AAC MP4 with word-highlighted ASS captions & Render QA."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -316,20 +500,46 @@ def render_vertical_video(
         allow_whisper=allow_whisper,
     )
     chunks = group_word_chunks(words, max_words=3, max_chars=22)
-    build_interactive_ass(ass_path, brand_label, chunks, duration)
+    total_dur = duration + (0.8 if t5_cinema_mode else 0.4)
+    beats_list = list(script.get("beats") or [])
+    valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
+    beat_durs = (
+        _compute_scene_durations(beats_list, words, total_dur, len(valid_scenes))
+        if valid_scenes
+        else []
+    )
+
+    beat_layouts: list[tuple[float, float, str]] | None = None
+    if t5_cinema_mode and beats_list:
+        durs_for_layout = beat_durs if len(beat_durs) == len(beats_list) else _compute_scene_durations(beats_list, words, total_dur, len(beats_list))
+        beat_layouts = []
+        t_cur = 0.0
+        for b_idx, b_item in enumerate(beats_list):
+            bd = durs_for_layout[b_idx] if b_idx < len(durs_for_layout) else 4.0
+            lay = str(b_item.get("subtitle_layout") or "lower_safe").strip().lower()
+            beat_layouts.append((t_cur, t_cur + bd, lay))
+            t_cur += bd
+
+    build_interactive_ass(ass_path, brand_label, chunks, duration, beat_layouts=beat_layouts)
 
     safe_ass_tmp = Path(f"/tmp/medialoop_subs_{abs(hash(str(output_mp4)))}_{os.getpid()}.ass")
     shutil.copy2(ass_path, safe_ass_tmp)
     ass_filter_path = str(safe_ass_tmp).replace("\\", "/").replace(":", r"\:")
-    total_dur = duration + 0.4
 
-    valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
     if valid_scenes:
         backdrop_mp4 = output_mp4.parent / "_animated_scenes_backdrop.mp4"
-        beat_durs = _compute_scene_durations(list(script.get("beats") or []), words, total_dur, len(valid_scenes))
-        _render_animated_scenes_backdrop(valid_scenes, backdrop_mp4, total_dur, cinematic_grade=cinematic_grade, scene_durations=beat_durs)
+        _render_animated_scenes_backdrop(
+            valid_scenes,
+            backdrop_mp4,
+            total_dur,
+            cinematic_grade=cinematic_grade,
+            scene_durations=beat_durs,
+            t5_cinema_mode=t5_cinema_mode,
+            beats=beats_list,
+        )
         video_input_args = ["-i", str(backdrop_mp4)]
-        scrim = "drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@0.24:t=fill,"
+        scrim_alpha = "0.12" if t5_cinema_mode else "0.24"
+        scrim = f"drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@{scrim_alpha}:t=fill,"
     else:
         video_input_args = ["-f", "lavfi", "-i", f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}"]
         scrim = ""
@@ -683,6 +893,7 @@ def render_hybrid_videos(
     music_volume: float | None = None,
     sfx_hook: Path | None = None,
     sfx_whoosh: Path | None = None,
+    t5_cinema_mode: bool = False,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -695,6 +906,7 @@ def render_hybrid_videos(
         allow_whisper=allow_whisper,
         scene_images=scene_images,
         cinematic_grade=cinematic_grade,
+        t5_cinema_mode=t5_cinema_mode,
     )
 
     mood = str(script.get("music_mood") or "dark")

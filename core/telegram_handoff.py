@@ -448,35 +448,62 @@ def send_preview_review_report(
 
 
 def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
-    """Formats a plain-text Director's Shot List saved into flow-inbox/<job_id>/DIRECTOR_SHOT_LIST.txt."""
+    """Formats a complete Production Shot List & Cut Sheet saved into flow-inbox/<job_id>/DIRECTOR_SHOT_LIST.txt."""
     title = str(script.get("title") or "T5 Cinema Studio").strip()
+    metaphor = str(script.get("core_visual_metaphor") or "").strip()
+    anchor = str(script.get("anchor_reference_prompt") or "").strip()
     vb = script.get("visual_bible") or {}
     lines = [
-        f"T5 CINEMA STUDIO — DIRECTOR SHOT LIST (Job: {job_id})",
+        f"T5 CINEMA PRODUCTION — DIRECTOR SHOT LIST & CUT SHEET (Job: {job_id})",
         f"TITLE: {title}",
         "",
-        "=== VISUAL BIBLE (UNIFIED WORLD) ===",
+        "=== LOOKBOOK / VISUAL BIBLE ===",
+        f"Core Metaphor: {metaphor or 'N/A'}",
         f"World: {vb.get('world', 'N/A')}",
         f"Anchor/Hero: {vb.get('protagonist_or_motif', 'N/A')}",
         f"Palette: {vb.get('color_palette', 'N/A')}",
         f"Lens/Light: {vb.get('lighting_and_lens', 'N/A')}",
         "",
-        "=== SHOT LIST ===",
     ]
+    if anchor:
+        lines.extend([
+            "=== SHOT 00 — MASTER STYLE/CHARACTER ANCHOR (GENERATE FIRST IN NANO BANANA) ===",
+            anchor,
+            "",
+        ])
+    lines.extend([
+        "=== GOOGLE FLOW WORKFLOW (9:16) ===",
+        "1. Generate Shot 00 first in Nano Banana and attach it as Style/Character Reference.",
+        "2. For VEO_3_1 hero shots: generate Start Frame (Nano Banana) -> animate via Frames to Video (Veo 3.1).",
+        "3. For NANO_BANANA shots: save PNG (FFmpeg animates with camera-matched motion + 35mm grain) OR animate in Flow using MOTION PROMPT.",
+        "4. Upload to this Drive folder in order (no renaming needed!) and tap Assemble T5.",
+        "",
+        "=== SHOT LIST & CUT SHEET ===",
+    ])
     for idx, b in enumerate(script.get("beats") or [], start=1):
         tool = str(b.get("flow_tool") or "NANO_BANANA").upper()
         act = str(b.get("act") or "").strip()
         shot = str(b.get("shot_type") or "").strip()
+        lens = str(b.get("lens") or "").strip()
         cam = str(b.get("camera_move") or "").strip()
+        cut = str(b.get("cut_type") or "hard_cut").strip()
+        sub = str(b.get("subtitle_layout") or "lower_safe").strip()
+        action = str(b.get("physical_action") or "").strip()
         narr = str(b.get("narration") or "").strip()
-        vp = str(b.get("visual_prompt") or "").strip()
-        meta_str = " | ".join(x for x in (tool, act, shot, cam) if x)
+        est_s = max(3, min(9, round(len(narr.split()) / 2.35)))
+        fp = str(b.get("frame_prompt") or b.get("visual_prompt") or "").strip()
+        mp = str(b.get("motion_prompt") or "").strip()
+        meta_str = " | ".join(x for x in (tool, f"~{est_s}s", act, shot, lens, cam, f"cut:{cut}", f"subs:{sub}") if x)
         lines.extend([
             f"--- SHOT {idx:02d} [{meta_str}] ---",
             f"Voiceover: {narr}",
-            f"Flow Prompt: {vp}",
-            "",
         ])
+        if action:
+            lines.append(f"Action: {action}")
+        lines.append(f"FRAME PROMPT (Nano Banana): {fp}")
+        if mp:
+            lines.append(f"MOTION PROMPT (Veo 3.1): {mp}")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -488,52 +515,87 @@ def send_t5_flow_kit(
     script: dict[str, Any],
     flow_folder_url: str,
 ) -> dict[str, Any]:
-    """Sends full T5 Cinema Director Shot List (Visual Bible + Veo/Nano Banana tags + 1-tap copy prompts + Drive link)."""
+    """Sends full T5 Cinema Production Shot List (Anchor 00 + Hybrid Veo/Nano Banana + Cut & Subtitle Spec)."""
     title = str(script.get("title") or "T5 Studio").strip()
+    metaphor = str(script.get("core_visual_metaphor") or "").strip()
+    anchor = str(script.get("anchor_reference_prompt") or "").strip()
     beats = list(script.get("beats") or [])
     vb = script.get("visual_bible") or {}
 
     veo_cnt = sum(1 for b in beats if str(b.get("flow_tool") or "").upper() == "VEO_3_1")
     img_cnt = max(0, len(beats) - veo_cnt)
+    total_words = sum(len(str(b.get("narration") or "").split()) for b in beats)
+    est_total_s = max(45, round(total_words / 2.35))
 
     vb_block = ""
-    if vb:
-        vb_lines = [
-            f"• <b>Мир:</b> {html.escape(str(vb.get('world') or ''))}",
-            f"• <b>Свет/камера:</b> {html.escape(str(vb.get('lighting_and_lens') or ''))}",
-            f"• <b>Палитра:</b> {html.escape(str(vb.get('color_palette') or ''))}",
-        ]
-        vb_block = "🎬 <b>Visual Bible (единый стиль фильма):</b>\n" + "\n".join(vb_lines) + "\n\n"
+    if vb or metaphor:
+        vb_lines: list[str] = []
+        if metaphor:
+            vb_lines.append(f"• <b>Метафора:</b> {html.escape(metaphor)}")
+        if vb.get("world"):
+            vb_lines.append(f"• <b>Мир:</b> {html.escape(str(vb.get('world') or ''))}")
+        if vb.get("protagonist_or_motif"):
+            vb_lines.append(f"• <b>Образ/герой:</b> {html.escape(str(vb.get('protagonist_or_motif') or ''))}")
+        if vb.get("lighting_and_lens"):
+            vb_lines.append(f"• <b>Свет/оптика:</b> {html.escape(str(vb.get('lighting_and_lens') or ''))}")
+        if vb.get("color_palette"):
+            vb_lines.append(f"• <b>Палитра:</b> {html.escape(str(vb.get('color_palette') or ''))}")
+        vb_block = "🎬 <b>Lookbook / Visual Bible:</b>\n" + "\n".join(vb_lines) + "\n\n"
 
     prompt_blocks: list[str] = []
-    for idx, b in enumerate(beats, start=1):
-        vp = str(b.get("visual_prompt") or "").strip()
-        narr = str(b.get("narration") or "").strip()
-        tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
-        tool_badge = "🎬 VEO 3.1 (видео)" if tool_raw == "VEO_3_1" else "🖼 NANO BANANA (фото)"
-        shot = str(b.get("shot_type") or "").strip()
-        cam = str(b.get("camera_move") or "").strip()
-        extras = " • ".join(x for x in (shot, cam) if x)
-        extra_tag = f" • {html.escape(extras)}" if extras else ""
+    if anchor:
         prompt_blocks.append(
-            f"<b>Кадр {idx:02d}</b> [{tool_badge}{extra_tag}]\n"
-            f"<i>«{html.escape(narr[:110])}»</i>\n"
-            f"<pre>{html.escape(vp)}</pre>"
+            f"🎯 <b>Кадр 00 — Референс стиля и героя (сгенерируй ПЕРВЫМ в Nano Banana)</b>\n"
+            f"<i>Подкладывай этот кадр как референс в Flow ко всем сценам для 100% единства стиля:</i>\n"
+            f"<pre>{html.escape(anchor)}</pre>"
         )
 
+    sub_labels = {
+        "center_hero": "титры: центр-акцент",
+        "upper_left": "титры: верх-лево",
+        "upper_right": "титры: верх-право",
+        "lower_safe": "титры: нижняя безопасная",
+    }
+    for idx, b in enumerate(beats, start=1):
+        fp = str(b.get("frame_prompt") or b.get("visual_prompt") or "").strip()
+        mp = str(b.get("motion_prompt") or "").strip()
+        narr = str(b.get("narration") or "").strip()
+        est_s = max(3, min(9, round(len(narr.split()) / 2.35)))
+        tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
+        tool_badge = "🎬 Оживить (Veo 3.1)" if tool_raw == "VEO_3_1" else "🖼 Фото .png (или оживить)"
+        shot = str(b.get("shot_type") or "").strip()
+        lens = str(b.get("lens") or "").strip()
+        cam = str(b.get("camera_move") or "").strip()
+        cut = str(b.get("cut_type") or "hard_cut").strip().lower()
+        cut_lbl = "срез через чёрное" if cut == "fade_black" else "hard cut"
+        sub_lbl = sub_labels.get(str(b.get("subtitle_layout") or "lower_safe").lower(), "титры: нижняя")
+        action = str(b.get("physical_action") or "").strip()
+        meta_bits = " • ".join(x for x in (f"~{est_s}с", shot, lens, cam, cut_lbl, sub_lbl) if x)
+        parts_blk = [
+            f"<b>Кадр {idx:02d}</b> [{tool_badge}]",
+            f"<i>{html.escape(meta_bits)}</i>",
+            f"🎙 «{html.escape(narr)}»",
+        ]
+        if action:
+            parts_blk.append(f"⚡ <i>{html.escape(action)}</i>")
+        parts_blk.append(f"🖼 <b>Кадр (Nano Banana):</b>\n<pre>{html.escape(fp)}</pre>")
+        if mp:
+            parts_blk.append(f"🎬 <b>Движение (Veo 3.1):</b>\n<pre>{html.escape(mp)}</pre>")
+        prompt_blocks.append("\n".join(parts_blk))
+
     header = (
-        f"🔥 <b>T5 Cinema Studio — Режиссёрская раскадровка</b>\n"
+        f"🔥 <b>T5 Cinema Production — Флагман ({est_total_s // 60}:{est_total_s % 60:02d})</b>\n"
         f"<b>{html.escape(title)}</b>\n\n"
         f"{vb_block}"
-        f"📊 <b>Бюджет Google Flow:</b> {len(beats)} сцен ({veo_cnt} видео Veo 3.1 + {img_cnt} фото Nano Banana Pro)\n"
-        f"1. Открой <a href=\"https://labs.google/flow\">labs.google/flow</a> (формат <code>9:16</code>).\n"
-        f"2. Загрузи кадры (<code>01.mp4</code>, <code>02.png</code>...) в папку Drive.\n"
-        f"3. Нажми <b>⚡ Собрать T5 из Drive</b> (ритм склеек подстроится под голос автоматически)."
+        f"📊 <b>План Google Flow:</b> {len(beats)} сцен (~{est_total_s}с) — <b>{veo_cnt} ключевых оживлений Veo</b> + <b>{img_cnt} фото Nano Banana</b> (их тоже можно оживить по желанию).\n"
+        f"1. Открой <a href=\"https://labs.google/flow\">labs.google/flow</a> (<code>9:16</code>), сделай <b>Кадр 00</b> как референс.\n"
+        f"2. Закинь готовые <code>.mp4</code> / <code>.png</code> в папку Drive <b>по порядку</b> (переименовывать на iPhone не нужно!).\n"
+        f"3. Нажми <b>⚡ Собрать T5 из Drive</b> (чистые hard-cut склейки, 35mm зерно на фото и творческая композиция титров сработают сами)."
     )
 
     footer = (
         f"📁 <a href=\"{html.escape(flow_folder_url)}\">Открыть flow-inbox/{html.escape(job_id)} на Google Drive</a>\n"
-        f"<i>(В папке также лежит файл DIRECTOR_SHOT_LIST.txt со всеми промптами)</i>\n"
+        f"<i>(Полная копия всех промптов также в DIRECTOR_SHOT_LIST.txt)</i>\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
 
@@ -544,18 +606,17 @@ def send_t5_flow_kit(
         ]
     }
 
-    # Split cleanly into chunks under Telegram 3900-char limit so ZERO shots are truncated
     chunks: list[str] = []
     cur = header
     for blk in prompt_blocks:
         candidate = f"{cur}\n\n{blk}"
-        if len(candidate) > 3600 and cur:
+        if len(candidate) > 3500 and cur:
             chunks.append(cur)
             cur = blk
         else:
             cur = candidate
     if cur:
-        if len(cur) + len(footer) + 2 > 3950:
+        if len(cur) + len(footer) + 2 > 3900:
             chunks.append(cur)
             chunks.append(footer)
         else:
@@ -573,7 +634,6 @@ def send_t5_flow_kit(
             disable_web_page_preview=True,
         )
     return last_resp
-
 
 def publish_video_to_channel(
     bot_token: str,

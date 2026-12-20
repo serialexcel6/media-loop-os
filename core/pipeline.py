@@ -948,8 +948,8 @@ def _ensure_full_script(
             print(f"[pipeline] Loaded existing script/pitch from D1 for job {job_id}", flush=True)
 
     # Check if we already have a complete script with beats (not just a lightweight Worker pitch)
-    min_beats = 8 if tier in ("t4", "t5") else 3
-    min_words = 85 if tier == "t5" else (58 if tier == "t4" else 20)
+    min_beats = 9 if tier == "t5" else (8 if tier == "t4" else 3)
+    min_words = 105 if tier == "t5" else (58 if tier == "t4" else 20)
     existing_beats = existing_script.get("beats") if isinstance(existing_script, dict) else None
     existing_wc = len(" ".join(str(b.get("narration", "")) for b in (existing_beats or [])).split())
     needs_bible = tier == "t5" and not isinstance((existing_script or {}).get("visual_bible"), dict)
@@ -1267,6 +1267,7 @@ def main() -> int:
         cinematic_grade=(tier in ("t4", "t5")),
         sfx_hook=sfx_map.get("hook"),
         sfx_whoosh=sfx_map.get("whoosh"),
+        t5_cinema_mode=(tier == "t5"),
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
