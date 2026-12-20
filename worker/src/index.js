@@ -76,6 +76,55 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
+async function sendContentHub(env, chatId) {
+  const active = await getActiveBrand(env);
+  const text = [
+    `📡 <b>Контент</b> (<code>${active}</code>)`,
+    "",
+    "Подбери 3 темы под ближайшие пустые окна календаря, открой Банк идей или запусти свою тему через <code>/new</code>.",
+  ].join("\n");
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "📡 3 темы под календарь", callback_data: "discover_signals:3" }],
+        [
+          { text: "💡 Банк идей", callback_data: "open_ideas:list" },
+          { text: "🎬 Своя тема (/new)", callback_data: "sys_open:new_help" },
+        ],
+      ],
+    },
+  });
+}
+
+async function sendAiHqHub(env, chatId) {
+  const active = await getActiveBrand(env);
+  const text = [
+    `🏛 <b>Штаб ИИ и Разведка</b> (<code>${active}</code>)`,
+    "",
+    "Совет 5 агентов, твоя аналитика YouTube/TikTok и разведка конкурентов с поиском малых прорывов.",
+  ].join("\n");
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "🏛 Совет ИИ (5 агентов)", callback_data: "council_hub:open" },
+          { text: "📈 Моя аналитика", callback_data: "analytics_open:dashboard" },
+        ],
+        [
+          { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
+          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
+        ],
+      ],
+    },
+  });
+}
+
 async function sendSystemHub(env, chatId) {
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
@@ -256,6 +305,16 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
 
   if (trimmed.startsWith("/sync_brands")) {
     await handleSyncBrandsCommand(env, chatId);
+    return;
+  }
+
+  if (isKeyboardMatch(trimmed, "kb_content")) {
+    await sendContentHub(env, chatId);
+    return;
+  }
+
+  if (isKeyboardMatch(trimmed, "kb_ai_hq")) {
+    await sendAiHqHub(env, chatId);
     return;
   }
 
@@ -456,7 +515,13 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   if (action === "sys_open") {
     const lang = await getUiLang(env);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id });
-    if (jobId === "brand") {
+    if (jobId === "new_help") {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: t(lang, "new_usage"),
+        parse_mode: "HTML",
+      });
+    } else if (jobId === "brand") {
       await handleBrandCommand(env, chatId, "/brand");
     } else if (jobId === "sync_brands") {
       await handleSyncBrandsCommand(env, chatId);
@@ -569,7 +634,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.2" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.3" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
