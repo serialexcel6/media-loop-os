@@ -58,7 +58,7 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
     "Gacrux": {
         "gender": "female",
         "tag": "♀",
-        "character": "Mature, deep psychological calm",
+        "character": "Mature, deep analytical calm",
         "default_style": (
             "mature, grounded, calm female documentary voice; thoughtful natural pacing"
         ),

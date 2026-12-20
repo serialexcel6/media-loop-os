@@ -16,7 +16,6 @@ PREFERRED_TEXT_MODELS = (
     "gemini-3.8-flash",
     "gemini-flash-latest",
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
 )
 
 
@@ -56,9 +55,9 @@ def discover_text_models(api_key: str) -> list[str]:
 
 
 def research_trends_and_music(api_key: str, model_name: str, topic: str, language: str) -> str:
-    """Runs a live Google Search grounded pass for psychological evidence, TikTok SEO queries, and ambient tracks."""
+    """Runs a live Google Search grounded pass for domain evidence, TikTok SEO queries, and ambient tracks."""
     query_prompt = (
-        f"Research three things using Google Search for an intellectual psychology short in language '{language}' "
+        f"Research three things using Google Search for a sharp educational short in language '{language}' "
         f"about the topic: '{topic}'.\n"
         f"1. 1-2 real, verifiable facts, mechanisms, studies, or domain-authentic principles for this brand's niche "
         f"(name the exact effect/author/mechanism; NEVER invent statistics or fake studies).\n"
@@ -106,15 +105,23 @@ def build_script_prompt(
     approved_pitch: dict[str, Any] | None = None,
     tier: str = "t3",
 ) -> str:
+    directives = getattr(brand, "council_directives", None) or []
+    council_section = (
+        "\nLATEST AI COUNCIL EDITORIAL GUIDANCE (apply as creative taste/angle only — NEVER override hard T1-T5 duration, visual, or typography rules):\n"
+        + "\n".join(f"- {d}" for d in directives[:4])
+        + "\n"
+        if directives
+        else ""
+    )
     trend_section = (
-        f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
+        f"{council_section}\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
         if trend_brief
-        else "\nLIVE SEARCH BRIEF: unavailable (use established psychological mechanisms and widely known real ambient instrumental tracks; never invent studies).\n"
+        else "\nLIVE SEARCH BRIEF: unavailable (use established verifiable facts/mechanisms and widely known real ambient instrumental tracks; never invent studies).\n"
     )
     pitch_lock = ""
     if approved_pitch:
         pitch_lock = (
-            "\nAPPROVED PITCH TO EXPAND (KEEP THIS EXACT ANGLE, TITLE, VALUE & KEY POINTS):\n"
+            "\nAPPROVED PITCH TO EXPAND (KEEP THIS EXACT ANGLE, TITLE & CORE INSIGHT; for T1 expand short pitch theses into 3 rich 18-26 word standalone paragraphs instead of short stubs):\n"
             f"{json.dumps(approved_pitch, ensure_ascii=False)}\n"
         )
 
@@ -130,7 +137,7 @@ OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
   "title": "Short compelling title in {brand.language} (max 52 chars)",
-  "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core psychological angle of this piece",
+  "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core editorial angle of this piece",
   "viewer_value": "1 specific, concrete takeaway or tool the viewer walks away with in {brand.language} (NEVER generic fluff)",
   "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study backing this topic",
   "key_points": [
@@ -170,13 +177,13 @@ Return ONLY valid JSON with this exact schema:
   "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts hashtag (max 95 chars)",
   "youtube_description": "2-3 sentence searchable YouTube Shorts description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
-  "qa_notes": "Brief verification note in English checking rules.md and the 8 Loop Interruption triggers",
+  "qa_notes": "Brief verification note in English checking Brand Passport rules and the 8 Loop Interruption triggers",
   "loop_interruption_reason": ""
 }}
 
 STRICT RULES:
 1. {"Create 9 to 10 fast-paced visual beats total. Total narration length: STRICTLY 68 to 82 words (36-45 seconds spoken — NEVER over 48s, so each visual scene cuts every ~3.5-4.5s on a punchline!)." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 70 words (around 24-34 seconds spoken)."}
-2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden psychological turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one.
+2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one.
 2b. CINEMATIC VISUAL FRAMING (MANDATORY — ZERO UNCANNY AI FACES): Every beat MUST have a unique, vivid English `visual_prompt`. STRICTLY FORBID ANY close-up or medium-close human faces or frontal portraits (AI faces create uncanny valley and repel viewers!). Use ONLY dark silhouettes from behind, dramatic back-lit figures in deep shadow, brutalist/minimalist architecture, moody corridors, rain on glass, light-and-shadow geometry, or symbolic objects in cinematic film grain. NEVER depict clocks, watches, numbers, screens, or text. Also ensure any number in the title (e.g. "3 pauses") matches the exact count delivered in the narration!
 3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
 4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
@@ -200,7 +207,7 @@ def build_t5_cinema_prompt(
     trend_section = (
         f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
         if trend_brief
-        else "\nLIVE SEARCH BRIEF: unavailable (use established psychological mechanisms; never invent studies).\n"
+        else "\nLIVE SEARCH BRIEF: unavailable (use established verifiable facts/mechanisms; never invent studies).\n"
     )
     pitch_lock = ""
     if approved_pitch:
@@ -221,8 +228,8 @@ OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
   "title": "Short cinematic title in {brand.language} (max 52 chars)",
-  "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core psychological angle",
-  "viewer_value": "1 specific, concrete psychological shift or practical takeaway in {brand.language}",
+  "pitch_summary": "1-2 crisp sentences in {brand.language} explaining the core editorial angle",
+  "viewer_value": "1 specific, concrete mental shift or practical takeaway in {brand.language}",
   "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study",
   "visual_bible": {{
     "world": "A FRESH, topic-specific visual universe invented from scratch for THIS exact script (choose the authentic era, geography, architecture, nature, or interior that truly belongs to this topic—NEVER default to generic brutalist concrete or dark tunnels)",
@@ -253,7 +260,7 @@ Return ONLY valid JSON with this exact schema:
   "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
     "gender": "male | female",
-    "voice_style": "English delivery direction tailored from scratch to THIS specific topic and brand voice.md (specify exact pace, emotion, suspense, warmth, or intensity that fits THIS story)"
+    "voice_style": "English delivery direction tailored from scratch to THIS specific topic and brand tone (specify exact pace, emotion, suspense, warmth, or intensity that fits THIS story)"
   }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real ambient/cinematic track)",
@@ -270,11 +277,11 @@ Return ONLY valid JSON with this exact schema:
 STRICT CINEMA RULES:
 1. Build a 4-Act Micro-Film with 8 to 10 beats total (95 to 130 words total narration, ~45–58 seconds spoken):
    - Act 1 (Beats 1–2): FAST pacing — 2 short, razor-sharp hook lines (6–10 words each) so the first 6 seconds cut dynamically.
-   - Act 2 (Beats 3–5): Hidden psychological mechanism — deeper, measured sentences (12–18 words each).
+   - Act 2 (Beats 3–5): Hidden underlying mechanism — deeper, measured sentences (12–18 words each).
    - Act 3 (Beats 6–8): Visceral real-life scene / emotional climax.
    - Act 4 (Beats 9–10): Paradigm shift + save-worthy closing line.
 2. FRESH VISUAL WORLD PER VIDEO + WITHIN-VIDEO CONTINUITY (CRITICAL): Invent a completely fresh visual world, setting, color palette, and lighting tailored to THIS exact topic (do NOT recycle generic neo-noir, brutalist concrete, blue-amber lighting, or black coats across unrelated topics). Within THIS single video, every `visual_prompt` MUST stay faithful to this script's own `visual_bible` so all shots feel like one cohesive film — NEVER mix unrelated metaphors. If a human character appears across multiple shots in this video, repeat their exact appearance and clothing from this script's `visual_bible.protagonist_or_motif` consistently (never shirtless/bare chest or sudden outfit swaps).
-2b. ADAPTIVE VOICE & MOOD CASTING (`voice_cast`): Choose the best narrator gender, studio voice, and emotional delivery purely for THIS exact topic and the brand's `voice.md` — Male: `Algenib` (deep resonant), `Orus` (firm articulate), `Enceladus` (soft intimate); Female: `Kore` (clear confident), `Gacrux` (mature grounded), `Despina` (smooth warm). Tailor `voice_style` from scratch to THIS story's true mood (whether suspenseful, warm, curious, light, contemplative, or intense—never force a gloomy tone on a light or warm topic).
+2b. ADAPTIVE VOICE & MOOD CASTING (`voice_cast`): Choose the best narrator gender, studio voice, and emotional delivery purely for THIS exact topic and the brand's tone — Male: `Algenib` (deep resonant), `Orus` (firm articulate), `Enceladus` (soft intimate); Female: `Kore` (clear confident), `Gacrux` (mature grounded), `Despina` (smooth warm). Tailor `voice_style` from scratch to THIS story's true mood (whether suspenseful, warm, curious, light, contemplative, or intense—never force a gloomy tone on a light or warm topic).
 3. SHOT VARIETY: Alternate `shot_type` across consecutive beats (e.g., Close-Up -> Wide -> ECU Macro -> Medium) to sustain visual tension.
 4. SMART FLOW BUDGET: Assign `"flow_tool": "VEO_3_1"` to EXACTLY 2 or 3 hero shots (Shot 1 Hook + main Climax shot + optional final shot), and `"NANO_BANANA"` to the remaining 5–7 shots.
 5. NO TEXT/CLOCKS: NEVER depict clocks, watches, stopwatches, dials, calendars, signs, phone screens, or any object with numbers or letters.

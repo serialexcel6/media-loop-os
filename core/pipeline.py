@@ -365,7 +365,7 @@ def _run_repair_carousel(
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
         if pts:
-            raw_slides = [{"headline": f"Принцип {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
+            raw_slides = [{"headline": f"#{i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
     total_slides = len(raw_slides) + 2
 
     applied = 0
@@ -551,7 +551,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         beats = list(script.get("beats") or [])
         if repair_idx <= len(beats):
             prompt = str(beats[repair_idx - 1].get("visual_prompt") or "").strip() or (
-                f"Atmospheric neo-noir psychology visual for scene {repair_idx}"
+                f"Atmospheric moody cinematic editorial visual for scene {repair_idx}"
             )
             new_scene_path = out_dir / "scenes" / f"scene_{repair_idx:02d}.jpg"
             regenerate_single_scene(prompt, new_scene_path)
@@ -811,7 +811,7 @@ def _ensure_full_script(
 
     approved_pitch = existing_script if existing_script else None
     script = generate_script(gemini_key, brand, topic or brand.display_name or "featured topic", approved_pitch=approved_pitch, tier=tier)
-    script = critique_and_refine_script(gemini_key, script, brand)
+    script = critique_and_refine_script(gemini_key, script, brand, tier=tier)
     return script, topic or str(script.get("title") or brand.display_name or "featured topic"), None, 0.0
 
 

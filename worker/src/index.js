@@ -798,7 +798,26 @@ export default {
     if (brandMatch && request.method === "GET") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const profile = await getBrandProfile(env, brandMatch[1]);
-      return Response.json({ ok: true, ui_lang: await getUiLang(env), brand: profile });
+      let council_directives = [];
+      try {
+        const stratRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+          .bind(`weekly_strategy:${brandMatch[1]}`)
+          .first();
+        if (stratRow?.value) {
+          const strat = JSON.parse(stratRow.value);
+          if (Array.isArray(strat?.next_week_directives)) {
+            council_directives = strat.next_week_directives
+              .map((d) => String(d || "").trim())
+              .filter(Boolean)
+              .slice(0, 5);
+          }
+        }
+      } catch {}
+      return Response.json({
+        ok: true,
+        ui_lang: await getUiLang(env),
+        brand: { ...profile, council_directives },
+      });
     }
 
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {

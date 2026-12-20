@@ -43,7 +43,11 @@ function safeParseJson(raw, fallback = {}) {
 export function getJobFormat(job) {
   const meta = safeParseJson(job?.video_meta_json, {});
   const tier = String(meta.tier || "t4").toLowerCase();
-  return tier === "t2" ? "carousel" : "video";
+  if (tier === "t1") return "card";
+  if (tier === "t2") return "carousel";
+  if (tier === "t3") return "short";
+  if (tier === "t5") return "flagship";
+  return "video";
 }
 
 export function extractTopicTokens(job) {
@@ -466,11 +470,26 @@ export async function getUpcomingCalendarGaps(env, brandSlug, count = 3, horizon
     if (gaps.length < count) {
       const dow = getDow(dateStr);
       const expectedFormat = schedCfg.formatGrid[dow] || "video";
-      const recommendedTier = expectedFormat === "carousel" ? "t2" : "t4";
+      const recommendedTier =
+        expectedFormat === "card"
+          ? "t1"
+          : expectedFormat === "carousel"
+            ? "t2"
+            : expectedFormat === "short"
+              ? "t3"
+              : expectedFormat === "flagship"
+                ? "t5"
+                : "t4";
       const targetPlatforms =
-        expectedFormat === "carousel"
-          ? "Instagram Carousel / TikTok Photo"
-          : "YouTube Shorts / Reels / TikTok";
+        recommendedTier === "t1"
+          ? "Stories / Telegram / X"
+          : recommendedTier === "t2"
+            ? "Instagram Carousel / TikTok Photo / X"
+            : recommendedTier === "t3"
+              ? "Short Filler (20-25s)"
+              : recommendedTier === "t5"
+                ? "Flagship (1x/2wk, asset donor)"
+                : "YouTube Shorts / Reels / TikTok (36-46s)";
       const ddmm = `${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
       const dayShort = DAY_SHORT_RU[dow] || "";
       gaps.push({

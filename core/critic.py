@@ -22,7 +22,7 @@ import urllib.request
 
 
 def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
-    models = [model] if model else ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    models = [model] if model else ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"]
     last_err: Exception | None = None
     for m in models:
         body = {
@@ -51,9 +51,10 @@ def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
     raise RuntimeError(f"All critic models failed: {last_err}")
 
 
-def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any) -> dict[str, Any]:
+def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any, tier: str = "t4") -> dict[str, Any]:
     """2-round Author <-> Critic gate before voiceover & video rendering."""
-    if not api_key or not isinstance(script, dict) or not script.get("beats"):
+    tier_l = str(tier or "t4").strip().lower()
+    if not api_key or not isinstance(script, dict) or not (script.get("beats") or script.get("slides")):
         return script
 
     brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "brand")
@@ -62,6 +63,31 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any)
     lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "same language as script")
     tone = getattr(brand, "tone", "sharp, grounded, zero clickbait")
     forbidden = getattr(brand, "forbidden_phrases", "")
+
+    if tier_l == "t1":
+        criteria = (
+            "FORMAT: T1 Swiss-minimal save-card (static PNG or 9s card with pure `#0E0F11` dark canvas, zero AI images).\n"
+            "Score 1-10 on:\n"
+            "1. Sharp, complete editorial headline & lead sentence (no truncation or empty slogans).\n"
+            "2. 3 rich, self-contained insight paragraphs (`beats`) preserving any `**bold gold**` highlight markers.\n"
+            "3. Memorable `t1_closing` reflective question/punchline + zero forbidden phrases."
+        )
+    elif tier_l == "t2":
+        criteria = (
+            "FORMAT: T2 Editorial Carousel (5-7 slides for Instagram / TikTok Photo / X).\n"
+            "Score 1-10 on:\n"
+            "1. Cover slide scroll-stop tension & crisp title.\n"
+            "2. Cohesive progression across slides with concrete value and preserved `**bold gold**` highlight markers.\n"
+            "3. Strong closing slide & zero fluff/forbidden phrases."
+        )
+    else:
+        criteria = (
+            f"FORMAT: {tier_l.upper()} Director-grade vertical short video (full story arc, beat-by-beat script, storyboard).\n"
+            "Score 1-10 on:\n"
+            "1. First 2 seconds hook tension (zero generic greetings, immediate curiosity/paradox).\n"
+            "2. Zero fluff / filler sentences; crisp spoken rhythm matching the target tier pacing.\n"
+            "3. Brand voice fidelity, cohesive narrative turn, & concrete takeaway."
+        )
 
     try:
         # Round 1: Independent Editorial Critic
@@ -76,10 +102,7 @@ BRAND RULES:
 SCRIPT TO AUDIT:
 {json.dumps(script, ensure_ascii=False)}
 
-Score 1-10 on:
-1. First 2 seconds hook tension (zero generic greetings, immediate psychological curiosity/paradox).
-2. Zero fluff / filler sentences; crisp spoken rhythm.
-3. Brand voice fidelity & concrete takeaway.
+{criteria}
 
 Return ONLY valid JSON:
 {{

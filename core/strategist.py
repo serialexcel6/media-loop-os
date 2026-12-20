@@ -109,7 +109,6 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
         chain.append(("gemini-3.8-flash", False))
         chain.append(("gemini-flash-latest", False))
     chain.append(("gemini-3.5-flash-lite", False))
-    chain.append(("gemini-2.5-flash-lite", False))
 
     last_err = ""
     for model, use_search in chain:
@@ -146,7 +145,7 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
 
 
 def _build_niche_queries(profile: dict[str, Any]) -> list[str]:
-    niche = str(profile.get("niche") or "educational psychology shorts").strip()
+    niche = str(profile.get("niche") or "educational shorts").strip()
     pillars = profile.get("content_pillars") or []
     queries = []
     base = " ".join(niche.replace(",", " ").split()[:5])
@@ -156,7 +155,7 @@ def _build_niche_queries(profile: dict[str, Any]) -> list[str]:
         clean = " ".join(str(p).replace(":", " ").replace(",", " ").split()[:4])
         if clean:
             queries.append(clean)
-    return queries[:3] or ["psychology shorts"]
+    return queries[:3] or ["educational shorts"]
 
 
 def hunt_micro_channel_breakouts(
@@ -236,6 +235,16 @@ def hunt_micro_channel_breakouts(
         ch = ch_map.get(cid)
         if not ch:
             continue
+        title = str(snip.get("title", "")).strip()
+        # Reject hashtag-spam titles with no real hook (e.g. "#shorts #motivation #...")
+        tokens = [t for t in title.split() if t.strip()]
+        if not tokens:
+            continue
+        hashtag_count = sum(1 for t in tokens if t.startswith("#"))
+        clean_title = re.sub(r"#\S+", "", title)
+        clean_words = re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ0-9]{2,}", clean_title)
+        if hashtag_count / max(len(tokens), 1) >= 0.5 or len(clean_words) < 3 or len(" ".join(clean_words)) < 14:
+            continue
         subs = ch["subs"]
         views = int(st.get("viewCount", 0) or 0)
         if subs <= 0 or subs > max_subs or views < min_views:
@@ -247,7 +256,8 @@ def hunt_micro_channel_breakouts(
         breakouts.append(
             {
                 "video_id": vid,
-                "title": str(snip.get("title", "")).strip(),
+                "channel_id": cid,
+                "title": title,
                 "url": f"https://www.youtube.com/shorts/{vid}",
                 "published_at": str(snip.get("publishedAt", ""))[:10],
                 "views": views,
@@ -261,7 +271,18 @@ def hunt_micro_channel_breakouts(
         )
 
     breakouts.sort(key=lambda x: (x["breakout_ratio"], x["views"]), reverse=True)
-    return breakouts[:8]
+    # Deduplicate by channel: max 1 breakout video per channel so no single spammer monopolizes the list
+    diverse: list[dict[str, Any]] = []
+    seen_channels: set[str] = set()
+    for b in breakouts:
+        cid = str(b.get("channel_id") or b.get("handle") or "").lower()
+        if cid and cid in seen_channels:
+            continue
+        seen_channels.add(cid)
+        diverse.append(b)
+        if len(diverse) >= 8:
+            break
+    return diverse
 
 
 def run_breakout_hunter(brand_slug: str) -> int:

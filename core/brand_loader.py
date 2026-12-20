@@ -42,6 +42,51 @@ class BrandKnowledge:
         cfg = self.config or {}
         return str(cfg.get("language_name") or self.language or "Ukrainian").strip()
 
+    @property
+    def niche(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("niche") or "").strip()
+
+    @property
+    def editorial_persona(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("editorial_persona") or "").strip()
+
+    @property
+    def tone(self) -> str:
+        cfg = self.config or {}
+        val = str(cfg.get("tone") or "").strip()
+        return val or "sharp, grounded, zero clickbait"
+
+    @property
+    def hook_style(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("hook_style") or "").strip()
+
+    @property
+    def forbidden_topics(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("forbidden_topics") or "").strip()
+
+    @property
+    def forbidden_phrases(self) -> str:
+        cfg = self.config or {}
+        return str(cfg.get("forbidden_phrases") or "").strip()
+
+    @property
+    def council_agents(self) -> dict[str, Any]:
+        cfg = self.config or {}
+        agents = cfg.get("council_agents")
+        return agents if isinstance(agents, dict) else {}
+
+    @property
+    def council_directives(self) -> list[str]:
+        cfg = self.config or {}
+        raw = cfg.get("council_directives") or []
+        if not isinstance(raw, list):
+            return []
+        return [str(x).strip() for x in raw if str(x).strip()][:5]
+
     def as_prompt_context(self) -> str:
         sections: list[str] = []
         if self.config:
@@ -128,6 +173,8 @@ def load_brand(repo_root: Path, brand_slug: str) -> BrandKnowledge:
                 "hook_style": remote.get("hook_style", ""),
                 "content_pillars": remote.get("content_pillars", []),
                 "research_sources": remote.get("research_sources", []),
+                "council_agents": remote.get("council_agents") or cfg.get("council_agents") or {},
+                "council_directives": remote.get("council_directives") or [],
                 "forbidden_topics": remote.get("forbidden_topics", ""),
                 "forbidden_phrases": remote.get("forbidden_phrases", ""),
                 "base_hashtags": cfg.get("base_hashtags", ""),

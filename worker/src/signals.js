@@ -116,6 +116,21 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
   const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
   const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
+  let councilDirectivesBlock = "";
+  try {
+    const stratRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`weekly_strategy:${profile.slug}`).first();
+    if (stratRow?.value) {
+      const strat = JSON.parse(stratRow.value);
+      const dirs = Array.isArray(strat?.next_week_directives)
+        ? strat.next_week_directives.map((d) => String(d || "").trim()).filter(Boolean).slice(0, 4)
+        : [];
+      if (dirs.length) {
+        councilDirectivesBlock =
+          "LATEST AI COUNCIL EDITORIAL GUIDANCE (creative angle only — NEVER override T1-T5 format/duration rules):\n" +
+          dirs.map((d) => `- ${d}`).join("\n");
+      }
+    }
+  } catch {}
   const todaySlot = getTodayConveyorHint();
   const calPlan = await getUpcomingCalendarGaps(env, profile.slug, clamped, 14).catch(() => ({
     horizonDays: 14,
@@ -169,9 +184,10 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     "",
     analyticsBlock,
     compBlock ? `\n${compBlock}` : "",
+    councilDirectivesBlock ? `\n${councilDirectivesBlock}` : "",
     "",
     calendarGapsBlock,
-    "NOTE: Minimize T1 (static dark-text loop). Prefer T2 (Photo Carousel) or T3/T4/T5 (voiced cinema 35-55s).",
+    "FORMAT TAXONOMY: T1 = static PNG or 9s card (Stories/Telegram/X); T2 = carousel (IG/TikTok Photo/X); T3 = short filler video (20-25s); T4 = daily voiced video (36-46s); T5 = flagship video (1x/2wk, reusable asset donor).",
     "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
@@ -194,12 +210,12 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
 
   // Worker ctx.waitUntil() has a 30s hard limit: use fast Flash models with tight timeouts
   const attempts = [
-    { model: "gemini-3.8-flash", useSearch: true, timeoutMs: 12000 },
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 8000 },
+    { model: "gemini-3.8-flash", useSearch: true, timeoutMs: 10000 },
+    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 7000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 6000 },
     { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 5000 },
-    { model: "gemini-2.5-flash-lite", useSearch: false, timeoutMs: 4000 },
   ];
-  let lastErr = "";
+  const attemptErrors = [];
 
   for (const { model, useSearch, timeoutMs } of attempts) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -220,14 +236,14 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
         signal: AbortSignal.timeout(timeoutMs || 10000),
       });
       if (!res.ok) {
-        lastErr = `${model} HTTP ${res.status}`;
+        attemptErrors.push(`${model}${useSearch ? "+s" : ""}:${res.status}`);
         continue;
       }
       const data = await res.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const rawText = parts.map((p) => p.text || "").join("").trim();
       if (!rawText) {
-        lastErr = `${model} empty response`;
+        attemptErrors.push(`${model}:empty`);
         continue;
       }
       const parsed = parseJsonArrayOrObject(rawText);
@@ -249,14 +265,15 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
       if (valid.length > 0) {
         return { signals: valid, error: "", profile };
       }
-      lastErr = `${model} returned 0 valid signals`;
+      attemptErrors.push(`${model}:0_valid`);
     } catch (err) {
-      lastErr = `${model}: ${String(err).slice(0, 120)}`;
-      console.error(`[signals:${model}] search=${useSearch} error:`, lastErr);
+      const msg = `${model}${useSearch ? "+s" : ""}:${String(err).slice(0, 60)}`;
+      attemptErrors.push(msg);
+      console.error(`[signals:${model}] search=${useSearch} error:`, msg);
     }
   }
 
-  return { signals: [], error: lastErr || "Gemini signals timeout", profile };
+  return { signals: [], error: attemptErrors.join(" | ") || "Gemini signals timeout", profile };
 }
 
 export async function sendDailySignals(env, chatId, count = 3) {

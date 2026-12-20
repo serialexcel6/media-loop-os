@@ -1,7 +1,11 @@
-# MediaLoop OS — Operational State
+# MediaLoop OS — Current State
 
-- **Version / Stage:** `4.9.8` (5-Agent AI Council Hub: Стратег, Коля, Изюм, Витя, Дима + Individual Agent Reports & Actions + Real Diagnostic Tools + Smart 14-Day Queue)
-- **Control Plane:** Cloudflare Worker (`media-loop-os-hub`, 12 ES modules) + Cloudflare D1 (`media-loop-os-db`, 11 tables) + Telegram Bot
-- **Execution Plane:** GitHub Actions (`stage1-vertical-slice.yml`, `stage2-publish.yml`, `deploy-worker.yml`, `apply-drive-update.yml`) + pure Python `core/` (19 modules)
-- **Intelligence Loop:** YouTube Data + Analytics v2 + Comments Reader + TikTok Display v2 + TikTok Studio `.zip` + Competitor Outlier Score + Micro-Channel Breakout Hunter + 48h 5-Agent Council (`gemini-4-neon` / `gemini-4-hydrogen` -> D1 directives + Drive transcripts) + On-Demand Single Agent Calls + Pre-Render Script Critic (`Изюм`).
-- **Next Milestone:** Instagram Business API (after 3–5d warm-up), X API (video + carousels + threads), Stage 5 (Deep Vertical 90–150s, Flagship 16:9 + FFmpeg Auto-Clipper, Channel 02+).
+**Version:** `v4.9.9` (2026-12-20)
+**Active Focus:** Complete system wiring ("Связывание всех узлов"), retired `gemini-2.5-flash-lite` HTTP 404 fix, breakout spam/channel-dedup filter, canonical `T1–T5` taxonomy.
+
+## Changes in `v4.9.9`
+- **Signals & Pitch 404 Fix (`worker/src/signals.js`, `worker/src/pitch.js`, `core/*.py`):** Removed deprecated `gemini-2.5-flash-lite` (HTTP 404), fixed `AbortSignal.timeout(timeoutMs)` in `pitch.js`, added `gemini-3.8-flash` non-search fallback inside 30s Worker budget, and report all attempt errors compactly.
+- **Breakout Hunter Spam Filter (`core/strategist.py`):** Filters hashtag-spam titles (`>=50%` hashtags or `<3` real words) and enforces max **1 video per channel** so no spammer can monopolize breakouts.
+- **BrandKnowledge & Critic Wiring (`core/brand_loader.py`, `core/critic.py`, `core/pipeline.py`):** Added `@property` getters (`tone`, `forbidden_phrases`, `forbidden_topics`, `niche`, `editorial_persona`, `hook_style`, `council_agents`, `council_directives`); passed `tier` into `critique_and_refine_script()` with `T1`/`T2` gold-highlight preservation.
+- **AI Council Feedback Loop (`worker/src/index.js`, `worker/src/signals.js`, `core/brain.py`):** Feeds latest `next_week_directives` as editorial guidance (never overriding hard `T1–T5` rules).
+- **100% Brand-Agnostic & Canonical Taxonomy (`core/*.py`, `worker/src/queue.js`, `brands/channel-01-uk/`):** Removed remaining hardcoded `psychology` leaks, updated `voice.md` (`Algenib`), updated `formats.md` (`T1–T5` + future `F1–F5`), removed outdated `Minimize T1` prompt line, upgraded `queue.js` format mapping.
