@@ -167,7 +167,11 @@ def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str
             is_gold = part.startswith("**") and part.endswith("**") and len(part) > 4
             inner = part[2:-2].strip() if is_gold else part.strip()
             for w in inner.split():
-                tokens.append((w, is_gold))
+                if tokens and re.match(r"^[.,!?;:»\)]+$", w):
+                    prev_w, prev_g = tokens[-1]
+                    tokens[-1] = (prev_w + w, prev_g)
+                else:
+                    tokens.append((w, is_gold))
         return tokens
 
     words = raw.split()

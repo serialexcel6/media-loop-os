@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 from typing import Any
 import urllib.error
 import urllib.parse
@@ -63,9 +64,17 @@ def _yt_get(access_token: str, endpoint: str, params: dict[str, Any]) -> dict[st
 
 
 def _send_tg_html(tg_token: str, tg_chat: str, html_text: str, keyboard: list[list[dict[str, str]]] | None = None) -> None:
+    safe_text = html_text
+    if len(safe_text) > 3950:
+        cut = safe_text[:3920]
+        # Avoid slicing in the middle of an HTML tag
+        last_nl = cut.rfind("\n")
+        if last_nl > 2500:
+            cut = cut[:last_nl]
+        safe_text = cut + "\n…"
     payload: dict[str, Any] = {
         "chat_id": tg_chat,
-        "text": html_text[:3950],
+        "text": safe_text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
@@ -97,21 +106,21 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
 
     chain: list[tuple[str, bool]] = []
     if prefer_pro:
-        chain.append(("gemini-4-neon", allow_search))
         chain.append(("gemini-4-hydrogen", allow_search))
         chain.append(("gemini-3.8-flash", allow_search))
+        chain.append(("gemini-4-neon", allow_search))
     else:
         chain.append(("gemini-4-hydrogen", allow_search))
         chain.append(("gemini-3.8-flash", allow_search))
     chain.append(("gemini-3.6-flash", allow_search))
     chain.append(("gemini-flash-latest", allow_search))
+    chain.append(("gemini-3.5-flash-lite", False))
     if allow_search:
         chain.append(("gemini-3.8-flash", False))
         chain.append(("gemini-flash-latest", False))
-    chain.append(("gemini-3.5-flash-lite", False))
 
     last_err = ""
-    for model, use_search in chain:
+    for idx, (model, use_search) in enumerate(chain):
         body: dict[str, Any] = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.35},
@@ -122,25 +131,41 @@ def _call_gemini_role(prompt: str, prefer_pro: bool = True, allow_search: bool =
             body["generationConfig"]["responseMimeType"] = "application/json"
 
         req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "MediaLoopOS/4.6"},
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+                "User-Agent": "MediaLoopOS/5.0",
+            },
         )
-        try:
-            with urllib.request.urlopen(req, timeout=110) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-            raw = "\n".join(str(p.get("text", "")) for p in parts if p.get("text")).strip()
-            raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.IGNORECASE | re.MULTILINE).strip()
-            s, e = raw.find("{"), raw.rfind("}")
-            if s != -1 and e > s:
-                parsed = json.loads(raw[s : e + 1])
-                parsed["_model"] = model
-                return parsed
-            last_err = f"{model}: non-JSON response"
-        except Exception as exc:
-            last_err = f"{model}: {exc}"
-            print(f"[council] {last_err} — trying fallback...", flush=True)
+        max_tries = 2 if model in ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest") else 1
+        for attempt in range(max_tries):
+            try:
+                with urllib.request.urlopen(req, timeout=110) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                raw = "\n".join(str(p.get("text", "")) for p in parts if p.get("text")).strip()
+                raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.IGNORECASE | re.MULTILINE).strip()
+                s, e = raw.find("{"), raw.rfind("}")
+                if s != -1 and e > s:
+                    parsed = json.loads(raw[s : e + 1])
+                    parsed["_model"] = model
+                    return parsed
+                last_err = f"{model}: non-JSON response"
+                break
+            except urllib.error.HTTPError as exc:
+                last_err = f"{model}: HTTP {exc.code}"
+                print(f"[council] {last_err} (try {attempt + 1}/{max_tries}) — backing off...", flush=True)
+                if exc.code in (429, 503):
+                    time.sleep(5 if attempt == 0 and max_tries > 1 else 2.5)
+                    continue
+                break
+            except Exception as exc:
+                last_err = f"{model}: {exc}"
+                print(f"[council] {last_err} — trying fallback...", flush=True)
+                time.sleep(1.5)
+                break
     raise RuntimeError(f"All Gemini council models failed: {last_err[:300]}")
 
 
@@ -319,17 +344,22 @@ def run_breakout_hunter(brand_slug: str) -> int:
                 f"{i}. <a href=\"{_esc(b['url'])}\">{_esc(b['title'][:75])}</a>\n"
                 f"   🔥 <b>{_fmt_num(b['views'])}</b> просм. при <b>{_fmt_num(b['subs'])}</b> подп. (<b>{b['breakout_ratio']}×</b>) • {_esc(b['handle'])}"
             )
-        lines.extend(["", "<i>Сохранено в базу — автоматически учтётся в 🏛 Совете ИИ и 📡 Темах дня.</i>"])
+        lines.extend(["", "<i>Нажми кнопку ниже, чтобы Совет разобрал конкретный прорыв или сразу превратил его в питч:</i>"])
+        kb: list[list[dict[str, str]]] = []
+        for idx in range(1, min(len(breakouts), 3) + 1):
+            kb.append([
+                {"text": f"🏛 Разобрать #{idx} Советом", "callback_data": f"breakout_council:{idx}"},
+                {"text": f"⚡ В питч #{idx}", "callback_data": f"breakout_pitch:{idx}"},
+            ])
+        kb.append([
+            {"text": "🏛 Общий Совет ИИ", "callback_data": "strategy_run:now"},
+            {"text": "📡 Подобрать темы", "callback_data": "discover_signals:3"},
+        ])
         _send_tg_html(
             tg_token,
             tg_chat,
             "\n".join(lines),
-            keyboard=[
-                [
-                    {"text": "🏛 Запустить Совет ИИ", "callback_data": "strategy_run:now"},
-                    {"text": "📡 Подобрать темы", "callback_data": "discover_signals:3"},
-                ]
-            ],
+            keyboard=kb,
         )
     return 0
 
@@ -546,7 +576,7 @@ Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's la
   "proposed_directives": ["directive 1", "directive 2", "directive 3", "directive 4"]
 }}""",
         prefer_pro=True,
-        allow_search=True,
+        allow_search=False,
     )
 
     # --- ROUND 1B: 4 SPECIALISTS CHALLENGE STRATEGIST (Коля + Изюм + Витя + Дима) ---
@@ -707,7 +737,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         if consensus.get("producer_packaging") or challenge.get("producer_packaging"):
             blocks.append(f"<b>🎬 {_esc(pr_name)}:</b> {_esc(consensus.get('producer_packaging') or challenge.get('producer_packaging'))}")
 
-        exps = consensus.get("audience_experiments") or []
+        exps = [e for e in (consensus.get("audience_experiments") or []) if isinstance(e, dict)]
         if exps:
             blocks.append(
                 "\n<b>🧪 A/B-тесты (48ч):</b>\n"
@@ -716,7 +746,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                     for e in exps[:3]
                 )
             )
-        opps = consensus.get("breakout_opportunities") or []
+        opps = [o for o in (consensus.get("breakout_opportunities") or []) if isinstance(o, dict)]
         if opps:
             blocks.append(
                 "\n<b>🚀 Идеи из малых прорывов:</b>\n"
@@ -869,3 +899,101 @@ Return ONLY valid JSON (in Russian, topic/hook examples in the brand's language)
 
 # Backward-compatible alias
 run_weekly_strategy = run_council_debate
+
+
+def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
+    """Focused 1-call 5-agent Council debate strictly on ONE discovered micro-channel breakout video."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
+    profile = ctx.get("brand") or {}
+    names = _get_agent_names(profile)
+    breakouts = list(ctx.get("breakouts") or [])
+
+    try:
+        idx = max(1, int(str(breakout_idx_str or "1").strip()))
+    except Exception:
+        idx = 1
+
+    if not breakouts or idx > len(breakouts):
+        if tg_token and tg_chat:
+            send_alert(tg_token, tg_chat, f"⚠️ Прорыв #{idx} не найден в базе. Нажми «🚀 Малые прорывы» ещё раз.")
+        return 1
+
+    target = dict(breakouts[idx - 1])
+    st_name, au_name, cr_name, vw_name, pr_name = (
+        names["strategist"], names["auditor"], names["critic"], names["viewer"], names["producer"]
+    )
+    brand_lang = str(profile.get("language_name") or profile.get("language") or "Ukrainian")
+    brand_name = str(profile.get("display_name") or brand_slug)
+
+    prompt = f"""Ты модерируешь сфокусированный Совет из 5 агентов бренда {brand_name} (язык контента: {brand_lang}).
+Агенты обсуждают НЕ общую аналитику, а КОНКРЕТНО ОДИН найденный прорывной ролик с малого канала:
+
+ПРОРЫВНОЙ РОЛИК:
+- Название: {target.get('title', '')}
+- Канал: {target.get('handle', '')} ({target.get('subs', 0)} подп.)
+- Просмотры: {target.get('views', 0)} ({target.get('breakout_ratio', 0)}x от подписчиков!)
+- URL: {target.get('url', '')}
+
+КОНТЕКСТ БРЕНДА:
+- Ниша: {profile.get('niche', '')}
+- Столпы: {json.dumps(profile.get('content_pillars') or [], ensure_ascii=False)}
+- Форматы: T1 (9с карточка), T2 (карусель 5–7 слайдов), T3 (20–25с видео), T4 (36–46с глубокий разбор), T5 (флагман).
+
+Задача: разобрать, ПОЧЕМУ именно эта идея выстрелила на малом канале, и превратить её в сильный, оригинальный угол для {brand_name} (НЕ копия, а наш интеллектуальный взгляд).
+Все комментарии агентов — на русском. Поля `adapted_topic` и `hook_idea` — СТРОГО на чистом литературном {brand_lang}.
+
+Верни ТОЛЬКО валидный JSON:
+{{
+  "why_it_exploded": "1–2 предложения на русском: почему ролик пробил 10x+ при маленьком канале",
+  "strategist": "1 предложение от {st_name}: какой сегмент аудитории и какой формат T1–T5 выбрать",
+  "critic": "1 предложение от {cr_name}: как убрать клише и сделать мысль глубже",
+  "viewer": "1 живое предложение от {vw_name}: на чём зритель реально залипнет",
+  "producer": "1 предложение от {pr_name}: визуальный приём / ритм первых 2 секунд",
+  "recommended_tier": "T1 | T2 | T3 | T4 | T5",
+  "adapted_topic": "Готовая тема для питча на литературном {brand_lang} (до 85 символов)",
+  "hook_idea": "Острый 2-секундный хук на литературном {brand_lang}"
+}}"""
+
+    res = _call_gemini_role(prompt, prefer_pro=True, allow_search=False)
+    adapted_topic = str(res.get("adapted_topic") or target.get("title") or "").strip()
+    hook_idea = str(res.get("hook_idea") or "").strip()
+    rec_tier = str(res.get("recommended_tier") or "T4").strip().upper()
+
+    # Save the Council's adapted angle onto this breakout in D1 so "⚡ В питч" uses it verbatim!
+    target["council_angle"] = adapted_topic
+    target["council_hook"] = hook_idea
+    target["council_tier"] = rec_tier
+    breakouts[idx - 1] = target
+    try:
+        _worker_api("POST", "/api/strategy/save", {"brand_slug": brand_slug, "breakouts": breakouts})
+    except Exception as exc:
+        print(f"[breakout_council] D1 save warning: {exc}", flush=True)
+
+    if tg_token and tg_chat:
+        lines = [
+            f"🏛 <b>Разбор прорыва #{idx} Советом ИИ ({_esc(brand_slug)})</b>",
+            f"🔥 <a href=\"{_esc(target.get('url', ''))}\">{_esc(str(target.get('title', ''))[:75])}</a> (<b>{target.get('breakout_ratio', '')}×</b>)",
+            "",
+            f"💡 <b>Почему выстрелил:</b> {_esc(res.get('why_it_exploded', ''))}",
+            f"🧠 <b>{_esc(st_name)}:</b> {_esc(res.get('strategist', ''))}",
+            f"✂️ <b>{_esc(cr_name)}:</b> {_esc(res.get('critic', ''))}",
+            f"👁️ <b>{_esc(vw_name)}:</b> {_esc(res.get('viewer', ''))}",
+            f"🎬 <b>{_esc(pr_name)}:</b> {_esc(res.get('producer', ''))}",
+            "",
+            f"🎯 <b>Наш угол ({_esc(rec_tier)}):</b> {_esc(adapted_topic)}",
+        ]
+        if hook_idea:
+            lines.append(f"🎣 <b>Хук:</b> <i>{_esc(hook_idea)}</i>")
+
+        _send_tg_html(
+            tg_token,
+            tg_chat,
+            "\n".join(lines),
+            keyboard=[
+                [{"text": f"⚡ Сделать питч по прорыву #{idx}", "callback_data": f"breakout_pitch:{idx}"}],
+                [{"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"}],
+            ],
+        )
+    return 0

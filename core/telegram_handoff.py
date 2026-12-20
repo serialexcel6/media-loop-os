@@ -383,7 +383,7 @@ def send_preview_review_report(
         lines.append(f"👁️ <b>Витя{html.escape(v_sc)}:</b> {html.escape(str(review['vitya']))}")
     if review.get("izyum"):
         lines.append(f"✂️ <b>Изюм{html.escape(i_sc)}:</b> {html.escape(str(review['izyum']))}")
-    if review.get("fix_summary"):
+    if review.get("fix_summary") and _has_actionable_ai_fix(review):
         lines.append("")
         lines.append(f"🛠 <b>План точечных правок:</b> {html.escape(str(review['fix_summary']))}")
 

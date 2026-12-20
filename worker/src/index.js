@@ -505,7 +505,9 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   }
 
   const data = String(callbackQuery.data || "");
-  const [action, jobId] = data.split(":");
+  const colonIdx = data.indexOf(":");
+  const action = colonIdx >= 0 ? data.slice(0, colonIdx) : "";
+  const jobId = colonIdx >= 0 ? data.slice(colonIdx + 1) : "";
   if (!action || !jobId) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: callbackQuery.id,
@@ -569,6 +571,45 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   if (action === "strategy_run") {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "🧠 Запускаю ИИ-Стратегию..." });
     await handleStrategyCommand(env, chatId);
+    return;
+  }
+
+  if (action === "breakout_council") {
+    const active = await getActiveBrand(env);
+    const idxStr = String(jobId || "1").trim();
+    const disp = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: active,
+      topic: idxStr,
+      voice: env.DEFAULT_VOICE || "Algenib",
+      job_id: makeJobId(),
+      mode: "breakout_council",
+      tier: "t4",
+    });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `🏛 Разбираю прорыв #${idxStr}...` });
+    if (disp.ok) {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🏛 Запустил сфокусированный разбор прорыва #${idxStr} Советом 5 агентов (~20–30 сек)...`);
+    } else {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить разбор прорыва: ${disp.error}`);
+    }
+    return;
+  }
+
+  if (action === "breakout_pitch") {
+    const active = await getActiveBrand(env);
+    const idx = Math.max(1, Number.parseInt(String(jobId || "1"), 10) || 1);
+    const brkRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`breakouts:${active}`).first().catch(() => null);
+    let breakouts = [];
+    try { if (brkRow?.value) breakouts = JSON.parse(brkRow.value); } catch {}
+    const target = Array.isArray(breakouts) ? breakouts[idx - 1] : null;
+    if (!target) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "Прорыв не найден — обнови список" });
+      return;
+    }
+    const topicText = target.council_angle
+      ? `${target.council_angle}${target.council_hook ? ` (Хук: ${target.council_hook})` : ""}`
+      : `Адаптация прорывного ролика (${target.breakout_ratio || ""}x): ${target.title || ""}`;
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `⚡ Готовлю питч по прорыву #${idx}...` });
+    await handleNewCommand(env, ctx, chatId, `/new ${topicText}`);
     return;
   }
 
@@ -647,7 +688,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.0.1" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.0.2" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
