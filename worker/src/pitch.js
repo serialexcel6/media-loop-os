@@ -347,6 +347,44 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     return true;
   }
 
+  if (action === "ai_fix") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    const rev = meta.preview_review || {};
+    const fixPlan = rev.fix_plan || {};
+    const fixSummary = String(rev.fix_summary || "точечные правки по замечаниям агентов").trim();
+
+    meta.ai_fix_plan = fixPlan;
+    meta.repair_scene_idx = 0;
+    await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
+      .bind(JSON.stringify(meta), nowIso(), jobId).run();
+
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: existingJob.brand_slug || activeBrand,
+      topic: existingJob.topic || "ai_fix",
+      voice: existingJob.voice || env.DEFAULT_VOICE || "Algenib",
+      job_id: jobId,
+      mode: "repair",
+      tier: String(meta.tier || "t4"),
+    });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🔧 Применяю правки ИИ..." });
+    if (dispatch.ok) {
+      await sendText(
+        token,
+        chatId,
+        `🔧 Применяю правки агентов для ${jobId}:\n• ${fixSummary}\n\nОбновлённое превью с новой оценкой скоро придёт.`
+      );
+    } else {
+      await sendText(token, chatId, `⚠️ Не удалось запустить авто-правку: ${dispatch.error}`);
+    }
+    return true;
+  }
+
   if (action === "repair") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {

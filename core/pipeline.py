@@ -342,6 +342,103 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
 
 
 
+
+def _run_repair_carousel(
+    job_id: str,
+    repo_root: Path,
+    out_dir: Path,
+    job: dict[str, Any],
+    script: dict[str, Any],
+    video_meta: dict[str, Any],
+    brand: Any,
+) -> int:
+    """Applies AI QA slide_fixes to a T2 carousel, re-renders all slides, re-reviews, and sends updated preview."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    topic = str(job.get("topic") or "")
+    voice_name = str(job.get("voice") or "Algenib")
+    ai_fix_plan = video_meta.get("ai_fix_plan") or {}
+    slide_fixes = list(ai_fix_plan.get("slide_fixes") or [])
+
+    raw_slides = list(script.get("carousel_slides") or [])
+    if not raw_slides:
+        pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
+        if pts:
+            raw_slides = [{"headline": f"Принцип {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
+    total_slides = len(raw_slides) + 2
+
+    applied = 0
+    for fx in slide_fixes:
+        if not isinstance(fx, dict):
+            continue
+        try:
+            sno = int(fx.get("slide_no") or fx.get("index") or 0)
+        except Exception:
+            continue
+        hl = str(fx.get("headline") or "").strip()
+        bd = str(fx.get("body") or "").strip()
+        if sno == 1:
+            if hl:
+                script["title"] = hl
+            if bd:
+                script["hook"] = bd
+            applied += 1
+        elif 2 <= sno <= len(raw_slides) + 1:
+            idx = sno - 2
+            if hl:
+                raw_slides[idx]["headline"] = hl
+            if bd:
+                raw_slides[idx]["body"] = bd
+            applied += 1
+        elif sno == total_slides:
+            if hl:
+                script["viewer_value"] = hl
+            if bd:
+                script["research_basis"] = bd
+            applied += 1
+
+    if raw_slides:
+        script["carousel_slides"] = raw_slides
+    print(f"[pipeline] T2 AI-fix applied {applied} slide updates for job {job_id}", flush=True)
+
+    bg_image = None
+    try:
+        imgs = generate_scene_images(script, out_dir / "t2_bg", max_scenes=1)
+        bg_image = imgs[0] if imgs else None
+    except Exception as exc:
+        print(f"[pipeline] T2 repair backdrop warning: {exc}", flush=True)
+
+    from core.cards import render_t2_carousel
+    slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image, brand_label=brand.display_name)
+    script_json_path = out_dir / "script.json"
+    script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    qa_info = dict(video_meta)
+    qa_info["tier"] = "t2"
+    qa_info["slide_count"] = len(slide_paths)
+    qa_info["qa_passed"] = True
+    qa_info["ai_fix_plan"] = {}
+
+    g_token = get_google_access_token()
+    if g_token:
+        up = upload_carousel_folder(g_token, brand.slug, str(script.get("title", "")), job_id, slide_paths, script_json_path)
+        qa_info["carousel_folder_id"] = up["folder_id"]
+        qa_info["carousel_drive_url"] = up["folder_url"]
+        qa_info["carousel_file_ids"] = up["file_ids"]
+        qa_info["drive_file_id"] = up["folder_id"]
+        qa_info["drive_url"] = up["folder_url"]
+    if slide_paths:
+        thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
+        if thumb_b64:
+            qa_info["preview_thumb_b64"] = thumb_b64
+    gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
+    qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, slide_paths, script, brand, is_video=False)
+    resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
+    msg_id = resp.get("result", {}).get("message_id")
+    _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
+    return 0
+
+
 def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     """Zero-waste repair: re-renders subtitles/FFmpeg using saved Drive voice + scenes (0% TTS/Gemini; optional 1-scene FLUX)."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -356,6 +453,8 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
     brand = load_brand(repo_root, brand_slug)
+    if str(video_meta.get("tier") or "").lower() == "t2":
+        return _run_repair_carousel(job_id, repo_root, out_dir, job, script, video_meta, brand)
 
     g_token = get_google_access_token()
     if not g_token:
@@ -417,6 +516,37 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         duration = probe_duration(audio_wav)
 
     scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
+    ai_fix_plan = video_meta.get("ai_fix_plan") or {}
+    ai_scene_fixes = list(ai_fix_plan.get("scene_fixes") or [])[:3]
+    ai_scenes_repaired = 0
+    if ai_scene_fixes:
+        beats = list(script.get("beats") or [])
+        for fx in ai_scene_fixes:
+            if not isinstance(fx, dict):
+                continue
+            try:
+                sidx = int(fx.get("scene_idx") or 0)
+            except Exception:
+                continue
+            vprompt = str(fx.get("visual_prompt") or "").strip()
+            if sidx >= 1 and sidx <= len(beats):
+                if vprompt:
+                    beats[sidx - 1]["visual_prompt"] = vprompt
+                eff_prompt = str(beats[sidx - 1].get("visual_prompt") or "").strip() or f"Atmospheric neo-noir silhouette scene {sidx}, no frontal face"
+                new_scene_path = out_dir / "scenes" / f"scene_{sidx:02d}.jpg"
+                regenerate_single_scene(eff_prompt, new_scene_path)
+                if sidx <= len(scene_media):
+                    scene_media[sidx - 1] = new_scene_path
+                else:
+                    scene_media.append(new_scene_path)
+                try:
+                    upload_file_to_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{sidx:02d}.jpg", "image/jpeg")
+                except Exception as exc:
+                    print(f"[pipeline] AI-fix scene upload warning: {exc}", flush=True)
+                ai_scenes_repaired += 1
+                print(f"[pipeline] AI-fix repaired scene #{sidx}", flush=True)
+        script["beats"] = beats
+
     repair_idx = int(video_meta.get("repair_scene_idx") or 0)
     if repair_idx >= 1:
         beats = list(script.get("beats") or [])
@@ -437,8 +567,15 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
             print(f"[pipeline] Repaired single scene #{repair_idx} (60 Neurons).", flush=True)
 
     mood = str(script.get("music_mood") or "dark")
-    prev_track = str(video_meta.get("music_track") or "")
+    prev_track = "" if ai_fix_plan.get("remix_music") else str(video_meta.get("music_track") or "")
     vol_pct = int(video_meta.get("music_volume_pct") or 10)
+    try:
+        vol_delta = int(ai_fix_plan.get("music_volume_delta") or 0)
+        if vol_delta:
+            vol_pct = max(4, min(22, vol_pct + vol_delta))
+            print(f"[pipeline] AI-fix adjusted music volume delta={vol_delta:+d}% -> {vol_pct}%", flush=True)
+    except Exception:
+        pass
     drive_music_path: Path | None = None
     try:
         drive_music_path, _ = pick_and_download_drive_music(
@@ -494,6 +631,10 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["repair_scene_idx"] = 0
     qa_info["repair_voice_name"] = ""
     qa_info["repair_voice_style"] = ""
+    qa_info["ai_fix_plan"] = {}
+    gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key_qa:
+        qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, [output_mp4], script, brand, is_video=True)
 
     drive_info = upload_job_bundle(
         access_token=g_token,
