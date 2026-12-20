@@ -8,6 +8,11 @@ Fail-safe: on any API/timeout error, returns the original script untouched so re
 
 from __future__ import annotations
 
+import base64
+import subprocess
+import tempfile
+from pathlib import Path
+
 import json
 import re
 from typing import Any
@@ -126,3 +131,111 @@ Return ONLY the complete refined JSON object."""
     except Exception as exc:
         print(f"[{critic_name}] Non-fatal critique warning (using original script): {exc}", flush=True)
         return script
+
+
+def _extract_video_keyframes(video_path: Path, tmpdir: Path) -> list[Path]:
+    """Extracts 3 compact JPEG keyframes (0.5s, 40%, 80%) via ffmpeg for multimodal preview QA."""
+    frames: list[Path] = []
+    dur = 30.0
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)],
+            timeout=10,
+        ).decode().strip()
+        dur = max(2.0, float(out))
+    except Exception:
+        pass
+    stamps = [0.5, round(dur * 0.4, 2), round(dur * 0.8, 2)]
+    for i, ts in enumerate(stamps, start=1):
+        out_jpg = tmpdir / f"kf_{i}.jpg"
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-ss", str(ts), "-i", str(video_path), "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "5", str(out_jpg)],
+                check=True,
+                timeout=15,
+            )
+            if out_jpg.is_file():
+                frames.append(out_jpg)
+        except Exception:
+            continue
+    return frames
+
+
+def review_rendered_preview(
+    api_key: str,
+    media_paths: list[Path],
+    script: dict[str, Any],
+    brand: Any,
+    is_video: bool = False,
+) -> dict[str, Any]:
+    """Multimodal QA review of final rendered preview by Дима (Visuals/Safe-Zone), Витя (Live Viewer), and Изюм (Critic)."""
+    if not api_key or not media_paths:
+        return {}
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tmpdir = Path(td)
+            imgs: list[Path] = []
+            if is_video:
+                imgs = _extract_video_keyframes(media_paths[0], tmpdir)
+            else:
+                # Carousel: inspect cover, slide 2, and final slide
+                picks = [media_paths[0]]
+                if len(media_paths) > 2:
+                    picks.append(media_paths[1])
+                if len(media_paths) > 1:
+                    picks.append(media_paths[-1])
+                imgs = [p for p in picks if p.is_file()]
+
+            if not imgs:
+                return {}
+
+            parts: list[dict[str, Any]] = []
+            for p in imgs[:3]:
+                mime = "image/jpeg" if p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+                b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+
+            brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "Brand")
+            lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "Ukrainian")
+            prompt = f"""You are 3 studio reviewers inspecting a FINAL RENDERED PREVIEW for {brand_name} ({lang_name}) before it goes to the owner:
+- Дима (Packaging & Visual Producer): check visual quality, logo visibility, safe zones (TikTok/IG bottom & top edges), text contrast, and flag any uncanny AI closeup faces.
+- Витя (Live Cold Viewer): blunt 1-sentence gut reaction — would you stop scrolling or swipe away?
+- Изюм (Editorial Critic): check title vs content accuracy, spelling/typos in {lang_name}, and hook sharpness.
+
+TITLE: {script.get("title", "")}
+HOOK: {script.get("hook", "")}
+
+Return ONLY valid JSON (in Russian):
+{{
+  "score": 8.5,
+  "dima": "1 crisp sentence on visual quality, safe zones, or AI-face risk",
+  "vitya": "1 crisp human sentence on scroll-stop impression",
+  "izyum": "1 crisp sentence on hook, title match, or spelling/typos"
+}}"""
+            parts.append({"text": prompt})
+
+            for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+                body = {
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"},
+                }
+                req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+                    data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "User-Agent": "MediaLoopOS/4.8"},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=45) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    raw = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")
+                    raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
+                    s, e = raw.find("{"), raw.rfind("}")
+                    if s != -1 and e > s:
+                        parsed = json.loads(raw[s : e + 1])
+                        print(f"[preview-qa] Score: {parsed.get('score')}/10 ({m})", flush=True)
+                        return parsed
+                except Exception:
+                    continue
+    except Exception as exc:
+        print(f"[preview-qa] skipped (fail-safe): {exc}", flush=True)
+    return {}

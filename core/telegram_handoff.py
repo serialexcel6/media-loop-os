@@ -186,9 +186,17 @@ def send_video_for_approval(
     scenes_n = int(qa_info.get("scene_count") or 0)
     scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
     voice_tag = f" • 🎙 {qa_info['voice_label']}" if qa_info.get("voice_label") else ""
+    rev = qa_info.get("preview_review") or {}
+    rev_lines = []
+    if rev.get("score"):
+        rev_lines.append(f"🏛 Оценка превью: {rev.get('score')}/10")
+        if rev.get("dima"): rev_lines.append(f"🎬 Дима: {rev['dima']}")
+        if rev.get("vitya"): rev_lines.append(f"👁️ Витя: {rev['vitya']}")
+        if rev.get("izyum"): rev_lines.append(f"✂️ Изюм: {rev['izyum']}")
+    rev_block = ("\n\n" + "\n".join(rev_lines)) if rev_lines else ""
     caption = (
         f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
-        f"{tg_caption}\n\n"
+        f"{tg_caption}{rev_block}\n\n"
         f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{voice_tag}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}"
     )
     if len(caption) > 1000:
@@ -198,10 +206,13 @@ def send_video_for_approval(
         "inline_keyboard": [
             [
                 {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
-                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+                {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
+                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
                 {"text": "🎵 Музыка", "callback_data": f"remix_music:{job_id}"},
+            ],
+            [
                 {"text": "🔉 −2%", "callback_data": f"vol_down:{job_id}"},
                 {"text": "🔊 +2%", "callback_data": f"vol_up:{job_id}"},
             ],
@@ -277,16 +288,30 @@ def send_carousel_for_approval(
 
     drive_url = str(qa_info.get("carousel_drive_url") or "")
     drive_line = f'\n📁 <a href="{html.escape(drive_url)}">Открыть папку со слайдами на Drive</a>' if drive_url else ""
+    rev = qa_info.get("preview_review") or {}
+    rev_html = ""
+    if rev.get("score"):
+        rl = [f"🏛 <b>Оценка превью: {html.escape(str(rev.get('score')))}/10</b>"]
+        if rev.get("dima"): rl.append(f"• <b>🎬 Дима:</b> {html.escape(str(rev['dima']))}")
+        if rev.get("vitya"): rl.append(f"• <b>👁️ Витя:</b> {html.escape(str(rev['vitya']))}")
+        if rev.get("izyum"): rl.append(f"• <b>✂️ Изюм:</b> {html.escape(str(rev['izyum']))}")
+        rev_html = "\n\n" + "\n".join(rl)
     msg = (
         f"🎠 <b>Карусель T2 готова</b> ({len(slide_paths)} слайдов)\n"
-        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}\n\n"
+        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}{rev_html}\n\n"
         f"<i>При публикации: Telegram-канал (альбом) + TikTok/IG Kit. YouTube пропускается.</i>\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
     reply_markup = {
         "inline_keyboard": [
-            [{"text": "✅ Approve & Publish (TG + TikTok)", "callback_data": f"approve:{job_id}"}],
-            [{"text": "❌ Skip", "callback_data": f"skip:{job_id}"}],
+            [
+                {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
+                {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+            ],
+            [
+                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+                {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
+            ],
         ]
     }
     return send_alert(

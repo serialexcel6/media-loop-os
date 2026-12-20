@@ -8,6 +8,7 @@ import { buildPitchKeyboard } from "./pitch.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getTodayConveyorHint, getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
+import { getUpcomingCalendarGaps } from "./queue.js";
 
 function parseJsonArrayOrObject(rawText) {
   let text = String(rawText || "").trim();
@@ -49,6 +50,11 @@ export function formatSignalCardHtml(jobId, brand, signal, idx, total) {
     parts.push(`📋 <b>Тезисы:</b>\n${points.map((p) => `• ${escapeHtml(p)}`).join("\n")}`);
   }
   if (hook) parts.push(`🎣 <b>Хук:</b> <i>${escapeHtml(hook)}</i>`);
+  const targetSlot = signal._target_slot || null;
+  if (targetSlot && targetSlot.label) {
+    const plat = targetSlot.targetPlatforms ? ` (${escapeHtml(targetSlot.targetPlatforms)})` : "";
+    parts.push(`📅 <b>Окно в календаре:</b> ${escapeHtml(targetSlot.label)}${plat}`);
+  }
   const recLine = recReason
     ? `✨ <b>Рекомендую ${escapeHtml(recTier)}:</b> ${escapeHtml(recReason)}`
     : `✨ <b>Рекомендую формат:</b> ${escapeHtml(recTier)}`;
@@ -108,6 +114,21 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
   const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
   const todaySlot = getTodayConveyorHint();
+  const calPlan = await getUpcomingCalendarGaps(env, profile.slug, clamped, 14).catch(() => ({
+    horizonDays: 14,
+    occupiedInHorizon: 0,
+    gaps: [],
+  }));
+  const calendarGapsBlock = calPlan.gaps.length
+    ? [
+        `CALENDAR GAP PLAN (Next ${calPlan.horizonDays} days: ${calPlan.occupiedInHorizon}/${calPlan.horizonDays} days scheduled):`,
+        "Design each signal in order so it directly fills the corresponding empty calendar window and format:",
+        ...calPlan.gaps.map(
+          (g, idx) =>
+            `- Signal #${idx + 1} -> ${g.label} (${g.tzLabel}) | Required format: ${g.recommendedTier.toUpperCase()} (${g.expectedFormat}: ${g.targetPlatforms})`
+        ),
+      ].join("\n")
+    : `TODAY CONVEYOR SLOT: ${todaySlot.promptHint}`;
   const avoidBlock = avoidList.length
     ? `AVOID repeating or overlapping with these already-covered topics:\n${avoidList.map((t) => `- ${t}`).join("\n")}`
     : "No prior topics yet.";
@@ -146,7 +167,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     analyticsBlock,
     compBlock ? `\n${compBlock}` : "",
     "",
-    `TODAY CONVEYOR SLOT: ${todaySlot.promptHint}`,
+    calendarGapsBlock,
     "NOTE: Minimize T1 (static dark-text loop). Prefer T2 (Photo Carousel) or T3/T4/T5 (voiced cinema 35-55s).",
     "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
@@ -169,11 +190,12 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   ].join("\n");
 
   const attempts = [
-    { model: "gemini-2.5-flash", useSearch: true },
-    { model: "gemini-2.5-flash", useSearch: false },
-    { model: "gemini-2.5-flash-lite", useSearch: false },
+    { model: "gemini-4-hydrogen", useSearch: true },
+    { model: "gemini-4-hydrogen", useSearch: false },
+    { model: "gemini-3.8-flash", useSearch: false },
     { model: "gemini-flash-latest", useSearch: false },
     { model: "gemini-3.5-flash-lite", useSearch: false },
+    { model: "gemini-2.5-flash-lite", useSearch: false },
   ];
   let lastErr = "";
 
@@ -211,8 +233,12 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
       const valid = list
         .filter((s) => s && s.title && (s.pitch_summary || s.viewer_value))
         .slice(0, clamped)
-        .map((s) => ({
+        .map((s, idx) => ({
           ...s,
+          recommended_tier:
+            s.recommended_tier ||
+            (calPlan.gaps[idx] ? calPlan.gaps[idx].recommendedTier : "t4"),
+          _target_slot: calPlan.gaps[idx] || null,
           _signal_discovery: true,
           _worker_pitch: true,
           _model: model,

@@ -48,7 +48,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
-Style: BrandMark,DejaVu Sans,34,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,72,72,135,1
+Style: BrandMark,DejaVu Sans,34,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,72,72,185,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -405,7 +405,11 @@ def pick_background_music(repo_root: Path, mood: str = "dark") -> tuple[Path | N
     if not candidates:
         return None, ""
 
-    chosen = random.choice(sorted(candidates))
+    # Strictly prefer instrumental tracks (avoid English rap/vocal tracks clashing with spoken voiceover)
+    vocal_markers = ("neffex", "statement", "vocal", "lyrics", "feat", "ft.", "rap", "sing")
+    instrumental = [p for p in candidates if not any(m in p.name.lower() for m in vocal_markers)]
+    pool = instrumental if instrumental else candidates
+    chosen = random.choice(sorted(pool))
     return chosen, chosen.stem
 
 

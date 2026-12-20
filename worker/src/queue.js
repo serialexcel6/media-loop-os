@@ -437,3 +437,60 @@ export async function handleQueueCallback(env, chatId, cb, action, payload) {
   }
   return false;
 }
+
+export async function getUpcomingCalendarGaps(env, brandSlug, count = 3, horizonDays = 14) {
+  const schedCfg = await resolveBrandScheduleConfig(env, brandSlug);
+  const scheduled = await getScheduledJobsForBrand(env, schedCfg.brandSlug);
+  const nowMs = Date.now();
+  const todayLocal = localDateStrFromUtc(nowMs, schedCfg.tzOffset);
+
+  const occupiedDates = new Set();
+  for (const s of scheduled) {
+    const meta = s._meta || safeParseJson(s.video_meta_json, {});
+    if (!meta.scheduled_utc) continue;
+    const dStr = localDateStrFromUtc(meta.scheduled_utc, schedCfg.tzOffset);
+    if (dStr) occupiedDates.add(dStr);
+  }
+
+  const gaps = [];
+  let occupiedInHorizon = 0;
+  for (let offset = 0; offset < horizonDays; offset++) {
+    const dateStr = addDays(todayLocal, offset);
+    if (occupiedDates.has(dateStr)) {
+      occupiedInHorizon += 1;
+      continue;
+    }
+    const utcIso = toUtcIsoFromLocal(dateStr, schedCfg.primeTime, schedCfg.tzOffset);
+    if (!utcIso || Date.parse(utcIso) <= nowMs + 30 * 60 * 1000) continue;
+
+    if (gaps.length < count) {
+      const dow = getDow(dateStr);
+      const expectedFormat = schedCfg.formatGrid[dow] || "video";
+      const recommendedTier = expectedFormat === "carousel" ? "t2" : "t4";
+      const targetPlatforms =
+        expectedFormat === "carousel"
+          ? "Instagram Carousel / TikTok Photo"
+          : "YouTube Shorts / Reels / TikTok";
+      const ddmm = `${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
+      const dayShort = DAY_SHORT_RU[dow] || "";
+      gaps.push({
+        dateStr,
+        ddmm,
+        dayShort,
+        timeStr: schedCfg.primeTime,
+        tzLabel: schedCfg.tzLabel,
+        expectedFormat,
+        recommendedTier,
+        targetPlatforms,
+        label: `${dayShort} ${ddmm} • ${schedCfg.primeTime}`,
+      });
+    }
+  }
+
+  return {
+    schedCfg,
+    horizonDays,
+    occupiedInHorizon,
+    gaps,
+  };
+}

@@ -21,7 +21,7 @@ import wave
 
 from core.analytics import run_sync_analytics
 from core.competitors import run_discover_competitors, run_sync_competitors
-from core.critic import critique_and_refine_script
+from core.critic import critique_and_refine_script, review_rendered_preview
 from core.strategist import run_breakout_hunter, run_single_agent, run_weekly_strategy
 from core.brand_loader import load_brand
 from core.brain import generate_script
@@ -776,7 +776,7 @@ def main() -> int:
                 print(f"[pipeline] T2 cover backdrop warning (using gradient): {exc}", flush=True)
 
         from core.cards import render_t2_carousel
-        slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image)
+        slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image, brand_label=brand.display_name)
         qa_info = {
             "tier": "t2",
             "slide_count": len(slide_paths),
@@ -797,6 +797,8 @@ def main() -> int:
                 thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
                 if thumb_b64:
                     qa_info["preview_thumb_b64"] = thumb_b64
+            gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
+            qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, slide_paths, script, brand, is_video=False)
             resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
@@ -912,6 +914,7 @@ def main() -> int:
             qa_info["preview_thumb_b64"] = thumb_b64
         if not tg_token or not tg_chat:
             raise RuntimeError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
+        qa_info["preview_review"] = review_rendered_preview(gemini_key, [output_mp4], script, brand, is_video=True)
         resp = send_video_for_approval(
             bot_token=tg_token,
             chat_id=tg_chat,
