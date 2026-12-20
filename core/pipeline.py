@@ -657,6 +657,23 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     return 0
 
 
+def _ensure_brand_fonts(g_token: str | None, brand_slug: str) -> None:
+    """Downloads brand TTF/OTF fonts from Drive into ~/.local/share/fonts and refreshes fontconfig cache."""
+    if not g_token or not brand_slug:
+        return
+    try:
+        fonts_dir = Path.home() / ".local" / "share" / "fonts"
+        fonts = download_brand_fonts(g_token, brand_slug, fonts_dir)
+        if fonts:
+            print(f"[pipeline] Loaded {len(fonts)} custom brand fonts from Drive: {[f.name for f in fonts]}", flush=True)
+            try:
+                subprocess.run(["fc-cache", "-f", str(fonts_dir)], capture_output=True, timeout=15)
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"[pipeline] Custom brand font check skipped: {exc}", flush=True)
+
+
 def _run_review_preview(job_id: str, out_dir: Path) -> int:
     """On-demand AI Council preview review (triggered by 🏛 Разбор агентов button)."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -853,14 +870,7 @@ def main() -> int:
         return _run_repair_video(job_id, repo_root, out_dir)
 
     brand = load_brand(repo_root, args.brand)
-    try:
-        _ftok = get_google_access_token()
-        if _ftok:
-            _fonts = download_brand_fonts(_ftok, args.brand, Path.home() / ".local" / "share" / "fonts")
-            if _fonts:
-                print(f"[pipeline] Loaded {len(_fonts)} custom brand fonts from Drive", flush=True)
-    except Exception as _fexc:
-        print(f"[pipeline] Custom brand font check skipped: {_fexc}", flush=True)
+    _ensure_brand_fonts(get_google_access_token(), args.brand)
     voice_name = args.voice.strip() or brand.default_voice
     topic = args.topic.strip()
     print(f"[pipeline] Job {job_id} | mode={mode} | tier={tier} | brand={brand.slug} | voice={voice_name}", flush=True)

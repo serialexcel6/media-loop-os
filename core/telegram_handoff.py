@@ -353,18 +353,22 @@ def send_preview_review_report(
     else:
         scope_tag = "весь ролик + звук" if review.get("full_media_reviewed") else "кадры"
 
+    d_sc = f" ({review['dima_score']}/10)" if review.get("dima_score") is not None else ""
+    v_sc = f" ({review['vitya_score']}/10)" if review.get("vitya_score") is not None else ""
+    i_sc = f" ({review['izyum_score']}/10)" if review.get("izyum_score") is not None else ""
+    indep_tag = "Независимый разбор" if review.get("independent_agents") else "Разбор агентов"
     lines = [
-        f"🏛 <b>Разбор агентов ({html.escape(scope_tag)}) — {html.escape(str(score))}/10</b>",
+        f"🏛 <b>{indep_tag} ({html.escape(scope_tag)}) — Итог: {html.escape(str(score))}/10</b>",
         f"📌 <b>{html.escape(str(title or job_id))}</b>",
         f"<code>[{html.escape(brand_slug)} • {html.escape(tier.upper())} • Job: {html.escape(job_id)}]</code>",
         "",
     ]
     if review.get("dima"):
-        lines.append(f"🎬 <b>Дима (визуал/звук):</b> {html.escape(str(review['dima']))}")
+        lines.append(f"🎬 <b>Дима{html.escape(d_sc)}:</b> {html.escape(str(review['dima']))}")
     if review.get("vitya"):
-        lines.append(f"👁️ <b>Витя (зритель):</b> {html.escape(str(review['vitya']))}")
+        lines.append(f"👁️ <b>Витя{html.escape(v_sc)}:</b> {html.escape(str(review['vitya']))}")
     if review.get("izyum"):
-        lines.append(f"✂️ <b>Изюм (редактор):</b> {html.escape(str(review['izyum']))}")
+        lines.append(f"✂️ <b>Изюм{html.escape(i_sc)}:</b> {html.escape(str(review['izyum']))}")
     if review.get("fix_summary"):
         lines.append("")
         lines.append(f"💡 <b>Что поправить:</b> {html.escape(str(review['fix_summary']))}")

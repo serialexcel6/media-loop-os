@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import json
@@ -238,6 +239,39 @@ def _delete_gemini_file(api_key: str, file_name: str) -> None:
         pass
 
 
+def _call_single_reviewer(
+    api_key: str,
+    media_parts: list[dict[str, Any]],
+    prompt: str,
+    agent_name: str,
+) -> dict[str, Any]:
+    """Executes one completely isolated Gemini API call for a single independent reviewer."""
+    parts = list(media_parts) + [{"text": prompt}]
+    for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+        body = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
+        }
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=65) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+            txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
+            parsed = json.loads(txt)
+            if isinstance(parsed, dict) and parsed.get("score") is not None:
+                return parsed
+        except Exception as exc:
+            print(f"[critic] independent {agent_name} ({m}) warn: {exc}", flush=True)
+            continue
+    return {}
+
+
 def review_rendered_preview(
     api_key: str,
     media_paths: list[Path],
@@ -248,14 +282,14 @@ def review_rendered_preview(
     duration: float = 0.0,
     subtitle_method: str = "",
 ) -> dict[str, Any]:
-    """Full multimodal QA review (ALL carousel slides OR ENTIRE MP4 with audio) by Дима, Витя, Изюм + actionable fix_plan."""
+    """Runs 3 TRULY INDEPENDENT parallel Gemini API calls (Дима, Витя, Изюм) on the uploaded video/slides."""
     if not api_key or not media_paths:
         return {}
     uploaded_file_name = ""
     try:
         brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "Brand")
         lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "Ukrainian")
-        parts: list[dict[str, Any]] = []
+        media_parts: list[dict[str, Any]] = []
         full_media_reviewed = False
 
         with tempfile.TemporaryDirectory() as td:
@@ -264,84 +298,90 @@ def review_rendered_preview(
                 video_path = media_paths[0]
                 file_uri, uploaded_file_name = _upload_video_to_gemini_files(api_key, video_path)
                 if file_uri:
-                    parts.append({"file_data": {"mime_type": "video/mp4", "file_uri": file_uri}})
+                    media_parts.append({"file_data": {"mime_type": "video/mp4", "file_uri": file_uri}})
                     full_media_reviewed = True
-                    print(f"[critic] Full MP4 uploaded to Gemini Files API for audio+video QA", flush=True)
+                    print("[critic] Full MP4 uploaded once -> launching 3 independent parallel reviewers", flush=True)
                 else:
                     frames = _extract_video_keyframes(video_path, tmpdir, count=6)
                     for fp in frames:
                         b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
-                        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
-                    print(f"[critic] Fallback: extracted {len(frames)} video keyframes for QA", flush=True)
+                        media_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
+                    print(f"[critic] Fallback: {len(frames)} keyframes -> 3 independent parallel reviewers", flush=True)
             else:
-                # Carousel: inspect EVERY slide (1..N)
                 valid_slides = [p for p in media_paths[:10] if p.is_file()]
                 for sp in valid_slides:
                     mime = "image/jpeg" if sp.suffix.lower() in (".jpg", ".jpeg") else "image/png"
                     b64 = base64.b64encode(sp.read_bytes()).decode("ascii")
-                    parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                    media_parts.append({"inline_data": {"mime_type": mime, "data": b64}})
                 full_media_reviewed = len(valid_slides) > 0
-                print(f"[critic] Attached all {len(valid_slides)} carousel slides for full QA", flush=True)
+                print(f"[critic] Attached {len(valid_slides)} slides -> 3 independent parallel reviewers", flush=True)
 
-            if not parts:
+            if not media_parts:
                 return {}
 
             tier_label = (tier or ("T4" if is_video else "T2")).upper()
             dur_note = f"{duration:.1f} сек" if duration > 0 else "неизвестно"
             sub_note = subtitle_method or "неизвестно"
+
             if is_video:
                 beats = list(script.get("beats") or [])
                 beats_summary = "\n".join(
                     f"Сцена {i}: {str(b.get('visual_prompt') or '')[:110]} | Текст: {str(b.get('narration') or '')[:80]}"
                     for i, b in enumerate(beats, start=1)
                 )
-                prompt = f"""Ты — строгая, жёсткая редакционная комиссия из 3 агентов для бренда {brand_name} (язык контента: {lang_name}).
-Перед тобой ГОТОВОЕ СРЕНДЕРЕННОЕ ВИДЕО (видеоряд + звук целиком). Никакой лести и завышенных оценок!
+                dima_prompt = f"""Ты — Дима, строгий технический продюсер визуала, монтажа и звука для {brand_name}. Ты оцениваешь видео НЕЗАВИСИМО от других агентов. Никакой лести!
 
 ТЕХНИЧЕСКИЕ ДАННЫЕ:
-- Формат: {tier_label}
-- Хронометраж: {dur_note}
-- Синхронизация субтитров: {sub_note}
-- Заголовок: {script.get("title", "")}
-- Хук: {script.get("hook", "")}
+- Формат: {tier_label}, Хронометраж: {dur_note}, Субтитры: {sub_note}
 - СЦЕНЫ ({len(beats)}):
 {beats_summary}
 
-ЖЁСТКИЕ КРИТЕРИИ ОЦЕНКИ (ОБЯЗАТЕЛЬНЫЕ ШТРАФЫ):
-- Если в {tier_label} (T3/T4) есть крупные или фронтальные AI-лица / портреты → ШТРАФ −1.5 балла! Обязательно назови конкретные номера сцен и внеси их в fix_plan.scene_fixes (до 4 сцен).
-- Если это T4 и хронометраж > 52 сек → ШТРАФ −1.0 балл (ролик затянут, просядет удержание).
-- Если подсветка субтитров рассинхронизирована с голосом или метод = proportional → ШТРАФ −1.0 балл.
-- Если в фоновой музыке есть вокал/рэп или музыка глушит голос → ШТРАФ −1.5 балла (укажи remix_music=true или music_volume_delta=-2).
-- Если текст/элементы заезжают в safe zones TikTok/IG (справа 170px, снизу 470px) или нет/плохо виден логотип → ШТРАФ −1.5 балла.
-- Оценка 9.0+ ставится ТОЛЬКО безупречному вирусному ролику без единого брака. Обычный нормальный ролик — 7.0–8.2. С AI-лицами или рассинхроном — не выше 6.8!
+ЖЁСТКИЕ ШТРАФЫ:
+- Крупные/фронтальные AI-лица в T3/T4 → −1.5 балла + обязательно внеси номера сцен в fix_plan.scene_fixes (до 4 сцен).
+- T4 длиннее 52 сек → −1.0 балл.
+- Рассинхрон субтитров или proportional → −1.0 балл.
+- Вокал/рэп в музыке или музыка глушит голос → −1.5 балла (remix_music=true или music_volume_delta=-2).
+- Наезд на safe zones TikTok/IG (справа 170px, снизу 470px) или нечитаемый логотип → −1.5 балла.
+- Оценка 9.0+ только без единого брака. С AI-лицами или рассинхроном — не выше 6.8!
 
-РОЛИ АГЕНТОВ:
-- Дима (визуал, монтаж, звук): проверь КАЖДУЮ сцену на AI-лица, глитчи, safe zones, логотип, рассинхрон субтитров и баланс голоса/музыки.
-- Витя (холодный зритель): честно в 1–2 фразах — досмотришь до конца и сохранишь или свайпнешь на 3-й секунде и почему?
-- Изюм (редактор): проверь остроту хука, соответствие цифр в заголовке и в тексте, отсутствие воды и чистоту языка ({lang_name}).
-
-КРИТИЧЕСКОЕ ПРАВИЛО ЯЗЫКА:
-ВСЕ поля "dima", "vitya", "izyum", "fix_summary" ОБЯЗАНЫ быть написаны СТРОГО НА РУССКОМ ЯЗЫКЕ! Английский язык в этих полях ЗАПРЕЩЁН. На английском пишутся ТОЛЬКО промпты внутри fix_plan.scene_fixes[].visual_prompt.
-
+Пиши comment и fix_summary СТРОГО НА РУССКОМ ЯЗЫКЕ (на английском только visual_prompt в fix_plan).
 Верни ТОЛЬКО валидный JSON:
 {{
-  "score": 7.2,
-  "dima": "1–2 жёстких конкретных предложения на русском: номера слабых сцен, AI-лица, звук, субтитры, safe zones",
-  "vitya": "1–2 честных предложения на русском глазами живого зрителя",
-  "izyum": "1–2 конкретных предложения на русском про хук, темп, хронометраж, логику и язык",
-  "fix_summary": "Краткий конкретный план правок в 1 строку на русском (пустая строка только если score >= 8.8 и правок нет)",
+  "score": 6.8,
+  "comment": "1–2 жёстких конкретных предложения на русском: номера слабых сцен, AI-лица, звук, субтитры, safe zones",
+  "fix_summary": "Краткий план правок в 1 строку на русском (пустая строка только если правок нет)",
   "fix_plan": {{
     "scene_fixes": [
-      {{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural corridor, no visible face, 35mm film grain, vertical 9:16"}}
+      {{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural space, no visible face, 35mm film grain, vertical 9:16"}}
     ],
     "music_volume_delta": 0,
     "remix_music": false
   }}
-}}
-Правила fix_plan:
-- Включай до 4 scene_fixes для всех сцен с AI-лицами, артефактами или слабой картинкой (пустой список [] только если все сцены без лиц и чистые).
-- music_volume_delta — целое число от -4 до +4 (0 если баланс нормальный).
-- remix_music=true ТОЛЬКО если музыка с вокалом/рэпом или не подходит по настроению."""
+}}"""
+
+                vitya_prompt = """Ты — Витя, обычный живой холодный зритель, который листает ленту TikTok/Reels. Ты НЕ видишь сценарий, промпты и мнения других экспертов — только само видео со звуком.
+Будь максимально честным и резким: зацепило ли за первые 2 секунды, не скучно ли, не отталкивает ли картинка/ритм, досмотрел бы до конца и сохранил или свайпнул бы?
+9.0+ ставь только если реально хочется переслать другу. Затянутый или скучный ролик — 5.0–7.0.
+
+Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{
+  "score": 7.0,
+  "comment": "1–2 живых честных предложения на русском от первого лица (досмотрю/свайпну и почему)"
+}"""
+
+                izyum_prompt = f"""Ты — Изюм, въедливый шеф-редактор и копирайтер бренда {brand_name} (язык контента: {lang_name}). Ты оцениваешь ролик НЕЗАВИСИМО от других агентов.
+Проверь: остроту хука, соответствие цифр в заголовке и в тексте, отсутствие воды и банальностей, темп монолога ({dur_note}) и чистоту {lang_name} языка (опечатки, тире, суржик).
+
+ЗАГОЛОВОК: {script.get("title", "")}
+ХУК: {script.get("hook", "")}
+ТЕКСТ СЦЕН:
+{beats_summary}
+
+Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{{
+  "score": 7.5,
+  "comment": "1–2 конкретных предложения на русском про хук, глубину, логику, хронометраж и чистоту языка"
+}}"""
             else:
                 raw_slides = list(script.get("carousel_slides") or [])
                 total_s = len(media_paths)
@@ -359,64 +399,87 @@ def review_rendered_preview(
                     },
                     ensure_ascii=False,
                 )
-                prompt = f"""Ты — строгая редакционная комиссия из 3 агентов для бренда {brand_name} (язык контента: {lang_name}).
-Перед тобой ВСЕ {total_s} СЛАЙДОВ готовой карусели T2. Оценивай честно и строго, без лести!
+                dima_prompt = f"""Ты — Дима, строгий арт-директор и верстальщик для {brand_name}. Перед тобой все {total_s} слайдов карусели T2. Ты оцениваешь их НЕЗАВИСИМО от других агентов.
+Проверь каждый слайд (1..{total_s}): баланс вёрстки, читаемость логотипа, шрифт, обрезки текста, висячие переносы, контраст и safe zones Instagram/TikTok.
+
+Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{{
+  "score": 7.5,
+  "comment": "1–2 конкретных предложения на русском с точными номерами слайдов, если есть косяки вёрстки/safe zones"
+}}"""
+
+                vitya_prompt = f"""Ты — Витя, обычный живой зритель в Instagram/TikTok. Перед тобой {total_s} слайдов карусели. Ты НЕ видишь черновики и мнения других агентов.
+Честно: остановишь ли скролл на обложке, пролистаешь ли все {total_s} слайдов до конца и нажмёшь ли «Сохранить», или пролистаешь мимо и почему?
+
+Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{{
+  "score": 7.2,
+  "comment": "1–2 честных предложения на русском от первого лица про желание листать и сохранить"
+}}"""
+
+                izyum_prompt = f"""Ты — Изюм, жёсткий шеф-редактор {brand_name} (язык контента: {lang_name}). Ты оцениваешь все {total_s} слайдов НЕЗАВИСИМО от других агентов.
+Проверь каждый слайд на воду, банальности, опечатки, суржик/русизмы, пропущенные тире и плотность пользы.
 
 ДАННЫЕ СЛАЙДОВ:
 {slides_dump}
 
-РОЛИ АГЕНТОВ:
-- Дима (дизайн и вёрстка): проверь каждый слайд (1..{total_s}) на баланс, видимость логотипа, переносы, обрезки текста, контраст и safe zones Instagram/TikTok.
-- Витя (холодный зритель): честно — пролистаешь все {total_s} слайдов и сохранишь, или пролистаешь мимо?
-- Изюм (редактор): проверь текст каждого слайда на воду, опечатки, суржик/русизмы, тире и силу формулировок на {lang_name}.
-
-КРИТИЧЕСКОЕ ПРАВИЛО ЯЗЫКА:
-Поля "dima", "vitya", "izyum", "fix_summary" ОБЯЗАНЫ быть СТРОГО НА РУССКОМ ЯЗЫКЕ!
-Тексты внутри fix_plan.slide_fixes (headline, body) — СТРОГО на литературном {lang_name}.
-
+Поля comment и fix_summary пиши СТРОГО НА РУССКОМ. Тексты в slide_fixes (headline, body) — СТРОГО на литературном {lang_name}.
+Для slide_no=1: headline=title, body=hook. Для slide_no={total_s}: headline=viewer_value, body=research_basis.
 Верни ТОЛЬКО валидный JSON:
 {{
-  "score": 7.5,
-  "dima": "1–2 конкретных предложения на русском с точными номерами слайдов, если есть косяки вёрстки/safe zones",
-  "vitya": "1–2 честных предложения на русском про желание листать и сохранить",
-  "izyum": "1–2 конкретных предложения на русском про опечатки, воду и номера слайдов для усиления",
-  "fix_summary": "Краткий конкретный план правок в 1 строку на русском (пустая строка только если score >= 8.8 и правок нет)",
-  "fix_plan": {{
-    "slide_fixes": [
-      {{"slide_no": 3, "headline": "Усиленный короткий заголовок на {lang_name}", "body": "Плотный конкретный текст на {lang_name}"}}
-    ]
-  }}
-}}
-Правила fix_plan:
-- Добавляй в slide_fixes ТОЛЬКО те слайды, которые реально нужно поправить ([] если все чистые).
-- Для slide_no=1 (обложка): headline=title, body=hook. Для slide_no={total_s} (финал): headline=viewer_value, body=research_basis."""
+  "score": 7.4,
+  "comment": "1–2 конкретных предложения на русском про текст, воду, опечатки и номера слайдов для усиления",
+  "fix_summary": "Краткий план текстовых правок в 1 строку на русском (пустая строка если всё чисто)",
+  "slide_fixes": [
+    {{"slide_no": 3, "headline": "Короткий сильный заголовок на {lang_name}", "body": "Плотный конкретный текст на {lang_name}"}}
+  ]
+}}"""
 
-            parts.append({"text": prompt})
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                f_dima = pool.submit(_call_single_reviewer, api_key, media_parts, dima_prompt, "dima")
+                f_vitya = pool.submit(_call_single_reviewer, api_key, media_parts, vitya_prompt, "vitya")
+                f_izyum = pool.submit(_call_single_reviewer, api_key, media_parts, izyum_prompt, "izyum")
+                res_dima = f_dima.result()
+                res_vitya = f_vitya.result()
+                res_izyum = f_izyum.result()
 
-            for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
-                body = {
-                    "contents": [{"role": "user", "parts": parts}],
-                    "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"},
-                }
-                req = urllib.request.Request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
-                    data=json.dumps(body).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
+            scores: list[float] = []
+            for r in (res_dima, res_vitya, res_izyum):
                 try:
-                    with urllib.request.urlopen(req, timeout=60) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                    txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
-                    txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
-                    parsed = json.loads(txt)
-                    if isinstance(parsed, dict) and parsed.get("score"):
-                        parsed["full_media_reviewed"] = full_media_reviewed
-                        parsed["slides_reviewed"] = len(media_paths) if not is_video else 0
-                        return parsed
-                except Exception as exc:
-                    print(f"[critic] review_rendered_preview {m} warn: {exc}", flush=True)
-                    continue
+                    if r.get("score") is not None:
+                        scores.append(float(r["score"]))
+                except Exception:
+                    pass
+            if not scores:
+                return {}
+
+            avg_score = round(sum(scores) / len(scores), 1)
+            fix_plan: dict[str, Any] = {}
+            if is_video and isinstance(res_dima.get("fix_plan"), dict):
+                fix_plan = res_dima["fix_plan"]
+            elif not is_video:
+                s_fixes = list(res_izyum.get("slide_fixes") or [])
+                if s_fixes:
+                    fix_plan = {"slide_fixes": s_fixes}
+
+            fix_summary = str(
+                (res_dima.get("fix_summary") if is_video else res_izyum.get("fix_summary")) or ""
+            ).strip()
+
+            return {
+                "score": avg_score,
+                "independent_agents": True,
+                "dima_score": round(float(res_dima["score"]), 1) if res_dima.get("score") is not None else None,
+                "vitya_score": round(float(res_vitya["score"]), 1) if res_vitya.get("score") is not None else None,
+                "izyum_score": round(float(res_izyum["score"]), 1) if res_izyum.get("score") is not None else None,
+                "dima": str(res_dima.get("comment") or "").strip(),
+                "vitya": str(res_vitya.get("comment") or "").strip(),
+                "izyum": str(res_izyum.get("comment") or "").strip(),
+                "fix_summary": fix_summary,
+                "fix_plan": fix_plan,
+                "full_media_reviewed": full_media_reviewed,
+                "slides_reviewed": len(media_paths) if not is_video else 0,
+            }
     except Exception as exc:
         print(f"[critic] review_rendered_preview failed: {exc}", flush=True)
     finally:

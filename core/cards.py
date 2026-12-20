@@ -45,7 +45,39 @@ CARD_BG = (23, 25, 30)       # #17191E
 CARD_BORDER = (52, 48, 42)   # subtle warm graphite border
 
 
+def _find_custom_brand_font(bold: bool) -> str | None:
+    """Finds brand-downloaded TTF/OTF fonts in ~/.local/share/fonts or /tmp/medialoop_fonts."""
+    dirs = [Path.home() / ".local" / "share" / "fonts", Path("/tmp/medialoop_fonts")]
+    files: list[Path] = []
+    for d in dirs:
+        if d.is_dir():
+            for ext in ("*.ttf", "*.otf", "*.TTF", "*.OTF"):
+                files.extend(sorted(d.glob(ext)))
+    if not files:
+        return None
+    if bold:
+        priority = ("extrabold", "bold", "semibold", "black", "heavy")
+    else:
+        priority = ("regular", "medium", "book", "normal", "light")
+    for kw in priority:
+        for f in files:
+            name = f.stem.lower()
+            if kw in name and "italic" not in name:
+                return str(f)
+    # Fallback to first non-italic font if weights are named differently
+    for f in files:
+        if "italic" not in f.stem.lower():
+            return str(f)
+    return str(files[0])
+
+
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    custom = _find_custom_brand_font(bold=bold)
+    if custom:
+        try:
+            return ImageFont.truetype(custom, size)
+        except Exception:
+            pass
     candidates = FONT_BOLD_CANDIDATES if bold else FONT_REG_CANDIDATES
     for path in candidates:
         if Path(path).is_file():

@@ -31,6 +31,22 @@ def _escape_ass_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").strip()
 
 
+def _detect_subtitle_font() -> str:
+    """Uses installed brand font (e.g. Montserrat) for ASS captions/watermark when present, else DejaVu Sans."""
+    font_dirs = [Path.home() / ".local" / "share" / "fonts", Path("/tmp/medialoop_fonts")]
+    for d in font_dirs:
+        if d.is_dir():
+            for f in sorted(d.glob("*")):
+                if f.suffix.lower() in (".ttf", ".otf"):
+                    stem = f.stem
+                    if "montserrat" in stem.lower():
+                        return "Montserrat"
+                    base = stem.split("-")[0].split("_")[0].strip()
+                    if base and len(base) >= 3:
+                        return base
+    return "DejaVu Sans"
+
+
 def build_interactive_ass(
     ass_path: Path,
     brand_label: str,
@@ -38,7 +54,8 @@ def build_interactive_ass(
     total_duration: float,
 ) -> None:
     """Creates 1080x1920 safe-zone ASS file with live word-by-word highlight (76px, WrapStyle 0)."""
-    header = """[Script Info]
+    sub_font = _detect_subtitle_font()
+    header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -47,8 +64,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,DejaVu Sans,76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
-Style: BrandMark,DejaVu Sans,34,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,72,72,185,1
+Style: Caption,{sub_font},76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
+Style: BrandMark,{sub_font},34,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,72,72,185,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
