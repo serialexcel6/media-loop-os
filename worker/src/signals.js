@@ -116,21 +116,6 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
   const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
   const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
-  let councilDirectivesBlock = "";
-  try {
-    const stratRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`weekly_strategy:${profile.slug}`).first();
-    if (stratRow?.value) {
-      const strat = JSON.parse(stratRow.value);
-      const dirs = Array.isArray(strat?.next_week_directives)
-        ? strat.next_week_directives.map((d) => String(d || "").trim()).filter(Boolean).slice(0, 4)
-        : [];
-      if (dirs.length) {
-        councilDirectivesBlock =
-          "LATEST AI COUNCIL EDITORIAL GUIDANCE (creative angle only — NEVER override T1-T5 format/duration rules):\n" +
-          dirs.map((d) => `- ${d}`).join("\n");
-      }
-    }
-  } catch {}
   const todaySlot = getTodayConveyorHint();
   const calPlan = await getUpcomingCalendarGaps(env, profile.slug, clamped, 14).catch(() => ({
     horizonDays: 14,
@@ -184,7 +169,6 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     "",
     analyticsBlock,
     compBlock ? `\n${compBlock}` : "",
-    councilDirectivesBlock ? `\n${councilDirectivesBlock}` : "",
     "",
     calendarGapsBlock,
     "FORMAT TAXONOMY: T1 = static PNG or 9s card (Stories/Telegram/X); T2 = carousel (IG/TikTok Photo/X); T3 = short filler video (20-25s); T4 = daily voiced video (36-46s); T5 = flagship video (1x/2wk, reusable asset donor).",
@@ -210,10 +194,9 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
 
   // Worker ctx.waitUntil() has a 30s hard limit: use fast Flash models with tight timeouts
   const attempts = [
-    { model: "gemini-3.8-flash", useSearch: true, timeoutMs: 10000 },
-    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 7000 },
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 6000 },
-    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 5000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 11000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 11000 },
+    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 6000 },
   ];
   const attemptErrors = [];
 

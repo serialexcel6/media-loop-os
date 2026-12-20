@@ -1,11 +1,9 @@
 # MediaLoop OS — Current State
 
-**Version:** `v4.9.9` (2026-12-20)
-**Active Focus:** Complete system wiring ("Связывание всех узлов"), retired `gemini-2.5-flash-lite` HTTP 404 fix, breakout spam/channel-dedup filter, canonical `T1–T5` taxonomy.
+**Version:** `v4.9.10` (2026-12-20)
+**Active Focus:** Signals/Pitch fast JSON timeouts (eliminating 429 Search & 5–6s aborts), Council `breakout_opportunities` surfaced in Telegram & Drive, Council anti-hallucination & `T1–T5` guardrail.
 
-## Changes in `v4.9.9`
-- **Signals & Pitch 404 Fix (`worker/src/signals.js`, `worker/src/pitch.js`, `core/*.py`):** Removed deprecated `gemini-2.5-flash-lite` (HTTP 404), fixed `AbortSignal.timeout(timeoutMs)` in `pitch.js`, added `gemini-3.8-flash` non-search fallback inside 30s Worker budget, and report all attempt errors compactly.
-- **Breakout Hunter Spam Filter (`core/strategist.py`):** Filters hashtag-spam titles (`>=50%` hashtags or `<3` real words) and enforces max **1 video per channel** so no spammer can monopolize breakouts.
-- **BrandKnowledge & Critic Wiring (`core/brand_loader.py`, `core/critic.py`, `core/pipeline.py`):** Added `@property` getters (`tone`, `forbidden_phrases`, `forbidden_topics`, `niche`, `editorial_persona`, `hook_style`, `council_agents`, `council_directives`); passed `tier` into `critique_and_refine_script()` with `T1`/`T2` gold-highlight preservation.
-- **AI Council Feedback Loop (`worker/src/index.js`, `worker/src/signals.js`, `core/brain.py`):** Feeds latest `next_week_directives` as editorial guidance (never overriding hard `T1–T5` rules).
-- **100% Brand-Agnostic & Canonical Taxonomy (`core/*.py`, `worker/src/queue.js`, `brands/channel-01-uk/`):** Removed remaining hardcoded `psychology` leaks, updated `voice.md` (`Algenib`), updated `formats.md` (`T1–T5` + future `F1–F5`), removed outdated `Minimize T1` prompt line, upgraded `queue.js` format mapping.
+## Changes in `v4.9.10`
+- **`worker/src/signals.js` & `worker/src/pitch.js`:** Dropped Search-grounded `gemini-3.8-flash+s` (was hitting HTTP 429), set realistic timeouts within Worker 30s limit (`gemini-flash-latest` 11s → `gemini-3.5-flash-lite` 11s → `gemini-3.8-flash` 6s), removed duplicate Council directives block in `signals.js`.
+- **`worker/src/analytics.js`:** Softened `DEEP AI STRATEGIST DIRECTIVES (FOLLOW STRICTLY THIS WEEK)` to `AI COUNCIL EDITORIAL GUIDANCE` so Council brainstorms never override hard `T1–T5` format/duration rules.
+- **`core/strategist.py`:** Surfaces `🚀 Идеи из малых прорывов` (`breakout_opportunities`) in both Telegram Council summary and Drive `council_debate_*.md` report; added explicit rule forbidding fabricated code bugs and `T1–T5` duration overrides.

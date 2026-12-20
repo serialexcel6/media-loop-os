@@ -425,7 +425,7 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
     const exps = Array.isArray(strat.audience_experiments) ? strat.audience_experiments : [];
     const opps = Array.isArray(strat.breakout_opportunities) ? strat.breakout_opportunities : [];
     if (dirs.length || exps.length || opps.length) {
-      blocks.push("DEEP AI STRATEGIST DIRECTIVES (FOLLOW STRICTLY THIS WEEK):");
+      blocks.push("AI COUNCIL EDITORIAL GUIDANCE (creative angle only — NEVER override T1-T5 format/duration rules or invent technical bugs):");
       for (const d of dirs.slice(0, 5)) blocks.push(`- Directive: ${d}`);
       for (const e of exps.slice(0, 3)) {
         blocks.push(`- Audience A/B Test [${e.segment || ""} | ${e.format || ""}]: ${e.hypothesis || ""}`);

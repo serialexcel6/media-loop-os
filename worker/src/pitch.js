@@ -123,10 +123,9 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   ].join("\n");
 
   const attempts = [
-    { model: "gemini-3.8-flash", useSearch: true, timeoutMs: 10000 },
-    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 7000 },
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 6000 },
-    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 5000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 11000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 11000 },
+    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 6000 },
   ];
   const attemptErrors = [];
 

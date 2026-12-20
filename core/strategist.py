@@ -534,6 +534,10 @@ Propose a sharp 48-hour growth plan (including Female/Male/Universal audience A/
 LIVE DATA & TOOL OUTPUTS:
 {json.dumps(data_snapshot, ensure_ascii=False)}
 
+HARD RULES:
+- NEVER fabricate technical code bugs, broken databases, or imaginary deduplicators — focus strictly on content, hooks, retention, and audience strategy.
+- NEVER override the brand's canonical T1-T5 duration/format grid (T1=card/9s, T2=carousel, T3=20-25s, T4=36-46s, T5=flagship 1x/2wk).
+
 Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's language):
 {{
   "thesis": "2-sentence core growth thesis grounded in numbers",
@@ -607,7 +611,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
   "winning_patterns": ["pattern 1", "pattern 2", "pattern 3"],
   "avoid_patterns": ["avoid 1", "avoid 2"],
   "audience_experiments": [
-    {{"segment": "Женская / Мужская / Универсальная", "format": "Reels/Shorts/Carousel", "hypothesis": "...", "success_metric": "..."}}
+    {{"segment": "Женская / Мужская / Универсальная", "format": "T1/T2/T3/T4/T5", "hypothesis": "...", "success_metric": "..."}}
   ],
   "breakout_opportunities": [
     {{"source_title": "...", "why_it_exploded": "...", "our_angle": "..."}}
@@ -658,6 +662,12 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                 f"- **{vw_name}:** {challenge.get('viewer_reaction', '')}",
                 f"- **{pr_name}:** {challenge.get('producer_packaging', '')}",
                 "",
+                "## Micro-Channel Breakout Opportunities",
+                *[
+                    f"- **{o.get('source_title', '')}** — Why: {o.get('why_it_exploded', '')} | Our angle: {o.get('our_angle', '')}"
+                    for o in (consensus.get("breakout_opportunities") or [])
+                ],
+                "",
                 "## Agreed Audience A/B Experiments",
                 *[
                     f"- **{e.get('segment', '')}** ({e.get('format', '')}): {e.get('hypothesis', '')} — KPI: {e.get('success_metric', '')}"
@@ -704,6 +714,16 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                 + "\n".join(
                     f"• <b>{_esc(e.get('segment', ''))}</b> ({_esc(e.get('format', ''))}): {_esc(e.get('hypothesis', ''))}"
                     for e in exps[:3]
+                )
+            )
+        opps = consensus.get("breakout_opportunities") or []
+        if opps:
+            blocks.append(
+                "\n<b>🚀 Идеи из малых прорывов:</b>\n"
+                + "\n".join(
+                    f"• <b>{_esc(o.get('source_title', '')[:60])}</b> — {_esc(o.get('our_angle', ''))}"
+                    for o in opps[:3]
+                    if o.get("our_angle") or o.get("source_title")
                 )
             )
         dirs = consensus.get("next_week_directives") or []
