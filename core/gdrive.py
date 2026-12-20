@@ -467,8 +467,14 @@ def pick_and_download_drive_music(
         print("[gdrive] No music tracks found in PROJECTS/<brand>/04-MUSIC/ or _SYSTEM/shared-music/ yet.", flush=True)
         return None, ""
 
-    filtered = [c for c in candidates if Path(str(c["name"])).stem != exclude_name] if exclude_name else candidates
-    chosen = random.choice(filtered or candidates)
+    _VOCAL_BLOCK = ("neffex", "vocal", "lyrics", "lyric", "rap", "hip-hop", "hiphop", "feat", "ft.", "singer", "pop", "rock", "trap")
+    instrumental = [
+        c for c in candidates
+        if not any(kw in str(c.get("name", "")).lower() for kw in _VOCAL_BLOCK)
+    ]
+    pool = instrumental or candidates
+    filtered = [c for c in pool if Path(str(c["name"])).stem != exclude_name] if exclude_name else pool
+    chosen = random.choice(filtered or pool)
     name = str(chosen["name"])
     dest_path = dest_dir / sanitize_filename(name, fallback="bg_music.mp3")
     if not dest_path.suffix:

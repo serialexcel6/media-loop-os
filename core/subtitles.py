@@ -1,12 +1,16 @@
-"""Word-level subtitle alignment via faster-whisper (small/base) with fuzzy narration snapping & silence-aware fallback."""
+"""Word-level subtitle alignment via faster-whisper (base/tiny) + Gemini Audio Alignment + FFmpeg silence fallback."""
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import difflib
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import urllib.request
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,6 @@ def _normalize_whisper_lang(language: str) -> str | None:
         return None
     if raw in _LANG_MAP:
         return _LANG_MAP[raw]
-    # Handle BCP-47 like "uk-UA", "en-US", "pt-BR"
     base = re.split(r"[-_\s]", raw)[0]
     if base in _LANG_MAP:
         return _LANG_MAP[base]
@@ -105,11 +108,7 @@ def _snap_to_narration(
     narration_text: str,
     total_duration: float,
 ) -> list[WordTiming] | None:
-    """Aligns Whisper timings onto exact ground-truth narration_text words (exact + fuzzy anchor matching).
-
-    Eliminates end-of-audio Whisper hallucinations and guarantees exact Ukrainian spelling,
-    hyphens, apostrophes, and punctuation while preserving true acoustic word timestamps.
-    """
+    """Aligns Whisper timings onto exact ground-truth narration_text words (exact + fuzzy anchor matching)."""
     ref_words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
     if not ref_words or not whisper_words:
         return None
@@ -126,7 +125,6 @@ def _snap_to_narration(
     matched_hyp_idx: list[int | None] = [None] * len(ref_words)
     matched_count = 0
 
-    # Pass 1: exact normalized matches via SequenceMatcher
     for block in matcher.get_matching_blocks():
         for k in range(block.size):
             r_idx = block.a + k
@@ -140,7 +138,6 @@ def _snap_to_narration(
             matched_hyp_idx[r_idx] = h_idx
             matched_count += 1
 
-    # Pass 2: fuzzy anchor match inside unmatched gaps (handles Ukrainian inflections / compound splits)
     n_ref = len(ref_words)
     n_hyp = len(clean_hyp)
     i = 0
@@ -169,7 +166,7 @@ def _snap_to_narration(
                 if ratio > best_ratio:
                     best_ratio = ratio
                     best_h = h_idx
-            if best_h >= 0 and best_ratio >= 0.62:
+            if best_h >= 0 and best_ratio >= 0.60:
                 hw = clean_hyp[best_h]
                 matched_slots[r_idx] = WordTiming(
                     text=ref_words[r_idx],
@@ -181,10 +178,9 @@ def _snap_to_narration(
                 h_cursor = best_h + 1
         i = j
 
-    if matched_count < max(2, int(len(ref_words) * 0.32)):
+    if matched_count < max(2, int(len(ref_words) * 0.30)):
         return None
 
-    # Pass 3: fill remaining unmatched gaps smoothly between neighboring matched anchors
     i = 0
     while i < n_ref:
         if matched_slots[i] is not None:
@@ -216,7 +212,6 @@ def _snap_to_narration(
             cursor = end
         i = j
 
-    # Final strict monotonicity pass so no two words ever overlap or exceed total_duration
     result: list[WordTiming] = []
     for idx, item in enumerate(matched_slots):
         assert item is not None
@@ -232,8 +227,107 @@ def _snap_to_narration(
     return result
 
 
+def _gemini_audio_align(
+    audio_wav: Path,
+    narration_text: str,
+    total_duration: float,
+) -> list[WordTiming] | None:
+    """Layer-2 acoustic alignment: sends the compact WAV inline to Gemini Flash to get exact word/phrase timestamps."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or not audio_wav.is_file() or audio_wav.stat().st_size > 15_000_000:
+        return None
+
+    ref_words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
+    if len(ref_words) < 3:
+        return None
+
+    # Build numbered word list so Gemini aligns EVERY exact word (or short phrase) to real audio seconds
+    indexed_words = " ".join(f"[{i}]{w}" for i, w in enumerate(ref_words))
+    prompt = (
+        f"Listen carefully to this {total_duration:.2f}s voiceover audio and return exact acoustic start and end "
+        f"timestamps (in seconds, float with 2 decimals) for every spoken word in the transcript below.\n"
+        f"TRANSCRIPT ({len(ref_words)} words): {indexed_words}\n"
+        f'Return ONLY valid JSON: {{"words": [{{"i": 0, "s": 0.12, "e": 0.38}}, ...]}} '
+        f"covering indices 0..{len(ref_words) - 1} in strictly increasing time order."
+    )
+
+    try:
+        b64_wav = base64.b64encode(audio_wav.read_bytes()).decode("ascii")
+        parts = [
+            {"inline_data": {"mime_type": "audio/wav", "data": b64_wav}},
+            {"text": prompt},
+        ]
+        for model in ("gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+            body = {
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+            }
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=55) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+                txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
+                parsed = json.loads(txt)
+                items = parsed.get("words") if isinstance(parsed, dict) else None
+                if not isinstance(items, list) or len(items) < max(3, int(len(ref_words) * 0.6)):
+                    continue
+
+                slots: list[WordTiming | None] = [None] * len(ref_words)
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    idx = int(it.get("i", -1))
+                    if 0 <= idx < len(ref_words):
+                        s = max(0.0, min(float(it.get("s", 0.0)), total_duration))
+                        e = max(s + 0.05, min(float(it.get("e", s + 0.2)), total_duration))
+                        slots[idx] = WordTiming(text=ref_words[idx], start=s, end=e)
+
+                # Fill any minor gaps smoothly
+                n = len(ref_words)
+                i = 0
+                while i < n:
+                    if slots[i] is not None:
+                        i += 1
+                        continue
+                    j = i
+                    while j < n and slots[j] is None:
+                        j += 1
+                    prev_e = slots[i - 1].end if i > 0 and slots[i - 1] is not None else 0.05
+                    nxt_s = slots[j].start if j < n and slots[j] is not None else total_duration
+                    span = max(0.06 * (j - i), nxt_s - prev_e)
+                    cur = prev_e
+                    for k in range(i, j):
+                        d = span / (j - i)
+                        slots[k] = WordTiming(text=ref_words[k], start=cur, end=max(cur + 0.05, cur + d))
+                        cur += d
+                    i = j
+
+                result: list[WordTiming] = []
+                for idx, item in enumerate(slots):
+                    assert item is not None
+                    s = max(0.0, min(item.start, total_duration))
+                    if result and s < result[-1].end:
+                        s = result[-1].end
+                    e = max(s + 0.04, min(item.end, total_duration))
+                    result.append(WordTiming(text=item.text, start=s, end=e))
+                print(f"[subtitles] Gemini Audio ({model}) aligned {len(result)} words.", flush=True)
+                return result
+            except Exception as exc:
+                print(f"[subtitles] Gemini Audio alignment ({model}) warn: {exc}", flush=True)
+                continue
+    except Exception as exc:
+        print(f"[subtitles] Gemini Audio alignment error: {exc}", flush=True)
+    return None
+
+
 def _detect_speech_segments(audio_wav: Path, total_duration: float) -> list[tuple[float, float]]:
-    """Uses FFmpeg silencedetect to find actual voiced intervals in the WAV (zero-dependency fallback)."""
+    """Uses FFmpeg silencedetect to find actual voiced intervals in the WAV."""
     try:
         proc = subprocess.run(
             [
@@ -283,7 +377,6 @@ def _silence_aligned_word_timings(
     narration_text: str,
     total_duration: float,
 ) -> list[WordTiming] | None:
-    """Distributes words strictly across actual voiced speech intervals detected by FFmpeg."""
     words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
     if not words:
         return None
@@ -305,7 +398,6 @@ def _silence_aligned_word_timings(
         weights.append(max(2.0, float(len(w))) + pause)
     total_w = sum(weights)
 
-    # Map cumulative word weights onto piecewise speech timeline (skipping silences!)
     def _speech_pos_to_real_time(pos: float) -> float:
         acc = 0.0
         for s, e in segments:
@@ -393,8 +485,7 @@ def align_words(
     total_duration: float,
     allow_whisper: bool = True,
 ) -> tuple[list[WordTiming], str]:
-    """Returns (word_timings, method_used). Uses faster-whisper (small->base) snapped to narration_text,
-    with FFmpeg silence-aligned fallback before proportional."""
+    """Returns (word_timings, method_used): faster-whisper (base->tiny) -> Gemini Audio -> silence-aligned -> proportional."""
     if allow_whisper:
         try:
             from faster_whisper import WhisperModel  # type: ignore
@@ -402,7 +493,8 @@ def align_words(
             lang_code = _normalize_whisper_lang(language)
             raw_aligned: list[WordTiming] = []
             used_model = ""
-            for model_size in ("small", "base"):
+            # Lightweight models first (140MB base, 75MB tiny) for fast reliable GitHub Actions execution
+            for model_size in ("base", "tiny"):
                 try:
                     print(
                         f"[subtitles] Aligning words with faster-whisper ({model_size}, lang={lang_code or 'auto'})...",
@@ -410,17 +502,15 @@ def align_words(
                     )
                     model = WhisperModel(model_size, device="cpu", compute_type="int8")
                     try:
-                        raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=True)
-                    except Exception as vad_exc:
-                        print(f"[subtitles] Whisper VAD error ({vad_exc}); retrying without VAD...", flush=True)
-                        raw_aligned = []
-                    if len(raw_aligned) < 3:
                         raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=False)
+                    except Exception as no_vad_exc:
+                        print(f"[subtitles] Whisper {model_size} error: {no_vad_exc}", flush=True)
+                        raw_aligned = []
                     if len(raw_aligned) >= 3:
                         used_model = model_size
                         break
                 except Exception as m_exc:
-                    print(f"[subtitles] Whisper {model_size} failed ({m_exc}); trying next...", flush=True)
+                    print(f"[subtitles] Whisper {model_size} init/run failed ({m_exc}); trying next...", flush=True)
                     continue
 
             if len(raw_aligned) >= 3:
@@ -435,9 +525,14 @@ def align_words(
                 if len(merged) >= 3:
                     print(f"[subtitles] Whisper ({used_model}) aligned {len(merged)} merged words.", flush=True)
                     return merged, f"whisper-{used_model}"
-            print("[subtitles] Whisper returned too few words; trying silence-aligned fallback.", flush=True)
+            print("[subtitles] Whisper returned too few words; trying Gemini Audio alignment.", flush=True)
         except Exception as exc:
-            print(f"[subtitles] faster-whisper unavailable ({exc}); trying silence-aligned fallback.", flush=True)
+            print(f"[subtitles] faster-whisper unavailable ({exc}); trying Gemini Audio alignment.", flush=True)
+
+        # Layer 2: Gemini Audio acoustic alignment (zero local model dependency!)
+        gemini_aligned = _gemini_audio_align(audio_wav, narration_text, total_duration)
+        if gemini_aligned:
+            return gemini_aligned, "gemini-aligned"
 
     silence_aligned = _silence_aligned_word_timings(audio_wav, narration_text, total_duration)
     if silence_aligned:

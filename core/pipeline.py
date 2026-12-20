@@ -793,7 +793,7 @@ def _ensure_full_script(
 
     # Check if we already have a complete script with beats (not just a lightweight Worker pitch)
     min_beats = 8 if tier in ("t4", "t5") else 3
-    min_words = 85 if tier == "t5" else (65 if tier == "t4" else 20)
+    min_words = 85 if tier == "t5" else (58 if tier == "t4" else 20)
     existing_beats = existing_script.get("beats") if isinstance(existing_script, dict) else None
     existing_wc = len(" ".join(str(b.get("narration", "")) for b in (existing_beats or [])).split())
     needs_bible = tier == "t5" and not isinstance((existing_script or {}).get("visual_bible"), dict)
@@ -955,11 +955,8 @@ def main() -> int:
                     )
             except Exception as exc:
                 print(f"[pipeline] T1 Drive music warning: {exc}", flush=True)
-            try:
-                imgs = generate_scene_images(script, out_dir / "t1_bg", max_scenes=1)
-                bg_image = imgs[0] if imgs else None
-            except Exception as exc:
-                print(f"[pipeline] T1 backdrop warning (using gradient): {exc}", flush=True)
+            # Pure matte obsidian editorial style (zero AI backdrop clutter)
+            bg_image = None
 
         from core.cards import render_t1_editorial_card
         card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=bg_image, brand_label=brand.display_name)
@@ -1011,12 +1008,7 @@ def main() -> int:
     # TIER T2: 5-7 slide Carousel (TG native album + Drive folder for TikTok/IG; skips YouTube)
     if tier == "t2":
         bg_image: Path | None = None
-        if not args.dry_run:
-            try:
-                imgs = generate_scene_images(script, out_dir / "t2_bg", max_scenes=1)
-                bg_image = imgs[0] if imgs else None
-            except Exception as exc:
-                print(f"[pipeline] T2 cover backdrop warning (using gradient): {exc}", flush=True)
+        bg_image = None
 
         from core.cards import render_t2_carousel
         slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image, brand_label=brand.display_name)
@@ -1090,7 +1082,7 @@ def main() -> int:
             print(f"[pipeline] T5 downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
         else:
             try:
-                max_sc = 9 if tier == "t4" else 4
+                max_sc = min(12, max(9, len(script.get("beats") or []))) if tier == "t4" else 4
                 scene_media = generate_scene_images(script, out_dir / "scenes", max_scenes=max_sc)
             except Exception as exc:
                 print(f"[pipeline] Visual generation warning (continuing): {exc}", flush=True)

@@ -1,11 +1,11 @@
-"""Editorial Card & Carousel Renderer (T1 & T2) using Pillow with clean Cyrillic typography.
+"""Editorial Card & Carousel Renderer (T1 & T2) using Pillow with Swiss-minimalist Cyrillic typography.
 
-Brand-agnostic design system:
-- Matte graphite canvas (#101113 -> #15171A), pure white (#FFFFFF), muted gold (#D4B483)
-- Supports brand-downloaded Montserrat fonts (falls back to DejaVu/Noto/Liberation)
-- Top-left brand mark + top-right slide counter inside universal safe zone
-- Automatic muted-gold keyword highlighting inside body copy
-- Bottom navigation lifted into universal IG/TikTok safe zone
+Brand-agnostic design system (matches pure editorial poster standard):
+- Pure matte obsidian canvas (#0E0F11), pure white (#FFFFFF), muted gold (#D4B483)
+- Zero AI background clutter, zero card boxes/borders on T1 — pure typographic hierarchy
+- Supports brand-downloaded Montserrat fonts from ~/.local/share/fonts (falls back to DejaVu/Noto/Liberation)
+- Inline **gold bold** phrase highlighting inside flowing paragraphs + dynamic auto-fit (NEVER clips text!)
+- Universal IG/TikTok/Shorts safe zones (right 165px clear, bottom clear)
 """
 
 from __future__ import annotations
@@ -34,15 +34,24 @@ FONT_REG_CANDIDATES = (
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 )
 
-# Matte Graphite + Pure White + Muted Gold editorial palette
-BG_TOP = (16, 17, 19)        # #101113
-BG_BOTTOM = (21, 23, 27)     # #15171B
+# Matte Obsidian + Pure White + Muted Gold editorial palette (1:1 editorial standard)
+BG_SOLID = (14, 15, 17)      # #0E0F11
+BG_TOP = (14, 15, 17)        # #0E0F11
+BG_BOTTOM = (18, 20, 23)     # #121417
 WHITE = (255, 255, 255)      # #FFFFFF
+BODY_TEXT = (232, 234, 238)  # #E8EAEE
 GOLD = (212, 180, 131)       # #D4B483
-MUTED = (188, 192, 198)      # #BCC0C6
-SUBTLE = (130, 136, 146)     # #828892
-CARD_BG = (23, 25, 30)       # #17191E
-CARD_BORDER = (52, 48, 42)   # subtle warm graphite border
+MUTED = (182, 186, 194)      # #B6BAC2
+SUBTLE = (126, 132, 142)     # #7E848E
+CARD_BG = (21, 23, 27)       # #15171B
+CARD_BORDER = (52, 48, 42)
+
+_SHORT_UNBREAKABLE = {
+    "в", "у", "з", "із", "зі", "і", "й", "та", "а", "на", "до", "від", "про", "по", "не", "ні",
+    "що", "як", "чи", "це", "ти", "ви", "ми", "він", "вона", "вони", "їх", "її", "його",
+    "к", "о", "с", "из", "от", "за", "для", "без", "при", "под", "над", "об", "или", "но",
+    "a", "an", "in", "on", "at", "to", "of", "by", "or", "is", "as", "be",
+}
 
 
 def _find_custom_brand_font(bold: bool) -> str | None:
@@ -55,16 +64,12 @@ def _find_custom_brand_font(bold: bool) -> str | None:
                 files.extend(sorted(d.glob(ext)))
     if not files:
         return None
-    if bold:
-        priority = ("extrabold", "bold", "semibold", "black", "heavy")
-    else:
-        priority = ("regular", "medium", "book", "normal", "light")
+    priority = ("extrabold", "bold", "semibold", "black", "heavy") if bold else ("regular", "medium", "book", "normal", "light")
     for kw in priority:
         for f in files:
             name = f.stem.lower()
             if kw in name and "italic" not in name:
                 return str(f)
-    # Fallback to first non-italic font if weights are named differently
     for f in files:
         if "italic" not in f.stem.lower():
             return str(f)
@@ -85,121 +90,162 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
                 return ImageFont.truetype(path, size)
             except Exception:
                 continue
-    for root in (Path("/tmp"), Path("/usr/share/fonts/truetype"), Path("/usr/share/fonts")):
-        if root.is_dir():
-            pattern = "*Bold*.ttf" if bold else "*.ttf"
-            for found in root.rglob(pattern):
-                if any(k in found.name.lower() for k in ("montserrat", "dejavu", "liberation", "notosans-")):
-                    try:
-                        return ImageFont.truetype(str(found), size)
-                    except Exception:
-                        continue
     return ImageFont.load_default()
 
 
-_ORPHAN_TAIL = {
-    "в", "у", "і", "й", "з", "із", "зі", "до", "на", "по", "за", "та", "чи", "не", "ні", "як", "що", "це", "де", "від",
-    "a", "an", "to", "in", "of", "on", "at", "by", "or", "is",
-}
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font: Any) -> int:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return int(bbox[2] - bbox[0])
 
 
-def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: int, break_after_colon: bool = False) -> list[str]:
-    raw = str(text or "").strip()
+def _line_height(draw: ImageDraw.ImageDraw, font: Any) -> int:
+    bbox = draw.textbbox((0, 0), "ЙйЩр", font=font)
+    return int(bbox[3] - bbox[1])
+
+
+def _wrap_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: Any,
+    max_width: int,
+    max_lines: int = 8,
+    prefer_colon_break: bool = False,
+) -> list[str]:
+    """Typographic word-wrap avoiding orphan digits/prepositions."""
+    cleaned = re.sub(r"\s+", " ", str(text or "").strip())
+    if not cleaned:
+        return []
+
+    raw_words = cleaned.split(" ")
+    tokens: list[str] = []
+    i = 0
+    while i < len(raw_words):
+        w = raw_words[i]
+        if (w.isdigit() or w.lower().rstrip(".,:") in _SHORT_UNBREAKABLE) and i + 1 < len(raw_words):
+            cand = f"{w} {raw_words[i + 1]}"
+            if _text_width(draw, cand, font) <= max_width:
+                tokens.append(cand)
+                i += 2
+                continue
+        tokens.append(w)
+        i += 1
+
+    lines: list[str] = []
+    current = ""
+    for tok in tokens:
+        candidate = f"{current} {tok}".strip() if current else tok
+        if _text_width(draw, candidate, font) <= max_width:
+            current = candidate
+            if prefer_colon_break and tok.endswith(":") and len(current) >= 12:
+                lines.append(current)
+                current = ""
+        else:
+            if current:
+                lines.append(current)
+            current = tok
+    if current:
+        lines.append(current)
+
+    return lines[:max_lines] if max_lines > 0 else lines
+
+
+def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str, bool]]:
+    """Parses inline **bold gold** markers into (word, is_gold) tokens.
+
+    If no **...** markers exist and auto_highlight=True, highlights one strong 2-3 word phrase near the end.
+    """
+    raw = re.sub(r"\s+", " ", str(text or "").strip())
     if not raw:
         return []
-    # Typographic break right after ':' for titles (avoids 'TITLE: 3' / 'THINGS')
-    if break_after_colon and ":" in raw:
-        left, right = raw.split(":", 1)
-        left = left.strip() + ":"
-        right = right.strip()
-        if left and right:
-            return _wrap_text(draw, left, font, max_width, break_after_colon=False) + _wrap_text(
-                draw, right, font, max_width, break_after_colon=False
-            )
+
+    if "**" in raw:
+        tokens: list[tuple[str, bool]] = []
+        parts = re.split(r"(\*\*[^*]+\*\*)", raw)
+        for part in parts:
+            if not part:
+                continue
+            is_gold = part.startswith("**") and part.endswith("**") and len(part) > 4
+            inner = part[2:-2].strip() if is_gold else part.strip()
+            for w in inner.split():
+                tokens.append((w, is_gold))
+        return tokens
 
     words = raw.split()
-    if not words:
-        return []
-    lines: list[str] = []
-    cur = words[0]
-    for w in words[1:]:
-        test = f"{cur} {w}"
-        bbox = draw.textbbox((0, 0), test, font=font)
-        if (bbox[2] - bbox[0]) <= max_width:
-            cur = test
-        else:
-            lines.append(cur)
-            cur = w
-    lines.append(cur)
+    if not auto_highlight or len(words) < 6:
+        return [(w, False) for w in words]
 
-    # Anti-orphan pass: never leave a standalone digit or short preposition hanging at the end of a line
-    for i in range(len(lines) - 1):
-        parts = lines[i].split()
-        if len(parts) >= 2:
-            tail = parts[-1]
-            tail_clean = tail.strip('.,!?:;«»"\'()—–-').lower()
-            if tail_clean.isdigit() or len(tail_clean) <= 2 or tail_clean in _ORPHAN_TAIL:
-                cand_next = f"{tail} {lines[i + 1]}"
-                bbox = draw.textbbox((0, 0), cand_next, font=font)
-                if (bbox[2] - bbox[0]) <= max_width:
-                    lines[i] = " ".join(parts[:-1])
-                    lines[i + 1] = cand_next
-    return lines
+    # Auto-highlight a 2-3 word phrase with digits or quotes, else the last 3 meaningful words
+    hl_indices: set[int] = set()
+    for idx, w in enumerate(words):
+        if any(ch.isdigit() for ch in w) or "«" in w or "»" in w:
+            hl_indices.add(idx)
+            if idx + 1 < len(words):
+                hl_indices.add(idx + 1)
+            if idx + 2 < len(words) and len(hl_indices) < 3:
+                hl_indices.add(idx + 2)
+            break
+    if not hl_indices:
+        start_i = max(2, len(words) - 3)
+        for idx in range(start_i, len(words)):
+            hl_indices.add(idx)
+    return [(w, idx in hl_indices) for idx, w in enumerate(words)]
 
 
-_PUNCT = '.,!?:;«»"\'()—–-'
-
-
-def _pick_highlight_tokens(text: str) -> set[str]:
-    """Picks explicit **marked** words or the single strongest long conceptual word to accent in gold."""
-    explicit = {w.strip(_PUNCT).lower() for m in re.findall(r"\*\*(.+?)\*\*", text) for w in m.split() if len(w) >= 3}
-    if explicit:
-        return explicit
-    clean_words = [w.strip(_PUNCT) for w in text.split()]
-    candidates = [w for w in clean_words if len(w) >= 8 and w.isalpha()]
-    if candidates:
-        # Pick longest conceptual word (usually the psychological term)
-        best = max(candidates, key=len)
-        return {best.lower()}
-    return set()
-
-
-def _draw_rich_body(
+def _wrap_rich_tokens(
     draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    text: str,
+    tokens: list[tuple[str, bool]],
     reg_font: Any,
     bold_font: Any,
     max_width: int,
-    line_height: int,
-    max_lines: int = 8,
-    base_color: tuple[int, int, int] = WHITE,
-    accent_color: tuple[int, int, int] = GOLD,
+) -> list[list[tuple[str, bool]]]:
+    """Wraps rich (word, is_gold) tokens cleanly without clipping."""
+    if not tokens:
+        return []
+    space_w = _text_width(draw, " ", reg_font)
+    lines: list[list[tuple[str, bool]]] = []
+    cur: list[tuple[str, bool]] = []
+    cur_w = 0
+    for word, is_gold in tokens:
+        fnt = bold_font if is_gold else reg_font
+        ww = _text_width(draw, word, fnt)
+        add_w = ww + (space_w if cur else 0)
+        if cur and cur_w + add_w > max_width:
+            lines.append(cur)
+            cur = [(word, is_gold)]
+            cur_w = ww
+        else:
+            cur.append((word, is_gold))
+            cur_w += add_w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _draw_rich_lines(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    lines: list[list[tuple[str, bool]]],
+    reg_font: Any,
+    bold_font: Any,
+    base_color: tuple[int, int, int],
+    gold_color: tuple[int, int, int],
+    line_step: int,
 ) -> int:
-    """Draws wrapped body text while highlighting key terms in bold muted gold."""
-    highlights = _pick_highlight_tokens(text)
-    clean_text = re.sub(r"\*\*(.+?)\*\*", r"\1", str(text or "").strip())
-    lines = _wrap_text(draw, clean_text, reg_font, max_width)[:max_lines]
-    cur_y = y
+    """Draws wrapped rich lines with inline bold gold emphasis and returns ending y."""
+    space_w = _text_width(draw, " ", reg_font)
     for line in lines:
-        cur_x = x
-        words = line.split(" ")
-        for idx, word in enumerate(words):
-            norm = word.strip(_PUNCT).lower()
-            is_hi = norm in highlights
-            fnt = bold_font if is_hi else reg_font
-            col = accent_color if is_hi else base_color
-            suffix = " " if idx < len(words) - 1 else ""
-            piece = word + suffix
-            draw.text((cur_x, cur_y), piece, font=fnt, fill=col)
-            bbox = draw.textbbox((0, 0), piece, font=fnt)
-            cur_x += bbox[2] - bbox[0]
-        cur_y += line_height
-    return cur_y
+        cx = x
+        for idx, (word, is_gold) in enumerate(line):
+            fnt = bold_font if is_gold else reg_font
+            col = gold_color if is_gold else base_color
+            draw.text((cx, y), word, font=fnt, fill=col)
+            cx += _text_width(draw, word, fnt) + (space_w if idx + 1 < len(line) else 0)
+        y += line_step
+    return y
 
 
-def _make_backdrop(width: int, height: int, bg_image: Path | None = None, scrim_alpha: int = 198) -> Image.Image:
+def _make_backdrop(width: int, height: int, bg_image: Path | None = None, scrim_alpha: int = 210) -> Image.Image:
     if bg_image and bg_image.is_file():
         img = Image.open(bg_image).convert("RGB")
         src_ratio = img.width / max(1, img.height)
@@ -214,20 +260,10 @@ def _make_backdrop(width: int, height: int, bg_image: Path | None = None, scrim_
         left = (new_w - width) // 2
         top = (new_h - height) // 2
         img = img.crop((left, top, left + width, top + height)).convert("RGBA")
-        # Matte graphite scrim (#101113) so visuals stay moody and editorial
-        overlay = Image.new("RGBA", (width, height), (16, 17, 19, scrim_alpha))
+        overlay = Image.new("RGBA", (width, height), (14, 15, 17, scrim_alpha))
         return Image.alpha_composite(img, overlay).convert("RGB")
 
-    # Clean matte graphite gradient (#101113 -> #15171B)
-    base = Image.new("RGB", (width, height), BG_TOP)
-    draw = ImageDraw.Draw(base)
-    for y in range(height):
-        t = y / max(1, height - 1)
-        r = int(BG_TOP[0] + (BG_BOTTOM[0] - BG_TOP[0]) * t)
-        g = int(BG_TOP[1] + (BG_BOTTOM[1] - BG_TOP[1]) * t)
-        b = int(BG_TOP[2] + (BG_BOTTOM[2] - BG_TOP[2]) * t)
-        draw.line([(0, y), (width, y)], fill=(r, g, b))
-    return base
+    return Image.new("RGB", (width, height), BG_SOLID)
 
 
 def _draw_brand_header(
@@ -248,21 +284,8 @@ def _draw_brand_header(
         draw.text((width - margin_x - cw, top_y), counter_text, font=badge_font, fill=SUBTLE)
 
 
-def _fit_complete_sentence(text: str, max_chars: int = 115) -> str:
-    """Ensures takeaway text ends cleanly on a sentence or clause boundary (never cuts mid-phrase)."""
-    s = re.sub(r"\s+", " ", str(text or "").strip())
-    if not s:
-        return ""
-    if len(s) <= max_chars:
-        return s if s[-1] in ".!?" else s + "."
-    # Prefer first complete sentence if it fits
-    first_sent = re.split(r"(?<=[.!?])\s+", s)[0]
-    if 25 <= len(first_sent) <= max_chars:
-        return first_sent
-    cut = s[:max_chars]
-    sp = cut.rfind(" ")
-    trimmed = (cut[:sp] if sp > 40 else cut).rstrip(",;:—–- ")
-    return trimmed + "."
+def _strip_md(text: str) -> str:
+    return re.sub(r"\*\*", "", str(text or "")).strip()
 
 
 def render_t1_editorial_card(
@@ -271,225 +294,255 @@ def render_t1_editorial_card(
     bg_image: Path | None = None,
     brand_label: str = "",
 ) -> Path:
-    """Renders a 1080x1920 T1 vertical editorial card with brand header, right/bottom TikTok/IG safe zones & finished CTA."""
+    """Renders a 1080x1920 T1 Swiss-editorial poster card (pure matte obsidian, zero boxes/AI clutter, auto-fit)."""
     width, height = 1080, 1920
-    canvas = _make_backdrop(width, height, bg_image=bg_image, scrim_alpha=208)
+    # Pure matte obsidian canvas — intentionally NO AI background image for clean luxury editorial look
+    canvas = Image.new("RGB", (width, height), BG_SOLID)
     draw = ImageDraw.Draw(canvas)
 
-    # Asymmetric horizontal safe zones: right 170px clear for TikTok/Reels/Shorts action buttons
+    # Asymmetric safe zones: right 165px clear for TikTok/Reels action icons, bottom clear above 1540px
     margin_l = 84
-    margin_r = 170
+    margin_r = 165
     max_w = width - margin_l - margin_r
+    top_y = 205
+    max_bottom_y = 1525
 
-    # Top-left brand mark inside top safe zone (clear of status bar & top tabs)
-    badge_font = _load_font(28, bold=True)
-    _draw_brand_header(draw, width - 70, margin_l, 155, brand_label, "", badge_font)
-
-    y = 225
-    draw.rounded_rectangle([margin_l, y, margin_l + 96, y + 7], radius=4, fill=GOLD)
-    y += 28
-
-    title_font = _load_font(56, bold=True)
-    title_text = str(script.get("title") or "MediaLoop OS").strip().upper()
-    for line in _wrap_text(draw, title_text, title_font, max_w, break_after_colon=True)[:3]:
-        draw.text((margin_l, y), line, font=title_font, fill=GOLD)
-        y += 68
-    y += 14
-
-    hook_font = _load_font(33, bold=True)
-    hook_text = str(script.get("hook") or script.get("pitch_summary") or "").strip()
-    hook_tokens = {w.lower().strip(".,!?:;—–-") for w in hook_text.split() if len(w) >= 4}
-    if hook_text:
-        for line in _wrap_text(draw, hook_text, hook_font, max_w)[:3]:
-            draw.text((margin_l, y), line, font=hook_font, fill=WHITE)
-            y += 44
-        y += 26
-
-    # Match point count to any explicit number in title (e.g. "3 паузи" -> 3 points)
-    num_match = re.search(r"\b([2-5])\b", title_text)
-    target_n = int(num_match.group(1)) if num_match else 4
+    title = _strip_md(str(script.get("title") or "Untitled")).upper()
+    lead = _strip_md(str(script.get("pitch_summary") or script.get("hook") or ""))
+    # Avoid duplicating title inside lead
+    if lead and title and lead.lower().startswith(title.lower()[:18]):
+        lead = _strip_md(str(script.get("hook") or ""))
 
     raw_points = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
     if not raw_points:
-        raw_points = [
-            str(b.get("on_screen_text") or b.get("narration") or "").strip()
-            for b in (script.get("beats") or [])
-            if str(b.get("on_screen_text") or b.get("narration") or "").strip()
-        ]
+        raw_points = [str(b.get("narration") or b.get("on_screen_text") or "").strip() for b in (script.get("beats") or [])[:3]]
+    raw_points = [re.sub(r"^\d+[\.\)]\s*", "", p).strip() for p in raw_points if p]
 
-    # Filter out points that nearly duplicate the hook
-    points: list[str] = []
-    for pt in raw_points:
-        pt_tokens = {w.lower().strip(".,!?:;—–-") for w in pt.split() if len(w) >= 4}
-        if hook_tokens and pt_tokens and len(pt_tokens & hook_tokens) / max(1, len(pt_tokens)) >= 0.65:
-            continue
-        points.append(pt)
-    if not points:
-        points = raw_points
-    points = points[:target_n]
+    # Respect exact number in title if 2..4, default to 3 rich paragraphs
+    m_num = re.search(r"\b([2-4])\b", title)
+    target_pts = int(m_num.group(1)) if m_num else 3
+    points = raw_points[:target_pts]
 
-    num_font = _load_font(34, bold=True)
-    pt_font = _load_font(34, bold=False)
-    pt_bold = _load_font(34, bold=True)
-    text_indent = margin_l + 90
-    pt_max_w = (width - margin_r) - text_indent - 24
-    # Reserve bottom ~540px: takeaway card (height - 670 .. height - 470) + TikTok/IG bottom UI clear (470px)
-    max_cards_bottom = height - 690
+    closing = str(script.get("t1_closing") or script.get("viewer_value") or "").strip()
 
-    for idx, pt in enumerate(points, start=1):
-        lines = _wrap_text(draw, pt, pt_font, pt_max_w)[:3]
-        box_h = max(104, 42 + len(lines) * 46)
-        if y + box_h > max_cards_bottom:
+    # Dynamic vertical fit loop: try full editorial sizes first, step down gently if text is long — NEVER clip!
+    chosen_layout: dict[str, Any] | None = None
+    for scale in (1.0, 0.93, 0.87, 0.81, 0.75):
+        f_brand = _load_font(int(round(30 * scale)), bold=True)
+        f_title = _load_font(int(round(56 * scale)), bold=True)
+        f_lead = _load_font(int(round(40 * scale)), bold=True)
+        f_body_reg = _load_font(int(round(33 * scale)), bold=False)
+        f_body_bold = _load_font(int(round(33 * scale)), bold=True)
+        f_close_bold = _load_font(int(round(39 * scale)), bold=True)
+
+        title_lines = _wrap_text(draw, title, f_title, max_w, max_lines=4, prefer_colon_break=False)
+        lead_lines = _wrap_text(draw, lead, f_lead, max_w, max_lines=4) if lead else []
+
+        pt_blocks: list[list[list[tuple[str, bool]]]] = []
+        for idx, pt in enumerate(points, start=1):
+            toks = _parse_rich_tokens(f"{idx}. {pt}", auto_highlight=True)
+            pt_blocks.append(_wrap_rich_tokens(draw, toks, f_body_reg, f_body_bold, max_w))
+
+        close_lines: list[list[tuple[str, bool]]] = []
+        if closing:
+            c_toks = _parse_rich_tokens(closing, auto_highlight=True)
+            close_lines = _wrap_rich_tokens(draw, c_toks, f_close_bold, f_close_bold, max_w)
+
+        lh_title = _line_height(draw, f_title) + int(round(12 * scale))
+        lh_lead = _line_height(draw, f_lead) + int(round(11 * scale))
+        lh_body = _line_height(draw, f_body_reg) + int(round(11 * scale))
+        lh_close = _line_height(draw, f_close_bold) + int(round(11 * scale))
+
+        y = top_y
+        if brand_label and brand_label.strip().upper() not in ("DEFAULT", "NONE"):
+            y += _line_height(draw, f_brand) + int(round(34 * scale))
+        y += len(title_lines) * lh_title + int(round(38 * scale))
+        if lead_lines:
+            y += len(lead_lines) * lh_lead + int(round(42 * scale))
+        for blk in pt_blocks:
+            y += len(blk) * lh_body + int(round(28 * scale))
+        if close_lines:
+            y += int(round(18 * scale)) + len(close_lines) * lh_close
+
+        chosen_layout = {
+            "scale": scale,
+            "f_brand": f_brand,
+            "f_title": f_title,
+            "f_lead": f_lead,
+            "f_body_reg": f_body_reg,
+            "f_body_bold": f_body_bold,
+            "f_close_bold": f_close_bold,
+            "title_lines": title_lines,
+            "lead_lines": lead_lines,
+            "pt_blocks": pt_blocks,
+            "close_lines": close_lines,
+            "lh_title": lh_title,
+            "lh_lead": lh_lead,
+            "lh_body": lh_body,
+            "lh_close": lh_close,
+            "end_y": y,
+        }
+        if y <= max_bottom_y:
             break
-        draw.rounded_rectangle(
-            [margin_l, y, width - margin_r, y + box_h],
-            radius=20,
-            fill=CARD_BG,
-            outline=CARD_BORDER,
-            width=2,
-        )
-        draw.text((margin_l + 24, y + 24), f"{idx:02d}", font=num_font, fill=GOLD)
-        _draw_rich_body(draw, text_indent, y + 22, pt, pt_font, pt_bold, pt_max_w, 46, max_lines=3)
-        y += box_h + 18
 
-    # Prominent, complete final takeaway block above TikTok/Reels bottom safe zone (bottom 470px clear)
-    takeaway = _fit_complete_sentence(str(script.get("viewer_value") or script.get("pitch_summary") or ""), max_chars=115)
-    if takeaway:
-        cta_label_font = _load_font(24, bold=True)
-        cta_body_font = _load_font(34, bold=True)
-        cta_lines = _wrap_text(draw, takeaway, cta_body_font, max_w - 52)[:3]
-        cta_h = max(136, 70 + len(cta_lines) * 46)
-        fy = min(height - 470 - cta_h, max(y + 24, height - 670))
-        draw.rounded_rectangle(
-            [margin_l, fy, width - margin_r, fy + cta_h],
-            radius=20,
-            fill=(24, 24, 28),
-            outline=GOLD,
-            width=2,
+    assert chosen_layout is not None
+    sc = chosen_layout["scale"]
+    y = top_y
+
+    # 1. Top-left Brand Mark (gold bold, clean)
+    clean_brand = str(brand_label or "").strip().upper()
+    if clean_brand and clean_brand not in ("DEFAULT", "NONE"):
+        draw.text((margin_l, y), clean_brand, font=chosen_layout["f_brand"], fill=GOLD)
+        y += _line_height(draw, chosen_layout["f_brand"]) + int(round(34 * sc))
+
+    # 2. ALL-CAPS GOLD Headline
+    for line in chosen_layout["title_lines"]:
+        draw.text((margin_l, y), line, font=chosen_layout["f_title"], fill=GOLD)
+        y += chosen_layout["lh_title"]
+    y += int(round(38 * sc))
+
+    # 3. Bold White Lead
+    if chosen_layout["lead_lines"]:
+        for line in chosen_layout["lead_lines"]:
+            draw.text((margin_l, y), line, font=chosen_layout["f_lead"], fill=WHITE)
+            y += chosen_layout["lh_lead"]
+        y += int(round(42 * sc))
+
+    # 4. Numbered Rich Paragraphs (NO boxes, NO borders — inline bold gold phrases!)
+    for blk in chosen_layout["pt_blocks"]:
+        y = _draw_rich_lines(
+            draw,
+            margin_l,
+            y,
+            blk,
+            chosen_layout["f_body_reg"],
+            chosen_layout["f_body_bold"],
+            BODY_TEXT,
+            GOLD,
+            chosen_layout["lh_body"],
         )
-        draw.text((margin_l + 26, fy + 20), "ВИСНОВОК  •  ЗБЕРЕЖИ", font=cta_label_font, fill=GOLD)
-        ty = fy + 58
-        for line in cta_lines:
-            draw.text((margin_l + 26, ty), line, font=cta_body_font, fill=WHITE)
-            ty += 46
+        y += int(round(28 * sc))
+
+    # 5. Bold White Closing Reflection / Question (inline bold gold phrase — NEVER truncated!)
+    if chosen_layout["close_lines"]:
+        y += int(round(18 * sc))
+        _draw_rich_lines(
+            draw,
+            margin_l,
+            y,
+            chosen_layout["close_lines"],
+            chosen_layout["f_close_bold"],
+            chosen_layout["f_close_bold"],
+            WHITE,
+            GOLD,
+            chosen_layout["lh_close"],
+        )
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_png, format="PNG", optimize=True)
+    canvas.save(output_png, format="PNG")
     return output_png
 
 
 def render_t2_carousel(
     script: dict[str, Any],
-    out_dir: Path,
+    output_dir: Path,
     bg_image: Path | None = None,
     brand_label: str = "",
 ) -> list[Path]:
-    """Renders 5-7 crisp 1080x1350 (4:5) editorial carousel slides with brand mark, gold accents & safe zones."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+    """Renders 5-7 clean 1080x1350 (4:5) Swiss-editorial slides matching the T1 brand standard."""
+    output_dir.mkdir(parents=True, exist_ok=True)
     width, height = 1080, 1350
-    margin_x = 96
-    max_w = width - margin_x * 2
-    top_safe_y = 96
-    bottom_safe_y = height - 215  # Safe above IG/TikTok UI chrome
+    margin_x = 92
+    max_w = width - 2 * margin_x
+
+    badge_font = _load_font(26, bold=True)
+    cover_title_font = _load_font(62, bold=True)
+    cover_hook_font = _load_font(36, bold=True)
+    slide_num_font = _load_font(84, bold=True)
+    slide_head_font = _load_font(50, bold=True)
+    slide_body_reg = _load_font(35, bold=False)
+    slide_body_bold = _load_font(35, bold=True)
+    cta_font = _load_font(28, bold=True)
+    source_font = _load_font(27, bold=False)
 
     raw_slides = list(script.get("carousel_slides") or [])
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
-        if pts:
-            raw_slides = [{"headline": f"Принцип {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
-        else:
-            raw_slides = [
-                {
-                    "headline": str(b.get("on_screen_text") or f"Крок {i}"),
-                    "body": str(b.get("narration") or ""),
-                }
-                for i, b in enumerate((script.get("beats") or [])[:5], start=1)
-            ]
-
+        raw_slides = [{"headline": f"Теза {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
     raw_slides = raw_slides[:5]
     total_slides = len(raw_slides) + 2
-    paths: list[Path] = []
 
-    badge_font = _load_font(28, bold=True)
-    cover_title_font = _load_font(70, bold=True)
-    cover_hook_font = _load_font(38, bold=False)
-    head_font = _load_font(56, bold=True)
-    body_font = _load_font(40, bold=False)
-    body_bold_font = _load_font(40, bold=True)
-    num_big_font = _load_font(78, bold=True)
-    foot_font = _load_font(30, bold=True)
+    saved: list[Path] = []
 
-    # Slide 1: Cover
-    img = _make_backdrop(width, height, bg_image=bg_image, scrim_alpha=185)
-    draw = ImageDraw.Draw(img)
-    _draw_brand_header(draw, width, margin_x, top_safe_y, brand_label, f"1 / {total_slides}", badge_font)
-    draw.rounded_rectangle([margin_x, 340, margin_x + 110, 348], radius=4, fill=GOLD)
+    # Slide 1: Cover (pure matte obsidian, Swiss editorial typography)
+    cover = Image.new("RGB", (width, height), BG_SOLID)
+    draw = ImageDraw.Draw(cover)
+    _draw_brand_header(draw, width, margin_x, 96, brand_label, f"01 / {total_slides:02d}", badge_font)
 
-    y = 392
-    title = str(script.get("title") or "MediaLoop OS").strip().upper()
-    for line in _wrap_text(draw, title, cover_title_font, max_w)[:4]:
+    title_lines = _wrap_text(draw, _strip_md(str(script.get("title") or "Untitled")).upper(), cover_title_font, max_w, max_lines=5)
+    y = 250
+    for line in title_lines:
         draw.text((margin_x, y), line, font=cover_title_font, fill=GOLD)
-        y += 86
-    y += 34
-    hook = str(script.get("hook") or script.get("pitch_summary") or "").strip()
-    for line in _wrap_text(draw, hook, cover_hook_font, max_w)[:4]:
-        draw.text((margin_x, y), line, font=cover_hook_font, fill=WHITE)
-        y += 54
+        y += _line_height(draw, cover_title_font) + 14
 
-    draw.text((margin_x, bottom_safe_y), "Гортай далі  →", font=foot_font, fill=GOLD)
-    cover_path = out_dir / "slide_01_cover.png"
-    img.save(cover_path, format="PNG", optimize=True)
-    paths.append(cover_path)
+    hook_text = str(script.get("hook") or script.get("pitch_summary") or "").strip()
+    if hook_text:
+        y += 42
+        h_toks = _parse_rich_tokens(hook_text, auto_highlight=True)
+        h_lines = _wrap_rich_tokens(draw, h_toks, cover_hook_font, cover_hook_font, max_w)
+        _draw_rich_lines(draw, margin_x, y, h_lines, cover_hook_font, cover_hook_font, WHITE, GOLD, _line_height(draw, cover_hook_font) + 12)
 
-    # Content slides (subtle dark atmospheric backdrop if available + vertically balanced editorial layout)
-    for idx, slide in enumerate(raw_slides, start=1):
-        slide_no = idx + 1
-        img = _make_backdrop(width, height, bg_image=bg_image, scrim_alpha=232)
-        draw = ImageDraw.Draw(img)
-        _draw_brand_header(draw, width, margin_x, top_safe_y, brand_label, f"{slide_no} / {total_slides}", badge_font)
+    draw.text((margin_x, height - 175), "ГОРТАЙ ДАЛІ  →", font=cta_font, fill=GOLD)
+    p1 = output_dir / "slide_01_cover.png"
+    cover.save(p1, format="PNG")
+    saved.append(p1)
 
-        # Balanced vertical start (not crammed at top, leaves safe bottom)
-        draw.text((margin_x, 260), f"{idx:02d}", font=num_big_font, fill=GOLD)
-        draw.rounded_rectangle([margin_x, 368, margin_x + 88, 375], radius=4, fill=GOLD)
+    # Slides 2..N-1: Content slides (pure matte obsidian, zero boxes, inline bold gold highlights)
+    for idx, slide in enumerate(raw_slides, start=2):
+        img = Image.new("RGB", (width, height), BG_SOLID)
+        d = ImageDraw.Draw(img)
+        _draw_brand_header(d, width, margin_x, 96, brand_label, f"{idx:02d} / {total_slides:02d}", badge_font)
 
-        y = 420
-        headline = str(slide.get("headline") or f"Пункт {idx}").strip()
-        for line in _wrap_text(draw, headline, head_font, max_w)[:3]:
-            draw.text((margin_x, y), line, font=head_font, fill=WHITE)
-            y += 72
-        y += 36
-
+        d.text((margin_x, 220), f"{idx - 1:02d}", font=slide_num_font, fill=GOLD)
+        head = _strip_md(str(slide.get("headline") or f"Крок {idx - 1}"))
         body = str(slide.get("body") or "").strip()
-        _draw_rich_body(draw, margin_x, y, body, body_font, body_bold_font, max_w, 58, max_lines=7, base_color=MUTED, accent_color=GOLD)
 
-        draw.text((margin_x, bottom_safe_y), "→", font=foot_font, fill=GOLD)
-        p = out_dir / f"slide_{slide_no:02d}.png"
-        img.save(p, format="PNG", optimize=True)
-        paths.append(p)
+        hy = 345
+        for line in _wrap_text(d, head, slide_head_font, max_w, max_lines=3):
+            d.text((margin_x, hy), line, font=slide_head_font, fill=WHITE)
+            hy += _line_height(d, slide_head_font) + 12
 
-    # Final Slide: Takeaway + Research Basis
-    img = _make_backdrop(width, height, bg_image=bg_image, scrim_alpha=195)
-    draw = ImageDraw.Draw(img)
-    _draw_brand_header(draw, width, margin_x, top_safe_y, brand_label, f"{total_slides} / {total_slides}", badge_font)
-    draw.rounded_rectangle([margin_x, 290, margin_x + 110, 298], radius=4, fill=GOLD)
+        by = hy + 42
+        b_toks = _parse_rich_tokens(body, auto_highlight=True)
+        b_lines = _wrap_rich_tokens(d, b_toks, slide_body_reg, slide_body_bold, max_w)
+        _draw_rich_lines(d, margin_x, by, b_lines, slide_body_reg, slide_body_bold, BODY_TEXT, GOLD, _line_height(d, slide_body_reg) + 14)
 
-    y = 340
-    draw.text((margin_x, y), "ГОЛОВНИЙ ВИСНОВОК", font=head_font, fill=GOLD)
-    y += 90
-    takeaway = str(script.get("viewer_value") or script.get("pitch_summary") or "").strip()
-    y = _draw_rich_body(draw, margin_x, y, takeaway, body_font, body_bold_font, max_w, 58, max_lines=6, base_color=WHITE, accent_color=GOLD)
+        d.text((margin_x, height - 175), f"{idx:02d} / {total_slides:02d}  →", font=badge_font, fill=SUBTLE)
+        sp = output_dir / f"slide_{idx:02d}.png"
+        img.save(sp, format="PNG")
+        saved.append(sp)
 
-    research = str(script.get("research_basis") or "").strip()
-    if research:
-        y += 36
-        res_font = _load_font(30, bold=False)
-        for line in _wrap_text(draw, research, res_font, max_w)[:4]:
-            draw.text((margin_x, y), line, font=res_font, fill=MUTED)
-            y += 44
+    # Final Slide: Takeaway + Research Basis (pure matte obsidian, zero boxes, never clipped)
+    fin = Image.new("RGB", (width, height), BG_SOLID)
+    df = ImageDraw.Draw(fin)
+    _draw_brand_header(df, width, margin_x, 96, brand_label, f"{total_slides:02d} / {total_slides:02d}", badge_font)
+    df.text((margin_x, 240), "ГОЛОВНИЙ ВИСНОВОК", font=cta_font, fill=GOLD)
 
-    draw.text((margin_x, bottom_safe_y), "Збережи, щоб не загубити", font=foot_font, fill=GOLD)
-    end_path = out_dir / f"slide_{total_slides:02d}_summary.png"
-    img.save(end_path, format="PNG", optimize=True)
-    paths.append(end_path)
+    val_text = str(script.get("t1_closing") or script.get("viewer_value") or script.get("pitch_summary") or "").strip()
+    fy = 310
+    v_toks = _parse_rich_tokens(val_text, auto_highlight=True)
+    v_lines = _wrap_rich_tokens(df, v_toks, slide_head_font, slide_head_font, max_w)
+    fy = _draw_rich_lines(df, margin_x, fy, v_lines, slide_head_font, slide_head_font, WHITE, GOLD, _line_height(df, slide_head_font) + 14)
 
-    return paths
+    basis = _strip_md(str(script.get("research_basis") or ""))
+    if basis:
+        fy += 46
+        for line in _wrap_text(df, f"Опора: {basis}", source_font, max_w, max_lines=4):
+            df.text((margin_x, fy), line, font=source_font, fill=MUTED)
+            fy += _line_height(df, source_font) + 10
+
+    df.text((margin_x, height - 175), "ЗБЕРЕЖИ, ЩОБ НЕ ЗАГУБИТИ", font=cta_font, fill=GOLD)
+    pf = output_dir / f"slide_{total_slides:02d}_final.png"
+    fin.save(pf, format="PNG")
+    saved.append(pf)
+    return saved

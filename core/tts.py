@@ -150,10 +150,12 @@ def resolve_voice_and_style(
     )
     if style_override.strip():
         style = style_override.strip()
-    elif str(cast.get("voice_style") or "").strip():
-        style = str(cast.get("voice_style")).strip()
     else:
-        style = base_style
+        raw_s = str(cast.get("voice_style") or "").strip() or base_style
+        if "brisk" not in raw_s.lower() and "fast" not in raw_s.lower():
+            style = f"{raw_s}. Maintain a crisp, confident, slightly brisk modern Shorts pace with tight short pauses; never speak slowly or drag out sentences."
+        else:
+            style = raw_s
 
     return chosen, style
 

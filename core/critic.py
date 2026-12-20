@@ -258,17 +258,17 @@ def _call_single_reviewer(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=65) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
-            txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
-            parsed = json.loads(txt)
-            if isinstance(parsed, dict) and parsed.get("score") is not None:
-                return parsed
-        except Exception as exc:
-            print(f"[critic] independent {agent_name} ({m}) warn: {exc}", flush=True)
-            continue
+        for _att in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=95) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+                txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
+                parsed = json.loads(txt)
+                if isinstance(parsed, dict) and parsed.get("score") is not None:
+                    return parsed
+            except Exception as exc:
+                print(f"[critic] independent {agent_name} ({m} try {_att + 1}) warn: {exc}", flush=True)
     return {}
 
 
@@ -323,7 +323,42 @@ def review_rendered_preview(
             dur_note = f"{duration:.1f} сек" if duration > 0 else "неизвестно"
             sub_note = subtitle_method or "неизвестно"
 
-            if is_video:
+            is_t1 = (tier_label == "T1")
+            if is_t1:
+                pts_dump = "\n".join(f"{i}. {p}" for i, p in enumerate(script.get("key_points") or [], start=1))
+                t1_close = str(script.get("t1_closing") or script.get("viewer_value") or "")
+                dima_prompt = f"""Ты — Дима, арт-директор и верстальщик для {brand_name}. Перед тобой 9-секундная СТАТИЧНАЯ журнальная карточка T1 с музыкой (БЕЗ озвучки и БЕЗ смены сцен — 9 секунд это НОРМА для формата T1!).
+Проверь: чистый матовый фон, шрифт Montserrat, логотип, отступы safe zones (справа/снизу), отсутствие обрезанных фраз внизу и инструментальность фоновой музыки (если есть вокал/рэп → −1.5 балла и remix_music=true).
+
+Пиши comment и fix_summary СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{{
+  "score": 8.0,
+  "comment": "1–2 конкретных предложения на русском про вёрстку, шрифт, обрезки текста, safe zones и музыку",
+  "fix_summary": "Краткий план правки в 1 строку на русском (пустая строка если всё чисто)",
+  "fix_plan": {{"scene_fixes": [], "music_volume_delta": 0, "remix_music": false}}
+}}"""
+                vitya_prompt = """Ты — Витя, обычный зритель в TikTok/Reels. Перед тобой 9-секундный текстовый пост-карточка (формат «прочитал и сохранил»). Ты НЕ видишь черновики и мнения других агентов.
+Честно: захотелось ли поставить на паузу, дочитать 3 пункта и сохранить себе, или пролистал бы мимо и почему?
+
+Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{
+  "score": 7.5,
+  "comment": "1–2 живых честных предложения на русском от первого лица"
+}"""
+                izyum_prompt = f"""Ты — Изюм, строгий шеф-редактор {brand_name} (язык контента: {lang_name}). Перед тобой 9-секундная журнальная карточка T1 (НЕ видео-сценарий — НЕ сверяй её с beats!).
+Проверь ТОЛЬКО текст карточки: силу заголовка, глубину 3 пунктов (есть ли реальный смысл, а не вода), финальный вопрос, отсутствие обрывов и чистоту {lang_name} языка (падежи, тире, пробелы).
+
+ЗАГОЛОВОК: {script.get("title", "")}
+ПУНКТЫ:
+{pts_dump}
+ФИНАЛ: {t1_close}
+
+Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+{{
+  "score": 7.8,
+  "comment": "1–2 конкретных предложения на русском про глубину пунктов, смысл, финал и чистоту языка"
+}}"""
+            elif is_video:
                 beats = list(script.get("beats") or [])
                 beats_summary = "\n".join(
                     f"Сцена {i}: {str(b.get('visual_prompt') or '')[:110]} | Текст: {str(b.get('narration') or '')[:80]}"

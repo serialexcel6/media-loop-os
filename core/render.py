@@ -128,14 +128,27 @@ def _compute_scene_durations(
     total_dur: float,
     num_scenes: int,
 ) -> list[float] | None:
-    """Computes variable beat-synced scene durations from Whisper word timings for cinematic pacing."""
-    if num_scenes <= 1 or not beats or len(beats) != num_scenes or not words:
+    """Computes exact punchline-synced scene durations from acoustic word timings (J-cut -0.08s lead)."""
+    if num_scenes <= 1 or not beats or not words:
         return None
 
     beat_word_counts = [
         max(1, len([w for w in str(b.get("narration", "")).split() if w.strip() and w.strip() not in ("—", "–", "-")]))
         for b in beats
     ]
+    # If beat count differs slightly from generated scene count, merge tail beats or split cleanly without losing sync
+    if len(beat_word_counts) > num_scenes:
+        merged = beat_word_counts[: num_scenes - 1]
+        merged.append(sum(beat_word_counts[num_scenes - 1 :]))
+        beat_word_counts = merged
+    elif len(beat_word_counts) < num_scenes:
+        # Distribute extra scenes across longest beats
+        while len(beat_word_counts) < num_scenes:
+            longest = max(range(len(beat_word_counts)), key=lambda idx: beat_word_counts[idx])
+            val = beat_word_counts[longest]
+            half = max(1, val // 2)
+            beat_word_counts[longest : longest + 1] = [half, max(1, val - half)]
+
     total_beat_words = sum(beat_word_counts)
     raw_durs: list[float] = []
     if len(words) >= total_beat_words:
@@ -147,18 +160,20 @@ def _compute_scene_durations(
             else:
                 end_idx = min(len(words) - 1, cursor_idx + cnt - 1)
                 nxt_idx = min(len(words) - 1, end_idx + 1)
-                end_t = (words[end_idx].end + words[nxt_idx].start) / 2.0
+                # Pro J-cut: switch scene 0.08s right before the new punchline begins
+                lead_cut = max(words[end_idx].end, words[nxt_idx].start - 0.08)
+                end_t = min(words[nxt_idx].start, lead_cut) if words[nxt_idx].start > words[end_idx].end else words[nxt_idx].start
                 cursor_idx += cnt
-            raw_durs.append(max(1.8, end_t - prev_t))
+            raw_durs.append(max(1.5, end_t - prev_t))
             prev_t = end_t
     else:
         for cnt in beat_word_counts:
-            raw_durs.append(max(1.8, (cnt / max(1, total_beat_words)) * total_dur))
+            raw_durs.append(max(1.5, (cnt / max(1, total_beat_words)) * total_dur))
 
     scale = total_dur / max(0.1, sum(raw_durs))
-    durs = [max(1.6, d * scale) for d in raw_durs]
+    durs = [max(1.4, d * scale) for d in raw_durs]
     diff = total_dur - sum(durs)
-    durs[-1] = max(1.6, durs[-1] + diff)
+    durs[-1] = max(1.4, durs[-1] + diff)
     return durs
 
 def _render_animated_scenes_backdrop(
@@ -170,7 +185,7 @@ def _render_animated_scenes_backdrop(
 ) -> Path:
     """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow) with variable beat-synced pacing & 0.45s crossfades."""
     fps = 30
-    xfade_dur = 0.45 if len(scene_media) > 1 else 0.0
+    xfade_dur = 0.22 if len(scene_media) > 1 else 0.0
     n = len(scene_media)
     if scene_durations and len(scene_durations) == n:
         # Each non-final clip gets +xfade_dur overlap so net timeline matches beat durations

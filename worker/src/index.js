@@ -634,7 +634,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.7" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.9.8" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints

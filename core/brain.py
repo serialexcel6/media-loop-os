@@ -134,12 +134,11 @@ Return ONLY valid JSON with this exact schema:
   "viewer_value": "1 specific, concrete takeaway or tool the viewer walks away with in {brand.language} (NEVER generic fluff)",
   "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study backing this topic",
   "key_points": [
-    "Concise point 1 for T1 static card (max 9 words, {brand.language})",
-    "Concise point 2 (max 9 words, {brand.language})",
-    "Concise point 3 (max 9 words, {brand.language})",
-    "Concise point 4 (max 9 words, {brand.language})",
-    "Concise point 5 (max 9 words, {brand.language})"
+    "Rich numbered insight 1 for T1 editorial poster (18-26 words in {brand.language}: real study/fact/mechanism, wrap ONE key 2-4 word phrase in **double asterisks** for gold emphasis)",
+    "Rich numbered insight 2 (18-26 words in {brand.language}: how this exact trap plays out in real conversation/life, wrap ONE key 2-4 word phrase in **double asterisks**)",
+    "Rich numbered insight 3 (18-26 words in {brand.language}: concrete practical counter-move, wrap ONE key 2-4 word phrase in **double asterisks**)"
   ],
+  "t1_closing": "Strong 2-sentence closing reflection + sharp personal question for T1 bottom (16-26 words in {brand.language}, wrap ONE closing 3-5 word punchline phrase in **double asterisks** for gold emphasis; NEVER generic fluff)",
   "carousel_slides": [
     {{
       "headline": "Slide headline in {brand.language} (max 7 words)",
@@ -161,7 +160,7 @@ Return ONLY valid JSON with this exact schema:
   "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
     "gender": "male | female",
-    "voice_style": "English delivery direction tailored from scratch to THIS specific topic and brand voice.md (specify exact pace, emotion, suspense, warmth, or intensity that fits THIS story)"
+    "voice_style": "English delivery direction tailored to THIS topic: crisp, confident, slightly brisk modern Shorts pace with tight natural pauses (NEVER slow, overly dramatic, or drawn-out)"
   }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
@@ -176,10 +175,10 @@ Return ONLY valid JSON with this exact schema:
 }}
 
 STRICT RULES:
-1. {"Create 9 to 11 fast-paced visual beats total. Total narration length: STRICTLY 75 to 95 words (35-46 seconds spoken — NEVER over 50s, so each visual scene cuts every ~3.5-4.5s for high retention!)." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 75 words (around 24-35 seconds spoken)."}
+1. {"Create 9 to 10 fast-paced visual beats total. Total narration length: STRICTLY 68 to 82 words (36-45 seconds spoken — NEVER over 48s, so each visual scene cuts every ~3.5-4.5s on a punchline!)." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 70 words (around 24-34 seconds spoken)."}
 2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden psychological turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one.
 2b. CINEMATIC VISUAL FRAMING (MANDATORY — ZERO UNCANNY AI FACES): Every beat MUST have a unique, vivid English `visual_prompt`. STRICTLY FORBID ANY close-up or medium-close human faces or frontal portraits (AI faces create uncanny valley and repel viewers!). Use ONLY dark silhouettes from behind, dramatic back-lit figures in deep shadow, brutalist/minimalist architecture, moody corridors, rain on glass, light-and-shadow geometry, or symbolic objects in cinematic film grain. NEVER depict clocks, watches, numbers, screens, or text. Also ensure any number in the title (e.g. "3 pauses") matches the exact count delivered in the narration!
-3. `key_points` MUST have 4 to 5 sharp, self-contained points suitable for an 8-10s T1 editorial card.
+3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
 4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
 6. No invented statistics, no fake studies, no unverified quotes.
@@ -324,15 +323,15 @@ def generate_script(
                     raise ValueError("Model returned JSON without a valid 'beats' list")
                 if tier == "t4":
                     wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
-                    if len(beats) < 8 or wc < 65:
+                    if len(beats) < 8 or wc < 58:
                         raise ValueError(
                             f"T4 script too short ({len(beats)} beats, {wc} words; need >=8 beats and 70-100 words)"
                         )
-                    if wc > 112:
-                        # Hard cap so T4 never bloats to 70+ seconds
+                    if wc > 92:
+                        # Hard cap so T4 stays strictly 36-46 seconds spoken (~3.5-4.5s per scene)
                         tighten_prompt = (
-                            f"Tighten this {brand.language} vertical video script to STRICTLY 75-95 words total across "
-                            f"the SAME {len(beats)} beats (around 38-45 seconds spoken). Keep the exact 4-act arc, sharp hook, "
+                            f"Tighten this {brand.language} vertical video script to STRICTLY 68-82 words total across "
+                            f"the SAME {len(beats)} beats (around 36-44 seconds spoken). Keep the exact 4-act arc, sharp hook, "
                             f"and every visual_prompt (NO closeup/frontal faces). Return ONLY valid JSON with the exact same schema:\n"
                             + json.dumps(script, ensure_ascii=False)
                         )
