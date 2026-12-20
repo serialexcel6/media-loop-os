@@ -65,8 +65,27 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
     return ImageFont.load_default()
 
 
-def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: int) -> list[str]:
-    words = str(text or "").split()
+_ORPHAN_TAIL = {
+    "в", "у", "і", "й", "з", "із", "зі", "до", "на", "по", "за", "та", "чи", "не", "ні", "як", "що", "це", "де", "від",
+    "a", "an", "to", "in", "of", "on", "at", "by", "or", "is",
+}
+
+
+def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: int, break_after_colon: bool = False) -> list[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    # Typographic break right after ':' for titles (avoids 'TITLE: 3' / 'THINGS')
+    if break_after_colon and ":" in raw:
+        left, right = raw.split(":", 1)
+        left = left.strip() + ":"
+        right = right.strip()
+        if left and right:
+            return _wrap_text(draw, left, font, max_width, break_after_colon=False) + _wrap_text(
+                draw, right, font, max_width, break_after_colon=False
+            )
+
+    words = raw.split()
     if not words:
         return []
     lines: list[str] = []
@@ -80,6 +99,19 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: int) 
             lines.append(cur)
             cur = w
     lines.append(cur)
+
+    # Anti-orphan pass: never leave a standalone digit or short preposition hanging at the end of a line
+    for i in range(len(lines) - 1):
+        parts = lines[i].split()
+        if len(parts) >= 2:
+            tail = parts[-1]
+            tail_clean = tail.strip('.,!?:;«»"\'()—–-').lower()
+            if tail_clean.isdigit() or len(tail_clean) <= 2 or tail_clean in _ORPHAN_TAIL:
+                cand_next = f"{tail} {lines[i + 1]}"
+                bbox = draw.textbbox((0, 0), cand_next, font=font)
+                if (bbox[2] - bbox[0]) <= max_width:
+                    lines[i] = " ".join(parts[:-1])
+                    lines[i + 1] = cand_next
     return lines
 
 
@@ -184,79 +216,130 @@ def _draw_brand_header(
         draw.text((width - margin_x - cw, top_y), counter_text, font=badge_font, fill=SUBTLE)
 
 
+def _fit_complete_sentence(text: str, max_chars: int = 115) -> str:
+    """Ensures takeaway text ends cleanly on a sentence or clause boundary (never cuts mid-phrase)."""
+    s = re.sub(r"\s+", " ", str(text or "").strip())
+    if not s:
+        return ""
+    if len(s) <= max_chars:
+        return s if s[-1] in ".!?" else s + "."
+    # Prefer first complete sentence if it fits
+    first_sent = re.split(r"(?<=[.!?])\s+", s)[0]
+    if 25 <= len(first_sent) <= max_chars:
+        return first_sent
+    cut = s[:max_chars]
+    sp = cut.rfind(" ")
+    trimmed = (cut[:sp] if sp > 40 else cut).rstrip(",;:—–- ")
+    return trimmed + "."
+
+
 def render_t1_editorial_card(
     script: dict[str, Any],
     output_png: Path,
     bg_image: Path | None = None,
     brand_label: str = "",
 ) -> Path:
-    """Renders a 1080x1920 T1 static vertical editorial card with brand palette + TikTok/IG safe zones."""
+    """Renders a 1080x1920 T1 vertical editorial card with brand header, right/bottom TikTok/IG safe zones & finished CTA."""
     width, height = 1080, 1920
-    canvas = _make_backdrop(width, height, bg_image=bg_image, scrim_alpha=205)
+    canvas = _make_backdrop(width, height, bg_image=bg_image, scrim_alpha=208)
     draw = ImageDraw.Draw(canvas)
 
-    margin_x = 92
-    max_w = width - margin_x * 2
+    # Asymmetric horizontal safe zones: right 170px clear for TikTok/Reels/Shorts action buttons
+    margin_l = 84
+    margin_r = 170
+    max_w = width - margin_l - margin_r
+
+    # Top-left brand mark inside top safe zone (clear of status bar & top tabs)
     badge_font = _load_font(28, bold=True)
-    _draw_brand_header(draw, width, margin_x, 165, brand_label, "", badge_font)
+    _draw_brand_header(draw, width - 70, margin_l, 155, brand_label, "", badge_font)
 
-    y = 240
-    draw.rounded_rectangle([margin_x, y, margin_x + 96, y + 7], radius=4, fill=GOLD)
-    y += 32
+    y = 225
+    draw.rounded_rectangle([margin_l, y, margin_l + 96, y + 7], radius=4, fill=GOLD)
+    y += 28
 
-    title_font = _load_font(60, bold=True)
+    title_font = _load_font(56, bold=True)
     title_text = str(script.get("title") or "MediaLoop OS").strip().upper()
-    for line in _wrap_text(draw, title_text, title_font, max_w)[:3]:
-        draw.text((margin_x, y), line, font=title_font, fill=GOLD)
-        y += 74
-    y += 16
+    for line in _wrap_text(draw, title_text, title_font, max_w, break_after_colon=True)[:3]:
+        draw.text((margin_l, y), line, font=title_font, fill=GOLD)
+        y += 68
+    y += 14
 
-    hook_font = _load_font(34, bold=True)
+    hook_font = _load_font(33, bold=True)
     hook_text = str(script.get("hook") or script.get("pitch_summary") or "").strip()
+    hook_tokens = {w.lower().strip(".,!?:;—–-") for w in hook_text.split() if len(w) >= 4}
     if hook_text:
-        for line in _wrap_text(draw, hook_text, hook_font, max_w)[:2]:
-            draw.text((margin_x, y), line, font=hook_font, fill=WHITE)
-            y += 46
-        y += 28
+        for line in _wrap_text(draw, hook_text, hook_font, max_w)[:3]:
+            draw.text((margin_l, y), line, font=hook_font, fill=WHITE)
+            y += 44
+        y += 26
 
-    points = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()][:5]
-    if not points:
-        points = [
+    # Match point count to any explicit number in title (e.g. "3 паузи" -> 3 points)
+    num_match = re.search(r"\b([2-5])\b", title_text)
+    target_n = int(num_match.group(1)) if num_match else 4
+
+    raw_points = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
+    if not raw_points:
+        raw_points = [
             str(b.get("on_screen_text") or b.get("narration") or "").strip()
             for b in (script.get("beats") or [])
             if str(b.get("on_screen_text") or b.get("narration") or "").strip()
-        ][:5]
+        ]
 
-    num_font = _load_font(36, bold=True)
-    pt_font = _load_font(36, bold=False)
-    pt_bold = _load_font(36, bold=True)
-    text_indent = margin_x + 100
-    pt_max_w = width - text_indent - margin_x - 24
+    # Filter out points that nearly duplicate the hook
+    points: list[str] = []
+    for pt in raw_points:
+        pt_tokens = {w.lower().strip(".,!?:;—–-") for w in pt.split() if len(w) >= 4}
+        if hook_tokens and pt_tokens and len(pt_tokens & hook_tokens) / max(1, len(pt_tokens)) >= 0.65:
+            continue
+        points.append(pt)
+    if not points:
+        points = raw_points
+    points = points[:target_n]
+
+    num_font = _load_font(34, bold=True)
+    pt_font = _load_font(34, bold=False)
+    pt_bold = _load_font(34, bold=True)
+    text_indent = margin_l + 90
+    pt_max_w = (width - margin_r) - text_indent - 24
+    # Reserve bottom ~540px: takeaway card (height - 670 .. height - 470) + TikTok/IG bottom UI clear (470px)
+    max_cards_bottom = height - 690
 
     for idx, pt in enumerate(points, start=1):
         lines = _wrap_text(draw, pt, pt_font, pt_max_w)[:3]
-        box_h = max(106, 44 + len(lines) * 48)
-        if y + box_h > height - 480:
+        box_h = max(104, 42 + len(lines) * 46)
+        if y + box_h > max_cards_bottom:
             break
         draw.rounded_rectangle(
-            [margin_x, y, width - margin_x, y + box_h],
+            [margin_l, y, width - margin_r, y + box_h],
             radius=20,
             fill=CARD_BG,
             outline=CARD_BORDER,
             width=2,
         )
-        draw.text((margin_x + 28, y + 26), f"{idx:02d}", font=num_font, fill=GOLD)
-        _draw_rich_body(draw, text_indent, y + 24, pt, pt_font, pt_bold, pt_max_w, 48, max_lines=3)
-        y += box_h + 20
+        draw.text((margin_l + 24, y + 24), f"{idx:02d}", font=num_font, fill=GOLD)
+        _draw_rich_body(draw, text_indent, y + 22, pt, pt_font, pt_bold, pt_max_w, 46, max_lines=3)
+        y += box_h + 18
 
-    # Keep bottom 25-30% (~480px) clear for TikTok/Reels UI
-    takeaway = str(script.get("viewer_value") or "").strip()
+    # Prominent, complete final takeaway block above TikTok/Reels bottom safe zone (bottom 470px clear)
+    takeaway = _fit_complete_sentence(str(script.get("viewer_value") or script.get("pitch_summary") or ""), max_chars=115)
     if takeaway:
-        foot_font = _load_font(32, bold=True)
-        fy = min(height - 430, max(y + 24, height - 460))
-        for line in _wrap_text(draw, f"→ {takeaway}", foot_font, max_w)[:2]:
-            draw.text((margin_x, fy), line, font=foot_font, fill=GOLD)
-            fy += 44
+        cta_label_font = _load_font(24, bold=True)
+        cta_body_font = _load_font(34, bold=True)
+        cta_lines = _wrap_text(draw, takeaway, cta_body_font, max_w - 52)[:3]
+        cta_h = max(136, 70 + len(cta_lines) * 46)
+        fy = min(height - 470 - cta_h, max(y + 24, height - 670))
+        draw.rounded_rectangle(
+            [margin_l, fy, width - margin_r, fy + cta_h],
+            radius=20,
+            fill=(24, 24, 28),
+            outline=GOLD,
+            width=2,
+        )
+        draw.text((margin_l + 26, fy + 20), "ВИСНОВОК  •  ЗБЕРЕЖИ", font=cta_label_font, fill=GOLD)
+        ty = fy + 58
+        for line in cta_lines:
+            draw.text((margin_l + 26, ty), line, font=cta_body_font, fill=WHITE)
+            ty += 46
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_png, format="PNG", optimize=True)

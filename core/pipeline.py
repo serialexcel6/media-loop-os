@@ -860,7 +860,7 @@ def main() -> int:
                 print(f"[pipeline] T1 backdrop warning (using gradient): {exc}", flush=True)
 
         from core.cards import render_t1_editorial_card
-        card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=bg_image)
+        card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=bg_image, brand_label=brand.display_name)
         readable_name = make_readable_basename(str(script.get("title", "")), job_id)
         output_mp4 = out_dir / f"{readable_name}.mp4"
         output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
@@ -901,6 +901,8 @@ def main() -> int:
             thumb_b64 = _extract_preview_thumb_b64(card_png, out_dir) or _extract_preview_thumb_b64(output_mp4, out_dir)
             if thumb_b64:
                 qa_info["preview_thumb_b64"] = thumb_b64
+            gemini_key_qa = os.environ.get("GEMINI_API_KEY", "").strip()
+            qa_info["preview_review"] = review_rendered_preview(gemini_key_qa, [output_mp4], script, brand, is_video=True)
             resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
