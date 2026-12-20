@@ -192,17 +192,16 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     "}",
   ].join("\n");
 
+  // Worker ctx.waitUntil() has a 30s hard limit: use fast Flash models with tight timeouts
   const attempts = [
-    { model: "gemini-4-hydrogen", useSearch: true },
-    { model: "gemini-4-hydrogen", useSearch: false },
-    { model: "gemini-3.8-flash", useSearch: false },
-    { model: "gemini-flash-latest", useSearch: false },
-    { model: "gemini-3.5-flash-lite", useSearch: false },
-    { model: "gemini-2.5-flash-lite", useSearch: false },
+    { model: "gemini-3.8-flash", useSearch: true, timeoutMs: 12000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 8000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 5000 },
+    { model: "gemini-2.5-flash-lite", useSearch: false, timeoutMs: 4000 },
   ];
   let lastErr = "";
 
-  for (const { model, useSearch } of attempts) {
+  for (const { model, useSearch, timeoutMs } of attempts) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const payload = {
       contents: [{ parts: [{ text: prompt }] }],
@@ -218,7 +217,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(timeoutMs || 10000),
       });
       if (!res.ok) {
         lastErr = `${model} HTTP ${res.status}`;
@@ -261,6 +260,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
 }
 
 export async function sendDailySignals(env, chatId, count = 3) {
+  try {
   const brand = await getActiveBrand(env);
   await cleanStalePitches(env, brand, { maxAgeHours: 48 });
   const profile = await getBrandProfile(env, brand);
@@ -302,6 +302,13 @@ export async function sendDailySignals(env, chatId, count = 3) {
       .run();
   }
   return signals.length;
+  } catch (err) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: `⚠️ Ошибка подбора тем: ${String(err).slice(0, 180)}`,
+    }).catch(() => {});
+    return 0;
+  }
 }
 
 export async function handleSignalsCommand(env, ctx, chatId, trimmed) {

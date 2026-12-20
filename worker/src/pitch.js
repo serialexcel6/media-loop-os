@@ -123,16 +123,14 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   ].join("\n");
 
   const attempts = [
-    { model: "gemini-4-hydrogen", useSearch: true },
-    { model: "gemini-4-hydrogen", useSearch: false },
-    { model: "gemini-3.8-flash", useSearch: false },
-    { model: "gemini-flash-latest", useSearch: false },
-    { model: "gemini-3.5-flash-lite", useSearch: false },
-    { model: "gemini-2.5-flash-lite", useSearch: false },
+    { model: "gemini-3.8-flash", useSearch: true, timeoutMs: 12000 },
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 8000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 5000 },
+    { model: "gemini-2.5-flash-lite", useSearch: false, timeoutMs: 4000 },
   ];
   let lastErr = "";
 
-  for (const { model, useSearch } of attempts) {
+  for (const { model, useSearch, timeoutMs } of attempts) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const payload = {
       contents: [{ parts: [{ text: prompt }] }],
