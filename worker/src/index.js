@@ -54,6 +54,7 @@ import {
   handleLogTikTokCommand,
   handleStrategyCommand,
   handleSyncAnalyticsCommand,
+  sendCouncilHub,
   upsertAnalytics,
 } from "./analytics.js";
 import {
@@ -268,6 +269,11 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     const active = await getActiveBrand(env);
     const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 0 });
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Воронка чиста — Коля оценит.`);
+    return;
+  }
+
+  if (trimmed.startsWith("/council")) {
+    await sendCouncilHub(env, chatId);
     return;
   }
 
@@ -564,7 +570,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.6.3" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "4.7.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints

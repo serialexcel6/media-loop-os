@@ -386,25 +386,54 @@ def _run_funnel_audit_tool(recent_jobs: list[dict[str, Any]], videos: list[dict[
     }
 
 
-def _get_agent_names(brand: dict[str, Any] | None) -> tuple[str, str, str]:
+def _fetch_recent_yt_comments(yt_token: str | None, videos: list[dict[str, Any]], max_videos: int = 4) -> list[dict[str, str]]:
+    """Reads real YouTube comments on recent/top videos for Viewer (Витя) & Council emotion checks."""
+    if not yt_token or not videos:
+        return []
+    yt_vids = [v for v in videos if str(v.get("platform") or "").lower() == "youtube" and v.get("video_id")]
+    comments: list[dict[str, str]] = []
+    for v in yt_vids[:max_videos]:
+        vid = str(v.get("video_id") or "").strip()
+        if not vid:
+            continue
+        try:
+            data = _yt_get(
+                yt_token,
+                "commentThreads",
+                {"part": "snippet", "videoId": vid, "order": "relevance", "maxResults": 8, "textFormat": "plainText"},
+            )
+            for item in data.get("items", []):
+                sn = (item.get("snippet") or {}).get("topLevelComment", {}).get("snippet") or {}
+                txt = str(sn.get("textDisplay") or "").strip()
+                if txt:
+                    comments.append({
+                        "video": str(v.get("title") or vid)[:45],
+                        "likes": str(sn.get("likeCount") or 0),
+                        "text": txt[:200],
+                    })
+        except Exception:
+            continue
+    return comments[:20]
+
+
+def _get_agent_names(brand: dict[str, Any] | None) -> dict[str, str]:
     cfg = (brand or {}).get("council_agents") if isinstance(brand, dict) else None
     cfg = cfg if isinstance(cfg, dict) else {}
-    strategist = str(cfg.get("strategist") or "Стратег").strip()
-    auditor = str(cfg.get("auditor") or "Коля").strip()
-    critic = str(cfg.get("critic") or "Изюм").strip()
-    return strategist, auditor, critic
+    return {
+        "strategist": str(cfg.get("strategist") or "Стратег").strip(),
+        "auditor": str(cfg.get("auditor") or "Коля").strip(),
+        "critic": str(cfg.get("critic") or "Изюм").strip(),
+        "viewer": str(cfg.get("viewer") or "Витя").strip(),
+        "producer": str(cfg.get("producer") or "Дима").strip(),
+    }
 
 
-def run_council_debate(brand_slug: str, silent: bool = False) -> int:
-    """3-Role Multi-Agent Council Debate (Strategist <-> Loop Auditor <-> Editorial Critic) -> Consensus."""
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[str, Any]:
     yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("GOOGLE_REFRESH_TOKEN")
     g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
-
     ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
     profile = ctx.get("brand") or {}
-    strategist_name, auditor_name, critic_name = _get_agent_names(profile)
+    names = _get_agent_names(profile)
     videos = ctx.get("videos") or []
     audience = ctx.get("audience_profile") or {}
     outliers = ctx.get("competitor_outliers") or []
@@ -412,7 +441,7 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
     prev_strategy = ctx.get("previous_strategy") or {}
     recent_jobs = ctx.get("recent_jobs") or []
 
-    if yt_token:
+    if fetch_breakouts and yt_token:
         try:
             fresh_breakouts = hunt_micro_channel_breakouts(yt_token, profile)
             if fresh_breakouts:
@@ -420,6 +449,7 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
         except Exception as exc:
             print(f"[council] Breakout hunter warning: {exc}", flush=True)
 
+    yt_comments = _fetch_recent_yt_comments(yt_token, videos)
     retention_diag = _run_retention_diagnostics(videos)
     funnel_diag = _run_funnel_audit_tool(recent_jobs, videos)
     top_videos = sorted(videos, key=lambda v: int(v.get("views") or 0), reverse=True)[:12]
@@ -439,23 +469,53 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
         "audience": audience,
         "competitor_outliers": outliers[:6],
         "micro_breakouts": breakouts[:6],
+        "youtube_comments": yt_comments[:15],
         "retention_diagnostics": retention_diag,
         "funnel_diagnostics": funnel_diag,
     }
+    return {
+        "yt_token": yt_token,
+        "g_token": g_token,
+        "profile": profile,
+        "names": names,
+        "breakouts": breakouts,
+        "prev_strategy": prev_strategy,
+        "recent_jobs": recent_jobs,
+        "data_snapshot": data_snapshot,
+    }
 
-    # --- ROUND 1A: STRATEGIST PROPOSAL (Pro + Google Search) ---
-    print("[council] Round 1A: Strategist proposing...", flush=True)
+
+def run_council_debate(brand_slug: str, silent: bool = False) -> int:
+    """5-Agent Multi-Agent Council Debate (Стратег <-> Коля <-> Изюм <-> Витя <-> Дима) -> Consensus."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    bundle = _load_council_bundle(brand_slug, fetch_breakouts=True)
+    names = bundle["names"]
+    data_snapshot = bundle["data_snapshot"]
+    prev_strategy = bundle["prev_strategy"]
+    recent_jobs = bundle["recent_jobs"]
+    breakouts = bundle["breakouts"]
+    g_token = bundle["g_token"]
+
+    st_name = names["strategist"]
+    au_name = names["auditor"]
+    cr_name = names["critic"]
+    vw_name = names["viewer"]
+    pr_name = names["producer"]
+
+    # --- ROUND 1A: STRATEGIST PROPOSAL (Neon + Google Search) ---
+    print(f"[council] Round 1A: {st_name} proposing...", flush=True)
     strategist_draft = _call_gemini_role(
-        f"""You are the Chief Growth Strategist in a 3-agent MediaLoop OS Council.
-Operate strictly like a data-driven YouTube/TikTok growth analyst using REAL diagnostic tool outputs provided below (Retention & Engagement Velocity Dashboard, Duration Bucket Performance, Competitor Outlier Multiplier 1of10/vidIQ-style data, Micro-Channel Breakout Scanner, and live Google Search).
-NEVER rely on vague opinions or subjective taste — ground EVERY proposal in concrete metrics (views, save/share rates, duration buckets, breakout ratios) and specify the exact winning production mechanics (0-2s hook structure, visual format, pacing, length).
+        f"""You are {st_name}, Chief Growth Strategist in a 5-agent MediaLoop OS Council.
+Use REAL diagnostic tool outputs provided below (Retention & Engagement Velocity Dashboard, Duration Bucket Performance, Competitor Outliers, Micro-Channel Breakouts, real YouTube audience comments, and live Google Search).
+Propose a sharp 48-hour growth plan (including Female/Male/Universal audience A/B tests and micro-channel breakout adaptations) backed by concrete numbers and production mechanics.
 
-LIVE DATA:
+LIVE DATA & TOOL OUTPUTS:
 {json.dumps(data_snapshot, ensure_ascii=False)}
 
 Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's language):
 {{
-  "thesis": "2-sentence core growth thesis",
+  "thesis": "2-sentence core growth thesis grounded in numbers",
   "proposed_experiments": [{{"segment": "Женская / Мужская / Универсальная", "format": "Reels/Shorts/Carousel", "hypothesis": "..."}}],
   "proposed_breakouts": [{{"source_title": "...", "our_angle": "..."}}],
   "proposed_directives": ["directive 1", "directive 2", "directive 3", "directive 4"]
@@ -464,59 +524,65 @@ Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's la
         allow_search=True,
     )
 
-    # --- ROUND 1B: LOOP AUDITOR + EDITORIAL CRITIC CHALLENGE (Isolated clean context!) ---
-    print("[council] Round 1B: Auditor & Critic challenging Strategist...", flush=True)
+    # --- ROUND 1B: 4 SPECIALISTS CHALLENGE STRATEGIST (Коля + Изюм + Витя + Дима) ---
+    print(f"[council] Round 1B: {au_name}, {cr_name}, {vw_name}, {pr_name} reviewing...", flush=True)
     challenge = _call_gemini_role(
-        f"""You are TWO independent strict reviewers in a 3-agent Council:
-1. LOOP AUDITOR "{auditor_name}" (Analytics & Funnel Auditor): Rely strictly on the `funnel_audit_tools` output (conversion rate, status breakdown, `auto_duplicate_flags`) and real D1 logs vs previous directives. Verify execution with numbers, not opinions. Give an honest Loop Health Score (1-10) and concrete red flags.
-2. EDITORIAL CRITIC "{critic_name}" (Retention & Hook Specialist): Audit the Strategist's draft using real retention-engineering frameworks (0-2s Pattern Interrupt, 2-5s Stakes, pacing density, save/share triggers from `retention_tools`, and outlier mechanics). Reject any idea that lacks proven retention structure, specific visual/hook mechanics, or relies on clichés.
+        f"""You are FOUR independent specialists in a 5-agent MediaLoop OS Council challenging {st_name}'s draft:
+1. LOOP AUDITOR "{au_name}" (Funnel & Execution): Use `funnel_diagnostics` (conversion rate, status breakdown, `auto_duplicate_flags`) & D1 logs vs previous directives. Give an honest Loop Health Score (1-10) and concrete red flags.
+2. EDITORIAL CRITIC "{cr_name}" (Retention & Hook Specialist): Audit 0-2s Pattern Interrupt, clichés, intellectual rigor, and save/share triggers from `retention_diagnostics`. Tear apart weak or generic hooks.
+3. LIVE VIEWER "{vw_name}" (Cold Scroller / Human Gut Feel): Forget metrics — react like a tired evening scroller seeing this for the first time + read `youtube_comments`. Say bluntly what feels boring/too academic vs what hits emotionally and makes someone share it.
+4. PACKAGING PRODUCER "{pr_name}" (Visuals, Pacing & 5-Platform Packaging): Specify concrete visual/audio/format packaging (stop-frame, cut rhythm, T2 Carousel vs T4/T5 Video vs X thread, optimal length).
 
 PREVIOUS CONSENSUS DIRECTIVES:
 {json.dumps(prev_strategy.get("next_week_directives", []), ensure_ascii=False)}
 
-RECENT D1 JOBS (actual production history):
+RECENT ACTIVE D1 JOBS:
 {json.dumps(recent_jobs[:10], ensure_ascii=False)}
 
-STRATEGIST DRAFT PROPOSAL TO CHALLENGE:
+STRATEGIST DRAFT TO CHALLENGE:
 {json.dumps(strategist_draft, ensure_ascii=False)}
 
-BRAND TONE & RETENTION DIAGNOSTICS:
-{json.dumps({"brand": data_snapshot["brand"], "retention_tools": data_snapshot["retention_diagnostics"], "funnel_audit_tools": data_snapshot["funnel_diagnostics"]}, ensure_ascii=False)}
+DIAGNOSTICS & AUDIENCE COMMENTS:
+{json.dumps({"brand": data_snapshot["brand"], "retention_tools": data_snapshot["retention_diagnostics"], "funnel_tools": data_snapshot["funnel_diagnostics"], "youtube_comments": data_snapshot["youtube_comments"]}, ensure_ascii=False)}
 
 Return ONLY valid JSON (in Russian):
 {{
   "loop_health_score": 8,
-  "auditor_verdict": "2 crisp sentences on whether the loop is genuinely learning and executing",
+  "auditor_verdict": "1-2 crisp sentences from {au_name} on execution & funnel health",
   "auditor_red_flags": ["flag 1", "flag 2"],
-  "critic_objections": ["sharp objection to strategist draft 1", "objection 2", "objection 3"],
-  "critic_counter_proposals": ["sharper alternative 1", "sharper alternative 2"]
+  "critic_objections": ["sharp objection from {cr_name} 1", "objection 2"],
+  "viewer_reaction": "1-2 blunt human sentences from {vw_name} (what hooks emotionally vs where they swipe away)",
+  "producer_packaging": "1-2 concrete visual/format/pacing recommendations from {pr_name}"
 }}""",
         prefer_pro=False,
         allow_search=False,
     )
 
-    # --- ROUND 2: FINAL CONSENSUS (Strategist responds to Auditor & Critic) ---
-    print("[council] Round 2: Reaching final consensus...", flush=True)
+    # --- ROUND 2: FINAL 5-AGENT CONSENSUS (Neon) ---
+    print("[council] Round 2: Reaching 5-agent consensus...", flush=True)
     consensus = _call_gemini_role(
-        f"""You are chairing Round 2 (Final Consensus) of the 3-agent MediaLoop OS Council ({strategist_name} + Loop Auditor {auditor_name} + Editorial Critic {critic_name}).
-Reconcile {strategist_name}'s draft with {auditor_name}'s factual red flags and {critic_name}'s ruthless objections.
-Drop weak ideas, sharpen hooks, incorporate valid counter-proposals, and in debate_highlights refer to the agents by name ({auditor_name}, {critic_name}, {strategist_name}) so the owner sees who caught what.
+        f"""You are chairing Round 2 (Final Consensus) of the 5-agent MediaLoop OS Council ({st_name}, {au_name}, {cr_name}, {vw_name}, {pr_name}).
+Reconcile {st_name}'s data-backed plan with {au_name}'s audit, {cr_name}'s retention critique, {vw_name}'s raw human viewer gut feel, and {pr_name}'s visual/format packaging.
+In `debate_highlights`, refer to the agents by name ({au_name}, {cr_name}, {vw_name}, {pr_name}, {st_name}) so the owner sees the real debate.
 
 STRATEGIST DRAFT:
 {json.dumps(strategist_draft, ensure_ascii=False)}
 
-AUDITOR & CRITIC CHALLENGE:
+4-SPECIALIST CHALLENGE:
 {json.dumps(challenge, ensure_ascii=False)}
 
 Return ONLY valid JSON (in Russian, topic examples in brand's target language):
 {{
   "loop_health_score": {int(challenge.get("loop_health_score") or 8)},
-  "executive_summary": "2 crisp sentences summarizing the agreed course for the next 48 hours",
+  "executive_summary": "2 crisp sentences summarizing the agreed 48h course balancing data + human emotion + packaging",
   "debate_highlights": [
-    "О чём спорили и какое решение приняли (1)",
-    "О чём спорили и какое решение приняли (2)"
+    "О чём спорили и к чему пришли (1)",
+    "О чём спорили и к чему пришли (2)",
+    "О чём спорили и к чему пришли (3)"
   ],
-  "auditor_verdict": "1-2 sentences on loop execution health",
+  "auditor_verdict": "1-2 sentences from {au_name}",
+  "viewer_reaction": "1-2 sentences from {vw_name}",
+  "producer_packaging": "1-2 sentences from {pr_name}",
   "winning_patterns": ["pattern 1", "pattern 2", "pattern 3"],
   "avoid_patterns": ["avoid 1", "avoid 2"],
   "audience_experiments": [
@@ -550,38 +616,31 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         },
     )
 
-    # Save full Council Debate transcript to Google Drive 06-ANALYTICS/
+    # Save full 5-agent Council transcript to Google Drive 06-ANALYTICS/
     if g_token:
         try:
             tree = ensure_project_tree(g_token, brand_slug)
             md_lines = [
-                f"# AI Council Debate & Consensus — {brand_slug} ({today})",
+                f"# 5-Agent AI Council Debate & Consensus — {brand_slug} ({today})",
                 f"_Loop Health Score: {consensus.get('loop_health_score', 'N/A')}/10 • Model: {consensus.get('_model', 'gemini')}_",
                 "",
                 "## Executive Consensus",
                 str(consensus.get("executive_summary", "")),
                 "",
-                "## Debate Highlights (Consensus Protocol)",
+                "## Debate Highlights",
                 *[f"- {x}" for x in (consensus.get("debate_highlights") or [])],
                 "",
-                "## Round 1 — Strategist Initial Thesis",
-                str(strategist_draft.get("thesis", "")),
-                "",
-                f"## Round 1 — {auditor_name} (Auditor) & {critic_name} (Critic) Objections",
-                f"**{auditor_name} (Auditor) Verdict:** {challenge.get('auditor_verdict', '')}",
-                *[f"- [{auditor_name}] {x}" for x in (challenge.get("auditor_red_flags") or [])],
-                *[f"- [{critic_name}] {x}" for x in (challenge.get("critic_objections") or [])],
+                f"## Round 1 — {au_name} (Auditor), {cr_name} (Critic), {vw_name} (Viewer), {pr_name} (Producer)",
+                f"- **{au_name}:** {challenge.get('auditor_verdict', '')}",
+                *[f"  - Flag: {x}" for x in (challenge.get("auditor_red_flags") or [])],
+                *[f"- **{cr_name}:** {x}" for x in (challenge.get("critic_objections") or [])],
+                f"- **{vw_name}:** {challenge.get('viewer_reaction', '')}",
+                f"- **{pr_name}:** {challenge.get('producer_packaging', '')}",
                 "",
                 "## Agreed Audience A/B Experiments",
                 *[
                     f"- **{e.get('segment', '')}** ({e.get('format', '')}): {e.get('hypothesis', '')} — KPI: {e.get('success_metric', '')}"
                     for e in (consensus.get("audience_experiments") or [])
-                ],
-                "",
-                "## Micro-Channel Breakout Angles",
-                *[
-                    f"- **{b.get('source_title', '')}** → {b.get('our_angle', '')}"
-                    for b in (consensus.get("breakout_opportunities") or [])
                 ],
                 "",
                 "## Final Directives (Injected into /signals & /new)",
@@ -600,7 +659,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         health = consensus.get("loop_health_score", "—")
         blocks = [
             f"🏛 <b>Совет ИИ ({_esc(brand_slug)}) • Петля: {health}/10</b>",
-            f"<i>🧠 {_esc(strategist_name)} ↔ 🔎 {_esc(auditor_name)} (аудитор) ↔ ✂️ {_esc(critic_name)} (критик) • {today}</i>",
+            f"<i>🧠 {_esc(st_name)} ↔ 🔎 {_esc(au_name)} ↔ ✂️ {_esc(cr_name)} ↔ 👁️ {_esc(vw_name)} ↔ 🎬 {_esc(pr_name)}</i>",
             "",
             _esc(consensus.get("executive_summary", "")),
         ]
@@ -608,10 +667,15 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         if debates:
             blocks.append("\n<b>💬 О чём спорили и к чему пришли:</b>\n" + "\n".join(f"• {_esc(d)}" for d in debates[:3]))
         if consensus.get("auditor_verdict"):
-            blocks.append(f"\n<b>🔎 {_esc(auditor_name)} (аудитор):</b> {_esc(consensus.get('auditor_verdict'))}")
-        top_critic = (challenge.get("critic_objections") or [])
+            blocks.append(f"\n<b>🔎 {_esc(au_name)}:</b> {_esc(consensus.get('auditor_verdict'))}")
+        top_critic = challenge.get("critic_objections") or []
         if top_critic:
-            blocks.append(f"<b>✂️ {_esc(critic_name)} (критик):</b> {_esc(top_critic[0])}")
+            blocks.append(f"<b>✂️ {_esc(cr_name)}:</b> {_esc(top_critic[0])}")
+        if consensus.get("viewer_reaction") or challenge.get("viewer_reaction"):
+            blocks.append(f"<b>👁️ {_esc(vw_name)}:</b> {_esc(consensus.get('viewer_reaction') or challenge.get('viewer_reaction'))}")
+        if consensus.get("producer_packaging") or challenge.get("producer_packaging"):
+            blocks.append(f"<b>🎬 {_esc(pr_name)}:</b> {_esc(consensus.get('producer_packaging') or challenge.get('producer_packaging'))}")
+
         exps = consensus.get("audience_experiments") or []
         if exps:
             blocks.append(
@@ -620,12 +684,6 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                     f"• <b>{_esc(e.get('segment', ''))}</b> ({_esc(e.get('format', ''))}): {_esc(e.get('hypothesis', ''))}"
                     for e in exps[:3]
                 )
-            )
-        opps = consensus.get("breakout_opportunities") or []
-        if opps:
-            blocks.append(
-                "\n<b>🚀 Малые прорывы:</b>\n"
-                + "\n".join(f"• {_esc(o.get('our_angle', ''))}" for o in opps[:2])
             )
         dirs = consensus.get("next_week_directives") or []
         if dirs:
@@ -638,11 +696,132 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
             keyboard=[
                 [{"text": "📡 Подобрать 3 темы по консенсусу", "callback_data": "discover_signals:3"}],
                 [
-                    {"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"},
+                    {"text": "🧹 Очистить черновики", "callback_data": "sys_open:clean_pitches"},
                     {"text": "📅 Календарь 14 дн.", "callback_data": "queue_view:14d"},
+                ],
+                [
+                    {"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"},
+                    {"text": "🏛 Хаб Совета ИИ", "callback_data": "council_hub:open"},
                 ],
             ],
         )
+
+    return 0
+
+
+def run_single_agent(brand_slug: str, agent_key: str) -> int:
+    """Fast individual report from 1 chosen agent (strategist | auditor | critic | viewer | producer) + concrete action buttons."""
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    key = str(agent_key or "strategist").strip().lower()
+    if key not in ("strategist", "auditor", "critic", "viewer", "producer"):
+        key = "strategist"
+
+    bundle = _load_council_bundle(brand_slug, fetch_breakouts=(key == "strategist"))
+    names = bundle["names"]
+    snap = bundle["data_snapshot"]
+    name = names[key]
+
+    meta = {
+        "strategist": {
+            "icon": "🧠",
+            "title": f"{name} • Стратегия и рост",
+            "prefer_pro": True,
+            "search": True,
+            "role": f"You are {name}, Chief Growth Strategist. Analyze retention/engagement metrics, competitor outliers, micro-breakouts, and live Google Search. Give 3 concrete data-backed growth moves for the next 48 hours.",
+            "buttons": [
+                [{"text": "📡 Подобрать 3 темы по стратегии", "callback_data": "discover_signals:3"}],
+                [
+                    {"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"},
+                    {"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"},
+                ],
+            ],
+        },
+        "auditor": {
+            "icon": "🔎",
+            "title": f"{name} • Аудит воронки и дисциплины",
+            "prefer_pro": False,
+            "search": False,
+            "role": f"You are {name}, Loop Auditor. Inspect `funnel_diagnostics` (conversion rate, status counts, auto_duplicate_flags) and recent D1 jobs vs previous directives. Give an honest score 1-10, list exact bottlenecks/duplicates, and state what to clean or release next.",
+            "buttons": [
+                [
+                    {"text": "🧹 Очистить черновики", "callback_data": "sys_open:clean_pitches"},
+                    {"text": "📅 Календарь 14 дн.", "callback_data": "queue_view:14d"},
+                ],
+                [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
+            ],
+        },
+        "critic": {
+            "icon": "✂️",
+            "title": f"{name} • Жёсткий разбор хуков и качества",
+            "prefer_pro": False,
+            "search": False,
+            "role": f"You are {name}, ruthless Retention & Editorial Critic. Dissect the brand's recent video titles/hooks and weak performers using retention mechanics (0-2s pattern interrupt, save/share triggers, cliché detection). Point out what is weak and propose 2-3 razor-sharp hook upgrades in the brand's language.",
+            "buttons": [
+                [{"text": "📡 Свежие темы без клише", "callback_data": "discover_signals:3"}],
+                [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
+            ],
+        },
+        "viewer": {
+            "icon": "👁️",
+            "title": f"{name} • Глазами живого зрителя",
+            "prefer_pro": False,
+            "search": False,
+            "role": f"You are {name}, an ordinary tired evening scroller (Cold Viewer). React with raw human honesty to the brand's recent titles/topics AND real `youtube_comments`. Say what feels alive and relatable vs what feels cold/academic/boring, and suggest 2-3 human angles people would actually send to a friend.",
+            "buttons": [
+                [{"text": "📡 Темы по живым болям", "callback_data": "discover_signals:3"}],
+                [
+                    {"text": "🔄 Синхр. аналитику", "callback_data": "analytics_sync:all"},
+                    {"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"},
+                ],
+            ],
+        },
+        "producer": {
+            "icon": "🎬",
+            "title": f"{name} • Упаковка, визуал и платформы",
+            "prefer_pro": False,
+            "search": False,
+            "role": f"You are {name}, Packaging & Visual Producer. Look at duration buckets (`avg_views_by_duration_bucket`), retention metrics, and brand tone. Give concrete packaging upgrades: 0-2s visual stop-frame, pacing/cut rhythm, audio/pause style, and which formats (T2 Carousel vs T4/T5 Video vs X thread vs 16:9) to prioritize this week.",
+            "buttons": [
+                [
+                    {"text": "📅 Календарь 14 дн.", "callback_data": "queue_view:14d"},
+                    {"text": "📡 Подобрать темы", "callback_data": "discover_signals:3"},
+                ],
+                [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
+            ],
+        },
+    }[key]
+
+    print(f"[agent_report] Running {key} ({name})...", flush=True)
+    res = _call_gemini_role(
+        f"""{meta['role']}
+
+LIVE DATA:
+{json.dumps({"brand": snap["brand"], "top_videos": snap["top_videos"][:8], "low_videos": snap["low_videos"][:4], "retention_diagnostics": snap["retention_diagnostics"], "funnel_diagnostics": snap["funnel_diagnostics"], "youtube_comments": snap["youtube_comments"][:12], "competitor_outliers": snap["competitor_outliers"][:4], "micro_breakouts": snap["micro_breakouts"][:4], "previous_directives": bundle["prev_strategy"].get("next_week_directives", [])}, ensure_ascii=False)}
+
+Return ONLY valid JSON (in Russian, topic/hook examples in the brand's language):
+{{
+  "headline": "1 crisp punchy verdict sentence in this agent's authentic voice",
+  "key_findings": ["finding 1 with concrete facts/examples", "finding 2", "finding 3"],
+  "concrete_actions": ["actionable step 1", "actionable step 2", "actionable step 3"]
+}}""",
+        prefer_pro=bool(meta["prefer_pro"]),
+        allow_search=bool(meta["search"]),
+    )
+
+    if tg_token and tg_chat:
+        lines = [
+            f"{meta['icon']} <b>{_esc(meta['title'])}</b> (<code>{_esc(brand_slug)}</code>)",
+            "",
+            f"<i>{_esc(res.get('headline', ''))}</i>",
+        ]
+        findings = res.get("key_findings") or []
+        if findings:
+            lines.append("\n<b>📌 Что увидел:</b>\n" + "\n".join(f"• {_esc(x)}" for x in findings[:4]))
+        actions = res.get("concrete_actions") or []
+        if actions:
+            lines.append("\n<b>⚡ Что делаем прямо сейчас:</b>\n" + "\n".join(f"• {_esc(x)}" for x in actions[:4]))
+        _send_tg_html(tg_token, tg_chat, "\n".join(lines), keyboard=meta["buttons"])
 
     return 0
 

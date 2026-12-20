@@ -563,9 +563,12 @@ export async function handleAnalyticsCommand(env, chatId) {
       inline_keyboard: [
         [
           { text: "🔄 Синхр. аналитику", callback_data: "analytics_sync:all" },
-          { text: "🏛 Совет ИИ", callback_data: "strategy_run:now" },
+          { text: "🏛 Совет ИИ (5 агентов)", callback_data: "council_hub:open" },
         ],
-        [{ text: "📡 Подобрать 3 темы по стратегии", callback_data: "discover_signals:3" }],
+        [
+          { text: "📡 3 темы по стратегии", callback_data: "discover_signals:3" },
+          { text: "📅 Календарь 14 дн.", callback_data: "queue_view:14d" },
+        ],
       ],
     },
   });
@@ -662,7 +665,87 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
     await handleTikTokSetupCommand(env, chatId);
     return true;
   }
+  if (action === "council_hub") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    await sendCouncilHub(env, chatId);
+    return true;
+  }
+  if (action === "council_run") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🏛 Собираю всех 5 агентов..." });
+    await handleStrategyCommand(env, chatId);
+    return true;
+  }
+  if (action === "council_agent") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚡ Вызываю агента..." });
+    await handleSingleAgentCommand(env, chatId, arg);
+    return true;
+  }
   return false;
+}
+
+export async function sendCouncilHub(env, chatId) {
+  const active = await getActiveBrand(env);
+  const text = [
+    `🏛 <b>Совет ИИ</b> (<code>${escapeHtml(active)}</code>)`,
+    "",
+    "Запусти общий спор всех 5 агентов или вызови любого специалиста отдельно для быстрого отчёта и действий:",
+    "• <b>🧠 Стратег</b> — цифры, тренды, малые прорывы",
+    "• <b>🔎 Коля</b> — аудит воронки, дубли, контроль цикла",
+    "• <b>✂️ Изюм</b> — жёсткий разбор хуков, клише и удержания",
+    "• <b>👁️ Витя</b> — живой зритель + комментарии YouTube",
+    "• <b>🎬 Дима</b> — упаковка, визуальный ритм и форматы",
+  ].join("\n");
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🏛 Общий Совет (все 5 агентов)", callback_data: "council_run:all" }],
+        [
+          { text: "🧠 Стратег", callback_data: "council_agent:strategist" },
+          { text: "🔎 Коля • Аудит", callback_data: "council_agent:auditor" },
+        ],
+        [
+          { text: "✂️ Изюм • Критик", callback_data: "council_agent:critic" },
+          { text: "👁️ Витя • Зритель", callback_data: "council_agent:viewer" },
+        ],
+        [
+          { text: "🎬 Дима • Упаковка", callback_data: "council_agent:producer" },
+          { text: "🧹 Очистить черновики", callback_data: "sys_open:clean_pitches" },
+        ],
+        [
+          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
+          { text: "📅 Календарь 14 дн.", callback_data: "queue_view:14d" },
+        ],
+      ],
+    },
+  });
+}
+
+export async function handleSingleAgentCommand(env, chatId, agentKey) {
+  const active = await getActiveBrand(env);
+  const labels = {
+    strategist: "🧠 Стратег (цифры, тренды, гипотезы)",
+    auditor: "🔎 Коля (аудит воронки и дублей)",
+    critic: "✂️ Изюм (жёсткий разбор хуков и качества)",
+    viewer: "👁️ Витя (живой зритель + комментарии YouTube)",
+    producer: "🎬 Дима (визуал, ритм и упаковка под платформы)",
+  };
+  const key = labels[agentKey] ? agentKey : "strategist";
+  const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+    brand: active,
+    topic: key,
+    voice: "Algenib",
+    job_id: makeJobId(),
+    mode: "agent_report",
+    tier: "t4",
+  });
+  if (dispatch.ok) {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚡ Вызываю: ${labels[key]} (${active})... Отчёт и кнопки действий придут через ~25–40 сек.`);
+  } else {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось вызвать агента: ${dispatch.error}`);
+  }
 }
 
 export async function handleStrategyCommand(env, chatId) {
@@ -681,7 +764,7 @@ export async function handleStrategyCommand(env, chatId) {
       env.TELEGRAM_BOT_TOKEN,
       chatId,
       `🏛 Запускаю Совет ИИ (${active})...
-Идёт дискуссия 3 агентов: 🧠 Стратег ↔ 🔎 Коля (аудитор) ↔ ✂️ Изюм (критик) (аналитика, Ж/М-тесты, малые прорывы и проверка выполнения прошлых решений). Отчёт придёт через ~60–90 сек.`
+Идёт дискуссия 5 агентов: 🧠 Стратег ↔ 🔎 Коля ↔ ✂️ Изюм ↔ 👁️ Витя ↔ 🎬 Дима (аналитика, Ж/М-тесты, малые прорывы и проверка выполнения прошлых решений). Отчёт придёт через ~60–90 сек.`
     );
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить Совет ИИ: ${dispatch.error}`);
