@@ -417,7 +417,7 @@ def run_breakout_hunter(brand_slug: str) -> int:
             )
         lines.extend(["", "<i>Нажми кнопку ниже, чтобы Совет разобрал конкретный прорыв или сразу превратил его в питч:</i>"])
         kb: list[list[dict[str, str]]] = []
-        for idx in range(1, min(len(breakouts), 4) + 1):
+        for idx in range(1, min(len(breakouts), 6) + 1):
             kb.append([
                 {"text": f"🏛 Разобрать #{idx} Советом", "callback_data": f"breakout_council:{idx}"},
                 {"text": f"⚡ В питч #{idx}", "callback_data": f"breakout_pitch:{idx}"},

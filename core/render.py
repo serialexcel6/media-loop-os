@@ -276,7 +276,8 @@ def _render_animated_scenes_backdrop(
                     cmd.extend(["-stream_loop", "-1", "-t", f"{cd:.3f}", "-i", str(media)])
             else:
                 vid_src_durs.append(0.0)
-                cmd.extend(["-loop", "1", "-t", f"{cd:.3f}", "-i", str(media)])
+                # Single-frame input for zoompan (d=cf generates exact frame count; -loop 1 would multiply frames by 25*cd!)
+                cmd.extend(["-i", str(media)])
 
         filter_parts: list[str] = []
         for idx in range(n):
@@ -291,8 +292,8 @@ def _render_animated_scenes_backdrop(
                 pts_expr = f"{slow_factor:.4f}*(PTS-STARTPTS)" if slow_factor > 1.01 else "PTS-STARTPTS"
                 filter_parts.append(
                     f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-                    f"crop=1080:1920,setsar=1,setpts={pts_expr},fps={fps},trim=duration={cd:.3f},"
-                    f"setpts=PTS-STARTPTS,format=yuv420p[s{idx}]"
+                    f"crop=1080:1920,setsar=1,setpts={pts_expr},fps={fps},settb=1/{fps},"
+                    f"trim=duration={cd:.3f},setpts=PTS-STARTPTS,format=yuv420p[s{idx}]"
                 )
                 continue
 
@@ -323,7 +324,7 @@ def _render_animated_scenes_backdrop(
                 f"[{idx}:v]scale=2160:3840:force_original_aspect_ratio=increase,"
                 f"crop=2160:3840,setsar=1,"
                 f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={cf}:s=1080x1920:fps={fps},"
-                f"noise=alls=3:allf=t,format=yuv420p[s{idx}]"
+                f"noise=alls=3:allf=t,settb=1/{fps},trim=duration={cd:.3f},setpts=PTS-STARTPTS,format=yuv420p[s{idx}]"
             )
 
         if n == 1:
@@ -341,7 +342,7 @@ def _render_animated_scenes_backdrop(
                     cum_dur = offset + clip_durs[idx]
                 else:
                     # Clean cinema hard cut — ZERO cheap slides or muddy dissolves
-                    filter_parts.append(f"[{prev}][s{idx}]concat=n=2:v=1:a=0[{out_lbl}]")
+                    filter_parts.append(f"[{prev}][s{idx}]concat=n=2:v=1:a=0,settb=1/{fps}[{out_lbl}]")
                     cum_dur += clip_durs[idx]
                 prev = out_lbl
 

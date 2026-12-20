@@ -63,6 +63,7 @@ const DICT = {
     sys_btn_update: "⬆️ Update OS",
     sys_btn_hide: "🙈 Hide Buttons",
     unknown_cmd: "Unknown command. Tap /menu or send /new <topic>.",
+    new_usage: "✍️ Send your topic like this:\n<code>/new Your topic here</code>",
   },
   uk: {
     lang_name: "Українська",
@@ -121,6 +122,7 @@ const DICT = {
     sys_btn_update: "⬆️ Оновити OS",
     sys_btn_hide: "🙈 Сховати кнопки",
     unknown_cmd: "Невідома команда. Натисни /menu або напиши /new <тема>.",
+    new_usage: "✍️ Надішли свою тему так:\n<code>/new Твоя тема тут</code>",
   },
   ru: {
     lang_name: "Русский",
@@ -179,6 +181,7 @@ const DICT = {
     sys_btn_update: "⬆️ Обновить OS",
     sys_btn_hide: "🙈 Скрыть кнопки",
     unknown_cmd: "Неизвестная команда. Нажми /menu или отправь /new <тема>.",
+    new_usage: "✍️ Отправь свою тему так:\n<code>/new Твоя тема здесь</code>",
   },
 };
 

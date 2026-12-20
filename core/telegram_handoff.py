@@ -473,7 +473,7 @@ def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
         ])
     lines.extend([
         "=== GOOGLE FLOW WORKFLOW (9:16) ===",
-        "1. Generate Shot 00 first in Nano Banana and attach it as Style/Character Reference.",
+        "1. Generate Shot 00 first in Nano Banana (DO NOT upload Shot 00 to Drive!). Attach it ONLY to shots marked REF:00.",
         "2. For VEO_3_1 hero shots: generate Start Frame (Nano Banana) -> animate via Frames to Video (Veo 3.1).",
         "3. For NANO_BANANA shots: save PNG (FFmpeg animates with camera-matched motion + 35mm grain) OR animate in Flow using MOTION PROMPT.",
         "4. Upload to this Drive folder in order (no renaming needed!) and tap Assemble T5.",
@@ -493,7 +493,8 @@ def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
         est_s = max(3, min(9, round(len(narr.split()) / 2.35)))
         fp = str(b.get("frame_prompt") or b.get("visual_prompt") or "").strip()
         mp = str(b.get("motion_prompt") or "").strip()
-        meta_str = " | ".join(x for x in (tool, f"~{est_s}s", act, shot, lens, cam, f"cut:{cut}", f"subs:{sub}") if x)
+        ref_tag = "REF:00" if b.get("use_anchor_ref") else "NO_REF"
+        meta_str = " | ".join(x for x in (tool, ref_tag, f"~{est_s}s", act, shot, lens, cam, f"cut:{cut}", f"subs:{sub}") if x)
         lines.extend([
             f"--- SHOT {idx:02d} [{meta_str}] ---",
             f"Voiceover: {narr}",
@@ -546,7 +547,7 @@ def send_t5_flow_kit(
     if anchor:
         prompt_blocks.append(
             f"🎯 <b>Кадр 00 — Референс стиля и героя (сгенерируй ПЕРВЫМ в Nano Banana)</b>\n"
-            f"<i>Подкладывай этот кадр как референс в Flow ко всем сценам для 100% единства стиля:</i>\n"
+            f"<i>Прикрепляй Кадр 00 как референс ТОЛЬКО к сценам с пометкой 📎 С Кадром 00 (на Drive его загружать НЕ нужно):</i>\n"
             f"<pre>{html.escape(anchor)}</pre>"
         )
 
@@ -572,7 +573,7 @@ def send_t5_flow_kit(
         action = str(b.get("physical_action") or "").strip()
         meta_bits = " • ".join(x for x in (f"~{est_s}с", shot, lens, cam, cut_lbl, sub_lbl) if x)
         parts_blk = [
-            f"<b>Кадр {idx:02d}</b> [{tool_badge}]",
+            f"<b>Кадр {idx:02d}</b> [{tool_badge}] • {'📎 С Кадром 00' if b.get('use_anchor_ref') else '🚫 БЕЗ Кадра 00'}",
             f"<i>{html.escape(meta_bits)}</i>",
             f"🎙 «{html.escape(narr)}»",
         ]

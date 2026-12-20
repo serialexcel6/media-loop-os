@@ -316,6 +316,7 @@ RETURN ONLY VALID JSON:
     {{
       "index": 1,
       "flow_tool": "VEO_3_1 | NANO_BANANA",
+      "use_anchor_ref": true,
       "shot_type": "ECU (Macro) | Close-Up | Medium | Wide | Low-Angle | Overhead | OTS",
       "lens": "35mm anamorphic | 50mm prime | 85mm prime | 100mm macro",
       "camera_move": "Slow dolly push-in | Slow pull-back | Smooth pan left | Smooth pan right | Slow tilt up",
@@ -337,7 +338,8 @@ NON-NEGOTIABLE PRODUCTION RULES:
 6. CREATIVE SAFE-ZONE SUBTITLES (`subtitle_layout`): Vary subtitle placement purposefully across shots to match each frame's negative space!
    - Use `"center_hero"` ONLY for 2–3 high-impact punch beats (e.g., Shot 1 Hook, main Turn/Climax, or Final Line).
    - Alternate `"upper_left"`, `"upper_right"`, and `"lower_safe"` across the rest of the film (and compose `frame_prompt` so that area has clean dark/negative space). Never put `center_hero` on 3+ consecutive beats.
-7. STRICTLY NO clocks, watches, stopwatches, dials, numbers, letters, books with readable text, or phone screens anywhere.
+7. SHOT 00 ANCHOR DISCIPLINE (`use_anchor_ref`): Set `"use_anchor_ref": true` ONLY on shots that actually show the core anchor object or protagonist from Shot 00. Set `"use_anchor_ref": false` on standalone detail/environment/overhead shots without that anchor object (so Nano Banana does not clone the same framing/object into unrelated shots).
+8. STRICTLY NO clocks, watches, stopwatches, dials, numbers, letters, books with readable text, or phone screens anywhere.
 """
 
 def generate_script(
@@ -446,6 +448,7 @@ def generate_script(
                                 mp = str(sh.get("motion_prompt") or "").strip()
                                 ft = str(sh.get("flow_tool") or "NANO_BANANA").strip().upper()
                                 beat["flow_tool"] = "VEO_3_1" if ft == "VEO_3_1" else "NANO_BANANA"
+                                beat["use_anchor_ref"] = bool(sh.get("use_anchor_ref", False))
                                 beat["shot_type"] = str(sh.get("shot_type") or beat.get("shot_type") or "Close-Up").strip()
                                 beat["lens"] = str(sh.get("lens") or "50mm prime").strip()
                                 beat["camera_move"] = str(sh.get("camera_move") or beat.get("camera_move") or "Slow dolly push-in").strip()
