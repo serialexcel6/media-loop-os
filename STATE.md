@@ -55,3 +55,6 @@
 ## Stage 5.3.5 — All-Platform Mode Toggles (IG / TG / X) & Structured Publish Reminders
 - `worker/src/reports.js` + `worker/src/index.js`: Added unified publish mode toggles (`🚀 Автопубликация` / `🛑 Отключить автопостинг (Вручную)`) for Instagram, Telegram, and X right inside `⚙️ Система` alongside YouTube & TikTok, plus live 5-platform status summary.
 - `worker/src/calendar.js`: Redesigned 5-minute publish reminders (`runCalendarReminders`) with numbered platform-specific steps (file link, 1-tap copy blocks, format-aware checklist tip, quick `📅 Календарь` button) and optional Telegram channel auto-posting when `tg_publish_mode = 'auto'` and `TELEGRAM_CHANNEL_ID` is set.
+
+## Stage 5.3.6 — Platform-Specific Pre-Publish Arrow Checklists
+- `worker/src/calendar.js`: Replaced 1-line tips in 5-minute publish reminders with crisp arrow-step pre-publish checklists tailored to each platform & format (covering AI-content labels in TikTok/Instagram/YouTube, 'Not made for kids', high-quality upload toggle, IG 'Share to feed', and X first-reply rule).
