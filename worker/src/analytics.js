@@ -8,6 +8,7 @@
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getTikTokAccount, handleTikTokSetupCommand } from "./tiktok.js";
+import { getInstagramConfig, getInstagramStats, syncInstagramAnalytics } from "./instagram.js";
 
 const CONVEYOR_SLOTS = {
   1: {
@@ -740,6 +741,11 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
   const tgBadge = tgCfg?.chat_id
     ? `✅ Telegram: ${escapeHtml(tgLabel)} (👥 ${Number(tgStats?.members || 0).toLocaleString("ru-RU")})`
     : "⚪ Telegram не подключён (/set_tg_channel)";
+  const igCfg = await getInstagramConfig(env, profile.slug);
+  const igStats = await getInstagramStats(env, profile.slug);
+  const igBadge = igCfg?.username
+    ? `✅ Instagram: @${escapeHtml(igCfg.username)} (👥 ${Number(igStats?.followers || 0).toLocaleString("ru-RU")})`
+    : "⚪ Instagram не подключён (/set_ig_token)";
 
   if (!rows.length) {
     return [
@@ -747,6 +753,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
       `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
       `🎵 ${ttBadge}`,
       `💬 ${tgBadge}`,
+      `📸 ${igBadge}`,
       "",
       "В базе пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>.",
     ].join("\n");
@@ -758,6 +765,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
   let ytCount = 0;
   let ttCount = 0;
   let tgCount = 0;
+  let igCount = 0;
   let deepCount = 0;
   let fullWatchSum = 0;
   let fullWatchCnt = 0;
@@ -768,6 +776,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
     totalSaves += Number(r.saves || 0);
     if (r.platform === "tiktok") ttCount += 1;
     else if (r.platform === "telegram") tgCount += 1;
+    else if (r.platform === "instagram") igCount += 1;
     else ytCount += 1;
     if (Number(r.full_watch_rate) > 0 || Number(r.avg_watch_sec) > 0) {
       deepCount += 1;
@@ -787,12 +796,13 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
       `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
       `🎵 ${ttBadge}`,
       `💬 ${tgBadge}`,
+      `📸 ${igBadge}`,
     ].join("\n")
   );
 
   const statsLines = [
     `📊 <b>Сводка (${rows.length} публ.)</b>`,
-    `• YouTube: ${ytCount} | TikTok: ${ttCount}` + (tgCount > 0 ? ` | Telegram: ${tgCount}` : ""),
+    `• YT: ${ytCount} | TT: ${ttCount}` + (igCount > 0 ? ` | IG: ${igCount}` : "") + (tgCount > 0 ? ` | TG: ${tgCount}` : ""),
     `• Просмотры: <b>${totalViews.toLocaleString("ru-RU")}</b> (ср. ${avgViews.toLocaleString("ru-RU")})`,
     `• Лайки: ${totalLikes.toLocaleString("ru-RU")}` + (totalSaves > 0 ? ` | Сохр.: ${totalSaves}` : ""),
   ];
@@ -809,7 +819,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
 
   const topLines = ["🏆 <b>Топ-5 роликов</b>"];
   top5.forEach((r, idx) => {
-    const icon = r.platform === "tiktok" ? "🎵" : (r.platform === "telegram" ? "💬" : "▶️");
+    const icon = r.platform === "tiktok" ? "🎵" : (r.platform === "telegram" ? "💬" : (r.platform === "instagram" ? "📸" : "▶️"));
     const dur = r.duration_sec > 0 ? ` • ${r.duration_sec}с` : "";
     const fw = Number(r.full_watch_rate) > 0 ? ` • ${Number(r.full_watch_rate).toFixed(0)}%` : "";
     const cleanTitle = String(r.title || "").replace(/\s+/g, " ").trim().slice(0, 48);
@@ -847,7 +857,10 @@ export async function handleAnalyticsCommand(env, chatId) {
 
 export async function handleSyncAnalyticsCommand(env, chatId) {
   const active = await getActiveBrand(env);
-  const tgSync = await syncTelegramAnalytics(env, active).catch(() => null);
+  const [tgSync, igSync] = await Promise.all([
+    syncTelegramAnalytics(env, active).catch(() => null),
+    syncInstagramAnalytics(env, active).catch(() => null),
+  ]);
   const jobId = makeJobId();
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
     brand: active,
@@ -857,17 +870,22 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
     mode: "sync_analytics",
     tier: "t4",
   });
-  const tgNote = tgSync?.ok
-    ? `\n💬 Telegram обновлён: 👥 ${Number(tgSync.members || 0).toLocaleString("ru-RU")}, постов: ${Number(tgSync.posts_synced || 0)}.`
-    : "";
+  const extraNotes = [];
+  if (tgSync?.ok) {
+    extraNotes.push(`💬 Telegram: 👥 ${Number(tgSync.members || 0).toLocaleString("ru-RU")}, постов: ${Number(tgSync.posts_synced || 0)}`);
+  }
+  if (igSync?.ok) {
+    extraNotes.push(`📸 Instagram: 👥 ${Number(igSync.followers || 0).toLocaleString("ru-RU")}, публ.: ${Number(igSync.posts_synced || 0)}`);
+  }
+  const extraText = extraNotes.length ? `\n${extraNotes.join("\n")}` : "";
   if (!dispatch.ok) {
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить сбор аналитики YT/TT: ${dispatch.error}${tgNote}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить сбор аналитики YT/TT: ${dispatch.error}${extraText}`);
     return;
   }
   await sendText(
     env.TELEGRAM_BOT_TOKEN,
     chatId,
-    `🔄 Запустил синхронизацию аналитики для ${active}: YouTube + TikTok + 06-ANALYTICS/inbox/ (15–40 сек)...${tgNote}`
+    `🔄 Запустил синхронизацию аналитики для ${active}: YouTube + TikTok + 06-ANALYTICS/inbox/ (15–40 сек)...${extraText}`
   );
 }
 

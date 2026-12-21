@@ -6,6 +6,7 @@ import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary } from "./calendar.j
 import { escapeHtml, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
 import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js";
+import { getInstagramConfig } from "./instagram.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
@@ -439,6 +440,12 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
     extraLine = tgCfg?.chat_id
       ? `\nКанал: ${tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id}`
       : "\nКанал: не привязан (/set_tg_channel @канал)";
+  } else if (platform === "instagram") {
+    const active = await getActiveBrand(env);
+    const igCfg = await getInstagramConfig(env, active);
+    extraLine = igCfg?.username
+      ? `\nАккаунт: @${igCfg.username}`
+      : "\nАккаунт: не подключён (/set_ig_token)";
   }
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
