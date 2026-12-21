@@ -2,55 +2,40 @@
  * MediaLoop OS — Instagram Platform API ($0 Insights + Publishing)
  * Supports BOTH:
  *  1) Instagram API with Unified Login (2026 default: graph.facebook.com/v27.0, System User token)
- *  2) Legacy Instagram API with Instagram Login (graph.instagram.com/v22.0, IGAA token + auto-refresh)
- * Token source priority:
- *  - Per-brand D1 `ig_account_<brandSlug>` (optional via /set_ig_token)
- *  - Cloudflare Worker Secret `env.INSTAGRAM_ACCESS_TOKEN` (token never stored in D1 or Telegram)
+ *  2) Legacy Instagram API with Instagram Login (graph.instagram.com/v22.0, IGAA token)
+ * Security: token is read strictly from Cloudflare Worker Secret `env.INSTAGRAM_ACCESS_TOKEN`
+ * (never accepted via Telegram chat and never stored in D1).
  */
 
-import { escapeHtml, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
 import { upsertAnalytics } from "./analytics.js";
 
 const IG_UNIFIED_BASE = "https://graph.facebook.com/v27.0";
 const IG_LEGACY_BASE = "https://graph.instagram.com/v22.0";
-const IG_REFRESH_URL = "https://graph.instagram.com/refresh_access_token";
 
 export async function getInstagramConfig(env, brandSlug) {
+  const envToken = String(env.INSTAGRAM_ACCESS_TOKEN || "").trim();
+  if (!envToken) return null;
+
   const slug = String(brandSlug || "").trim();
+  let meta = {};
   try {
     if (slug) {
-      const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
-        .bind(`ig_account_${slug}`)
+      const mRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+        .bind(`ig_meta_${slug}`)
         .first();
-      if (row?.value) {
-        const parsed = JSON.parse(row.value);
-        if (parsed?.access_token) return parsed;
-      }
+      if (mRow?.value) meta = JSON.parse(mRow.value);
     }
   } catch {}
 
-  const envToken = String(env.INSTAGRAM_ACCESS_TOKEN || "").trim();
-  if (envToken) {
-    let meta = {};
-    try {
-      if (slug) {
-        const mRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
-          .bind(`ig_meta_${slug}`)
-          .first();
-        if (mRow?.value) meta = JSON.parse(mRow.value);
-      }
-    } catch {}
-    return {
-      access_token: envToken,
-      api_mode: meta.api_mode || "",
-      user_id: meta.user_id || "",
-      username: meta.username || "",
-      account_type: meta.account_type || "",
-      from_env: true,
-    };
-  }
-  return null;
+  return {
+    access_token: envToken,
+    api_mode: meta.api_mode || "",
+    user_id: meta.user_id || "",
+    username: meta.username || "",
+    account_type: meta.account_type || "",
+    from_env: true,
+  };
 }
 
 export async function getInstagramStats(env, brandSlug) {
@@ -66,63 +51,18 @@ export async function getInstagramStats(env, brandSlug) {
   }
 }
 
-async function saveInstagramConfig(env, brandSlug, cfg) {
-  if (cfg?.from_env) {
-    // Store ONLY non-secret metadata in D1; token remains exclusively in Cloudflare Worker Secrets
-    const meta = {
-      api_mode: cfg.api_mode || "",
-      user_id: cfg.user_id || "",
-      username: cfg.username || "",
-      account_type: cfg.account_type || "",
-    };
-    await env.DB.prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-    ).bind(`ig_meta_${brandSlug}`, JSON.stringify(meta)).run();
-    return;
-  }
+async function saveInstagramMeta(env, brandSlug, cfg) {
+  // Store ONLY non-secret metadata in D1; token remains exclusively in Cloudflare Worker Secrets
+  const meta = {
+    api_mode: cfg.api_mode || "",
+    user_id: cfg.user_id || "",
+    username: cfg.username || "",
+    account_type: cfg.account_type || "",
+  };
   await env.DB.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-  ).bind(`ig_account_${brandSlug}`, JSON.stringify(cfg)).run();
-}
-
-export async function refreshInstagramTokenIfNeeded(env, brandSlug) {
-  const cfg = await getInstagramConfig(env, brandSlug);
-  if (!cfg?.access_token) return null;
-
-  // Unified Login System User tokens & env Secrets must NOT use ig_refresh_token
-  if (cfg.api_mode === "unified" || cfg.from_env) {
-    return cfg;
-  }
-
-  const now = Date.now();
-  const lastRefresh = Date.parse(cfg.refreshed_at || cfg.connected_at || 0) || 0;
-  const expiresAt = Date.parse(cfg.expires_at || 0) || 0;
-  const ageDays = (now - lastRefresh) / (24 * 3600 * 1000);
-  const daysLeft = expiresAt > 0 ? (expiresAt - now) / (24 * 3600 * 1000) : 999;
-
-  if (ageDays < 25 && daysLeft > 20) {
-    return cfg;
-  }
-
-  try {
-    const url = `${IG_REFRESH_URL}?grant_type=ig_refresh_token&access_token=${encodeURIComponent(cfg.access_token)}`;
-    const res = await fetch(url);
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.access_token) {
-      const expiresSec = Number(data.expires_in || 5184000);
-      const updated = {
-        ...cfg,
-        access_token: data.access_token,
-        refreshed_at: new Date().toISOString(),
-        expires_at: new Date(Date.now() + expiresSec * 1000).toISOString(),
-      };
-      await saveInstagramConfig(env, brandSlug, updated);
-      return updated;
-    }
-  } catch {}
-  return cfg;
+  ).bind(`ig_meta_${brandSlug}`, JSON.stringify(meta)).run();
 }
 
 async function resolveInstagramAccount(token) {
@@ -232,12 +172,11 @@ async function fetchMediaInsights(apiBase, mediaId, token) {
 
 export async function syncInstagramAnalytics(env, brandSlug) {
   const slug = String(brandSlug || "").trim() || (await getActiveBrand(env));
-  let cfg = await refreshInstagramTokenIfNeeded(env, slug);
+  let cfg = await getInstagramConfig(env, slug);
   if (!cfg?.access_token) {
     return { ok: false, reason: "no_token" };
   }
 
-  // Auto-resolve account metadata on first sync (especially when token is provided via Cloudflare Secret)
   if (!cfg.api_mode || !cfg.user_id) {
     const resolved = await resolveInstagramAccount(cfg.access_token);
     if (!resolved.ok) {
@@ -250,7 +189,7 @@ export async function syncInstagramAnalytics(env, brandSlug) {
       username: resolved.username || resolved.user_id,
       account_type: resolved.account_type,
     };
-    await saveInstagramConfig(env, slug, cfg);
+    await saveInstagramMeta(env, slug, cfg);
   }
 
   const token = cfg.access_token;
@@ -316,22 +255,22 @@ export async function syncInstagramAnalytics(env, brandSlug) {
   ).bind(`ig_stats_${slug}`, JSON.stringify(statsObj)).run();
 
   if (username !== cfg.username || userId !== cfg.user_id || accountType !== cfg.account_type) {
-    await saveInstagramConfig(env, slug, { ...cfg, user_id: userId, username, account_type: accountType });
+    await saveInstagramMeta(env, slug, { ...cfg, user_id: userId, username, account_type: accountType });
   }
 
   return { ok: true, ...statsObj };
 }
 
 export async function publishInstagramMedia(env, brandSlug, { format = "reels", mediaUrl = "", caption = "" }) {
-  let cfg = await refreshInstagramTokenIfNeeded(env, brandSlug);
+  let cfg = await getInstagramConfig(env, brandSlug);
   if (!cfg?.access_token) {
-    return { ok: false, error: "Instagram не подключён (добавь INSTAGRAM_ACCESS_TOKEN в Secrets)" };
+    return { ok: false, error: "Instagram не подключён (добавь INSTAGRAM_ACCESS_TOKEN в Cloudflare Secrets)" };
   }
   if (!cfg.user_id || !cfg.api_mode) {
     const resolved = await resolveInstagramAccount(cfg.access_token);
     if (!resolved.ok) return { ok: false, error: resolved.error };
     cfg = { ...cfg, api_mode: resolved.api_mode, user_id: resolved.user_id, username: resolved.username };
-    await saveInstagramConfig(env, brandSlug, cfg);
+    await saveInstagramMeta(env, brandSlug, cfg);
   }
   if (!mediaUrl || !/^https:\/\//i.test(mediaUrl)) {
     return { ok: false, error: "нужен прямой публичный HTTPS-файл для IG API" };
@@ -388,79 +327,4 @@ export async function publishInstagramMedia(env, brandSlug, { format = "reels", 
     return { ok: false, error: String(pubData?.error?.message || `publish HTTP ${pubRes.status}`) };
   }
   return { ok: true, media_id: pubData.id };
-}
-
-export async function handleSetIgTokenCommand(env, chatId, trimmed) {
-  const active = await getActiveBrand(env);
-  const arg = String(trimmed || "").replace(/^\/set_ig_token(@\S+)?\s*/i, "").trim();
-  if (!arg) {
-    const cur = await getInstagramConfig(env, active);
-    const curLine = cur?.access_token
-      ? `Сейчас подключён: <b>${cur.username ? `@${escapeHtml(cur.username)}` : "через Cloudflare Secret"}</b>${cur.from_env ? " (Secret)" : ""}`
-      : "Сейчас Instagram не подключён.";
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: [
-        `📸 <b>Instagram API для ${escapeHtml(active)} ($0)</b>`,
-        curLine,
-        "",
-        "Безопасный способ (без чата): добавь секрет <code>INSTAGRAM_ACCESS_TOKEN</code> в Cloudflare Worker → Variables and Secrets и нажми <b>🔄 Синхр. аналитику</b>.",
-      ].join("\n"),
-      parse_mode: "HTML",
-    });
-    return;
-  }
-
-  if (arg.toLowerCase() === "off" || arg.toLowerCase() === "clear") {
-    await env.DB.prepare(`DELETE FROM settings WHERE key IN (?, ?, ?)`).bind(`ig_account_${active}`, `ig_meta_${active}`, `ig_stats_${active}`).run();
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Привязка Instagram в D1 для ${active} сброшена.`);
-    return;
-  }
-
-  const resolved = await resolveInstagramAccount(arg);
-  if (!resolved.ok) {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: [
-        "⚠️ Токен Instagram не прошёл проверку.",
-        `Ответ Meta: <i>${escapeHtml(String(resolved.error || "unknown"))}</i>`,
-      ].join("\n"),
-      parse_mode: "HTML",
-    });
-    return;
-  }
-
-  const nowIso = new Date().toISOString();
-  const cfg = {
-    access_token: arg,
-    api_mode: resolved.api_mode,
-    user_id: resolved.user_id,
-    username: resolved.username || resolved.user_id,
-    account_type: resolved.account_type,
-    connected_at: nowIso,
-    refreshed_at: nowIso,
-    expires_at: resolved.api_mode === "legacy"
-      ? new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString()
-      : "",
-  };
-  await saveInstagramConfig(env, active, cfg);
-
-  const sync = await syncInstagramAnalytics(env, active);
-  const modeLabel = resolved.api_mode === "unified" ? "Unified Login" : "Instagram Login";
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-    chat_id: chatId,
-    text: [
-      `✅ <b>Instagram подключён для ${escapeHtml(active)}!</b>`,
-      `• Аккаунт: <b>@${escapeHtml(cfg.username)}</b> (${modeLabel})`,
-      `• Подписчиков: <b>${Number(sync.followers || resolved.followers_count || 0).toLocaleString("ru-RU")}</b>`,
-      `• Считано публикаций: <b>${Number(sync.posts_synced || 0)}</b>`,
-    ].join("\n"),
-    parse_mode: "HTML",
-    reply_markup: {
-      inline_keyboard: [[
-        { text: "📈 Моя аналитика", callback_data: "analytics_open:dashboard" },
-        { text: "📡 Режим публикаций", callback_data: "sys_open:pub_modes" },
-      ]],
-    },
-  });
 }

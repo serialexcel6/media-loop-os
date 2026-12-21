@@ -62,7 +62,7 @@ import {
   upsertCompetitorScan,
 } from "./competitors.js";
 import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
-import { handleSetIgTokenCommand, syncInstagramAnalytics } from "./instagram.js";
+import { syncInstagramAnalytics } from "./instagram.js";
 import {
   getTopAnalyticsVideos,
   handleAnalyticsCallback,
@@ -298,33 +298,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed.startsWith("/set_ig_token")) {
-    await handleSetIgTokenCommand(env, chatId, trimmed);
-    return;
-  }
 
-  if (trimmed.startsWith("/set_tt_keys")) {
-    const parts = trimmed.replace(/^\/set_tt_keys(@\S+)?\s*/i, "").trim().split(/\s+/);
-    if (parts.length < 2 || !parts[0] || !parts[1]) {
-      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-        chat_id: chatId,
-        text: "Формат команды:\n<code>/set_tt_keys ClientKey ClientSecret</code>",
-        parse_mode: "HTML",
-      });
-      return;
-    }
-    await env.DB.prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_client_key', ?, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-    ).bind(parts[0].trim()).run();
-    await env.DB.prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES ('tiktok_client_secret', ?, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-    ).bind(parts[1].trim()).run();
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "✅ Ключи TikTok сохранены в приватную D1! Рекомендую удалить своё сообщение выше с ClientSecret из истории чата.");
-    await handleTikTokSetupCommand(env, chatId, requestUrl);
-    return;
-  }
 
     if (trimmed.startsWith("/tt_verify")) {
     const val = trimmed.replace(/^\/tt_verify(@\S+)?\s*/i, "").trim();

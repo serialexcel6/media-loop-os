@@ -386,7 +386,7 @@ export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
     ? `✅ Подключён: <b>${escapeHtml(acc.display_name || acc.open_id)}</b> (👥 ${Number(acc.follower_count || 0).toLocaleString("ru-RU")} | 🎬 ${acc.video_count || 0})`
     : hasCreds
       ? "🟡 Ключи добавлены — нажми кнопку ниже, чтобы авторизовать Personal-аккаунт."
-      : "⚪ Не подключён. Отправь боту: <code>/set_tt_keys ClientKey ClientSecret</code>";
+      : "⚪ Не подключён. Добавь <code>TIKTOK_CLIENT_KEY</code> и <code>TIKTOK_CLIENT_SECRET</code> в Cloudflare Secrets.";
 
   const lines = [
     `🎵 <b>TikTok Personal Hybrid Analytics</b> (<code>${escapeHtml(active)}</code>)`,
