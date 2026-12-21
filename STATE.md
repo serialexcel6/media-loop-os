@@ -48,3 +48,6 @@
 ## Stage 5.3.3 — YouTube Radar Archive Guard & 1-Tap Slot Reset
 - `worker/src/calendar.js`: Prevented `cal_pick_vid` from offering already-`published` legacy videos for YouTube Shorts slots, sorted fresh `vaulted` jobs strictly ahead of `published` archive videos (marked `♻️` vs `📦`) on other platforms, and added `cal_clear_job` to clear non-published slots for a job in 1 tap.
 - `worker/src/vault.js`: Added `🧹 Сбросить слоты` button on ready Vault cards.
+
+## Stage 5.3.4 — Full 7-Day Calendar Rendering (Mon–Sun)
+- `worker/src/calendar.js`: Raised 7-day / gaps view cap from 18 to 40 slots with a 3,750-char Telegram safety guard and compact 24-char titles in week mode so all 7 days (Mon–Sun) render completely.

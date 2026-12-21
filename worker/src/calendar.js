@@ -740,17 +740,24 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       );
     } else {
       let lastDay = "";
-      for (const s of filtered.slice(0, 18)) {
+      let charLen = header.length + 80;
+      const titleLimit = tab === "today" ? 34 : 24;
+      for (const s of filtered.slice(0, 40)) {
         const kp = getKyivParts(new Date(s.scheduled_utc));
+        const st = statusIcon(s.status);
+        const tag = formatSlotTag(s.platform, s.format);
+        const titlePart = s.title ? ` — ${escapeHtml(trimShort(s.title, titleLimit))}` : " — <i>пусто</i>";
+        const rowLine = `${st} <b>${kp.hhmm}</b> · ${tag}${titlePart}`;
+        const dayHeaderLen = tab !== "today" && kp.ymd !== lastDay ? 22 : 0;
+        if (charLen + dayHeaderLen + rowLine.length > 3750) break;
         if (tab !== "today" && kp.ymd !== lastDay) {
           if (lastDay) lines.push("");
           lines.push(`<b>${kp.dowLabel} ${kp.ddmm}</b>`);
           lastDay = kp.ymd;
+          charLen += dayHeaderLen;
         }
-        const st = statusIcon(s.status);
-        const tag = formatSlotTag(s.platform, s.format);
-        const titlePart = s.title ? ` — ${escapeHtml(trimShort(s.title, 34))}` : " — <i>пусто</i>";
-        lines.push(`${st} <b>${kp.hhmm}</b> · ${tag}${titlePart}`);
+        lines.push(rowLine);
+        charLen += rowLine.length + 1;
       }
       lines.push("", `<i>🔴 пусто · 🟡 ждёт визуал · 🟢 готово · ✅ вышло</i>`);
     }
