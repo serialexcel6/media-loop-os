@@ -9,6 +9,8 @@ import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgA
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getTikTokAccount, handleTikTokSetupCommand } from "./tiktok.js";
 import { getInstagramConfig, getInstagramStats, syncInstagramAnalytics } from "./instagram.js";
+import { getThreadsConfig, getThreadsStats, syncThreadsAnalytics } from "./threads.js";
+import { getXConfig, getXStats, syncXAnalytics } from "./x.js";
 
 const CONVEYOR_SLOTS = {
   1: {
@@ -252,6 +254,21 @@ export async function upsertAnalytics(env, payload) {
         Math.max(0, Number(daily.comments) || 0)
       )
       .run();
+  }
+
+  const ch = payload?.channel;
+  if (ch && typeof ch === "object" && (Number(ch.subscribers) > 0 || Number(ch.views) > 0)) {
+    const ytStatsObj = {
+      subscribers: Number(ch.subscribers || 0),
+      views: Number(ch.views || 0),
+      videos: Number(ch.videos || 0),
+      title: String(ch.title || ""),
+      updated_at: new Date().toISOString(),
+    };
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(`yt_stats_${brandSlug}`, JSON.stringify(ytStatsObj)).run();
   }
 
   const aud = payload?.audience_profile;
@@ -726,143 +743,300 @@ export async function handleSetTgChannelCommand(env, chatId, trimmed) {
   });
 }
 
-export async function buildAnalyticsDashboard(env, brandSlug) {
-  const profile = await getBrandProfile(env, brandSlug);
-  const slot = getTodayConveyorHint();
-  const rows = await getTopAnalyticsVideos(env, profile.slug, 200);
-  const aud = await getAudienceProfile(env, profile.slug);
-  const ttAcc = await getTikTokAccount(env, profile.slug);
-  const ttBadge = ttAcc?.access_token
-    ? `✅ TikTok: ${escapeHtml(ttAcc.display_name || "Personal")} (👥 ${Number(ttAcc.follower_count || 0).toLocaleString("ru-RU")})`
-    : "⚪ TikTok не подключён (/tiktok)";
-  const tgCfg = await getTelegramChannelConfig(env, profile.slug);
-  const tgStats = await getTelegramChannelStats(env, profile.slug);
-  const tgLabel = tgCfg?.username ? `@${tgCfg.username}` : (tgCfg?.title || tgCfg?.chat_id || "");
-  const tgBadge = tgCfg?.chat_id
-    ? `✅ Telegram: ${escapeHtml(tgLabel)} (👥 ${Number(tgStats?.members || 0).toLocaleString("ru-RU")})`
-    : "⚪ Telegram не подключён (/set_tg_channel)";
-  const igCfg = await getInstagramConfig(env, profile.slug);
-  const igStats = await getInstagramStats(env, profile.slug);
-  const igUser = igStats?.username || igCfg?.username || "";
-  const igBadge = igCfg?.access_token
-    ? (igUser
-        ? `✅ Instagram: @${escapeHtml(igUser)} (👥 ${Number(igStats?.followers || 0).toLocaleString("ru-RU")})`
-        : "✅ Instagram: Secret подключён (нажми 🔄 Синхр.)")
-    : "⚪ Instagram не подключён (Secret INSTAGRAM_ACCESS_TOKEN)";
-
-  if (!rows.length) {
-    return [
-      `📈 <b>${escapeHtml(profile.display_name)}</b>`,
-      `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
-      `🎵 ${ttBadge}`,
-      `💬 ${tgBadge}`,
-      `📸 ${igBadge}`,
-      "",
-      "В базе пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>.",
-    ].join("\n");
+async function getYoutubeChannelStats(env, brandSlug) {
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+      .bind(`yt_stats_${brandSlug}`)
+      .first();
+    return row?.value ? JSON.parse(row.value) : null;
+  } catch {
+    return null;
   }
+}
 
-  let totalViews = 0;
-  let totalLikes = 0;
-  let totalSaves = 0;
-  let ytCount = 0;
-  let ttCount = 0;
-  let tgCount = 0;
-  let igCount = 0;
-  let deepCount = 0;
-  let fullWatchSum = 0;
-  let fullWatchCnt = 0;
+function fmtN(n) {
+  return Number(n || 0).toLocaleString("ru-RU");
+}
 
-  for (const r of rows) {
-    totalViews += Number(r.views || 0);
-    totalLikes += Number(r.likes || 0);
-    totalSaves += Number(r.saves || 0);
-    if (r.platform === "tiktok") ttCount += 1;
-    else if (r.platform === "telegram") tgCount += 1;
-    else if (r.platform === "instagram") igCount += 1;
-    else ytCount += 1;
-    if (Number(r.full_watch_rate) > 0 || Number(r.avg_watch_sec) > 0) {
-      deepCount += 1;
-    }
+function fmtShortDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}.${mm}`;
+}
+
+function trimTitle(s, maxLen = 38) {
+  const clean = String(s || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "Без названия";
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+function summarizePlatform(list) {
+  let views = 0, likes = 0, comments = 0, saves = 0, fwSum = 0, fwCnt = 0, awSum = 0, awCnt = 0;
+  for (const r of list) {
+    views += Number(r.views || 0);
+    likes += Number(r.likes || 0);
+    comments += Number(r.comments || 0);
+    saves += Number(r.saves || 0);
     if (Number(r.full_watch_rate) > 0) {
-      fullWatchSum += Number(r.full_watch_rate);
-      fullWatchCnt += 1;
+      fwSum += Number(r.full_watch_rate);
+      fwCnt += 1;
+    }
+    if (Number(r.avg_watch_sec) > 0) {
+      awSum += Number(r.avg_watch_sec);
+      awCnt += 1;
     }
   }
-  const avgViews = Math.round(totalViews / rows.length);
-  const top5 = rows.slice(0, 5);
+  const count = list.length;
+  const avgViews = count > 0 ? Math.round(views / count) : 0;
+  const er = views > 0 ? (((likes + comments + saves) / views) * 100) : 0;
+  const avgFw = fwCnt > 0 ? Math.round(fwSum / fwCnt) : 0;
+  const avgWatch = awCnt > 0 ? Math.round(awSum / awCnt) : 0;
+  return { count, views, avgViews, likes, comments, saves, er, avgFw, avgWatch };
+}
 
-  const blocks = [];
-  blocks.push(
-    [
-      `📈 <b>${escapeHtml(profile.display_name)}</b>`,
-      `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
-      `🎵 ${ttBadge}`,
-      `💬 ${tgBadge}`,
-      `📸 ${igBadge}`,
-    ].join("\n")
-  );
+function buildAnalyticsKeyboard(activeTab = "overview") {
+  const tabBtn = (key, label) => ({
+    text: activeTab === key ? `• ${label} •` : label,
+    callback_data: `analytics_tab:${key}`,
+  });
+  return {
+    inline_keyboard: [
+      [
+        tabBtn("overview", "Обзор"),
+        tabBtn("youtube", "📺 YT"),
+        tabBtn("tiktok", "🎵 TT"),
+      ],
+      [
+        tabBtn("instagram", "📸 IG"),
+        tabBtn("telegram", "💬 TG"),
+        tabBtn("x", "𝕏 X"),
+        tabBtn("threads", "🧵 TH"),
+      ],
+      [
+        { text: "🔄 Синхр.", callback_data: "analytics_sync:all" },
+        { text: "🏛 Совет ИИ", callback_data: "council_hub:open" },
+      ],
+      [
+        { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
+        { text: "🚀 Прорывы", callback_data: "comp_breakouts:run" },
+      ],
+    ],
+  };
+}
 
-  const statsLines = [
-    `📊 <b>Сводка (${rows.length} публ.)</b>`,
-    `• YT: ${ytCount} | TT: ${ttCount}` + (igCount > 0 ? ` | IG: ${igCount}` : "") + (tgCount > 0 ? ` | TG: ${tgCount}` : ""),
-    `• Просмотры: <b>${totalViews.toLocaleString("ru-RU")}</b> (ср. ${avgViews.toLocaleString("ru-RU")})`,
-    `• Лайки: ${totalLikes.toLocaleString("ru-RU")}` + (totalSaves > 0 ? ` | Сохр.: ${totalSaves}` : ""),
-  ];
-  if (deepCount > 0) {
-    const fwPart = fullWatchCnt > 0 ? ` (ср. досмотр ${(fullWatchSum / fullWatchCnt).toFixed(0)}%)` : "";
-    statsLines.push(`• С глубинкой: ${deepCount}${fwPart}`);
+export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") {
+  const profile = await getBrandProfile(env, brandSlug);
+  const [rows, aud, ytStats, ttAcc, tgCfg, tgStats, igCfg, igStats, xCfg, xStats, thCfg, thStats] = await Promise.all([
+    getTopAnalyticsVideos(env, profile.slug, 250),
+    getAudienceProfile(env, profile.slug),
+    getYoutubeChannelStats(env, profile.slug),
+    getTikTokAccount(env, profile.slug),
+    getTelegramChannelConfig(env, profile.slug),
+    getTelegramChannelStats(env, profile.slug),
+    getInstagramConfig(env, profile.slug),
+    getInstagramStats(env, profile.slug),
+    getXConfig(env, profile.slug),
+    getXStats(env, profile.slug),
+    getThreadsConfig(env, profile.slug),
+    getThreadsStats(env, profile.slug),
+  ]);
+
+  const byPlat = { youtube: [], tiktok: [], instagram: [], telegram: [], x: [], threads: [] };
+  for (const r of rows) {
+    const p = String(r.platform || "youtube").toLowerCase();
+    if (byPlat[p]) byPlat[p].push(r);
+    else byPlat.youtube.push(r);
   }
-  blocks.push(statsLines.join("\n"));
 
+  const platMeta = {
+    youtube: {
+      icon: "📺",
+      name: "YouTube",
+      subs: ytStats?.subscribers ?? null,
+      handle: ytStats?.title || "",
+      connected: Boolean(byPlat.youtube.length || ytStats),
+    },
+    tiktok: {
+      icon: "🎵",
+      name: "TikTok",
+      subs: ttAcc?.access_token ? Number(ttAcc.follower_count || 0) : null,
+      handle: ttAcc?.display_name || "",
+      connected: Boolean(ttAcc?.access_token || byPlat.tiktok.length),
+    },
+    instagram: {
+      icon: "📸",
+      name: "Instagram",
+      subs: igCfg?.access_token ? Number(igStats?.followers || 0) : null,
+      handle: igStats?.username || igCfg?.username ? `@${igStats?.username || igCfg?.username}` : "",
+      connected: Boolean(igCfg?.access_token),
+    },
+    telegram: {
+      icon: "💬",
+      name: "Telegram",
+      subs: tgCfg?.chat_id ? Number(tgStats?.members || 0) : null,
+      handle: tgCfg?.username ? `@${tgCfg.username}` : (tgCfg?.title || ""),
+      connected: Boolean(tgCfg?.chat_id),
+    },
+    x: {
+      icon: "𝕏",
+      name: "X",
+      subs: xCfg?.bearer_token ? Number(xStats?.followers || 0) : null,
+      handle: xStats?.username || xCfg?.username ? `@${xStats?.username || xCfg?.username}` : "",
+      connected: Boolean(xCfg?.bearer_token),
+    },
+    threads: {
+      icon: "🧵",
+      name: "Threads",
+      subs: thCfg?.access_token ? Number(thStats?.followers || 0) : null,
+      handle: thStats?.username || thCfg?.username ? `@${thStats?.username || thCfg?.username}` : "",
+      connected: Boolean(thCfg?.access_token),
+    },
+  };
+
+  // ── PLATFORM DRILL-DOWN VIEW ──────────────────────────────────────────────
+  if (tab !== "overview" && byPlat[tab]) {
+    const pm = platMeta[tab];
+    const list = byPlat[tab];
+    const st = summarizePlatform(list);
+    const subsPart = pm.subs !== null ? `👥 <b>${fmtN(pm.subs)}</b>` : "⚪ не подключён";
+    const handlePart = pm.handle ? ` (${escapeHtml(pm.handle)})` : "";
+
+    const blocks = [];
+    blocks.push(`${pm.icon} <b>${pm.name}${handlePart}</b>\nПодписчики: ${subsPart}`);
+
+    if (!list.length) {
+      blocks.push("По этой площадке пока нет записей. Нажми <b>🔄 Синхр.</b>");
+      return blocks.join("\n\n");
+    }
+
+    const sumLines = [
+      `📊 <b>Сводка (${st.count} публ.)</b>`,
+      `• Просмотры: <b>${fmtN(st.views)}</b> (ср. ${fmtN(st.avgViews)})`,
+    ];
+    if (st.likes > 0 || st.comments > 0 || st.saves > 0) {
+      const parts = [];
+      if (st.likes > 0) parts.push(`❤️ ${fmtN(st.likes)}`);
+      if (st.comments > 0) parts.push(`💬 ${fmtN(st.comments)}`);
+      if (st.saves > 0) parts.push(`🔖 ${fmtN(st.saves)}`);
+      if (st.er > 0) parts.push(`ER ${st.er.toFixed(1)}%`);
+      sumLines.push(`• ${parts.join(" · ")}`);
+    }
+    if (st.avgFw > 0 || st.avgWatch > 0) {
+      const wParts = [];
+      if (st.avgFw > 0) wParts.push(`досмотр <b>${st.avgFw}%</b>`);
+      if (st.avgWatch > 0) wParts.push(`ср. ${st.avgWatch}с`);
+      sumLines.push(`• Удержание: ${wParts.join(" · ")}`);
+    }
+    blocks.push(sumLines.join("\n"));
+
+    // Recent 5 by published_at DESC
+    const recent = [...list]
+      .sort((a, b) => (Date.parse(b.published_at || 0) || 0) - (Date.parse(a.published_at || 0) || 0))
+      .slice(0, 5);
+    const recLines = ["🆕 <b>Последние публикации</b>"];
+    for (const r of recent) {
+      const dt = fmtShortDate(r.published_at);
+      const dtTag = dt ? `${dt} · ` : "";
+      const extras = [];
+      if (Number(r.likes) > 0) extras.push(`❤️ ${fmtN(r.likes)}`);
+      if (Number(r.saves) > 0) extras.push(`🔖 ${fmtN(r.saves)}`);
+      if (Number(r.full_watch_rate) > 0) extras.push(`${Math.round(r.full_watch_rate)}%`);
+      const ex = extras.length ? ` · ${extras.join(" · ")}` : "";
+      recLines.push(`• ${dtTag}<b>${fmtN(r.views)}</b>${ex}\n  <i>${escapeHtml(trimTitle(r.title, 40))}</i>`);
+    }
+    blocks.push(recLines.join("\n"));
+
+    // Top-3 all time
+    const top3 = list.slice(0, 3);
+    const topLines = ["🏆 <b>Топ-3 за всё время</b>"];
+    top3.forEach((r, i) => {
+      const lk = Number(r.likes) > 0 ? ` · ❤️ ${fmtN(r.likes)}` : "";
+      const fw = Number(r.full_watch_rate) > 0 ? ` · ${Math.round(r.full_watch_rate)}%` : "";
+      topLines.push(`${i + 1}. <b>${fmtN(r.views)}</b>${lk}${fw} — <i>${escapeHtml(trimTitle(r.title, 34))}</i>`);
+    });
+    blocks.push(topLines.join("\n"));
+
+    return blocks.join("\n\n");
+  }
+
+  // ── OVERVIEW SCORECARD ────────────────────────────────────────────────────
+  const blocks = [];
+  blocks.push(`📈 <b>Аналитика · ${escapeHtml(profile.display_name)}</b>`);
+
+  const platLines = [];
+  for (const key of ["youtube", "tiktok", "instagram", "telegram", "x", "threads"]) {
+    const pm = platMeta[key];
+    const st = summarizePlatform(byPlat[key]);
+    const subsTag = pm.subs !== null ? `👥 <b>${fmtN(pm.subs)}</b>` : (pm.connected ? "👥 —" : "⚪ нет");
+    const cntTag = st.count > 0 ? ` · ${st.count} публ.` : "";
+    platLines.push(`${pm.icon} <b>${pm.name}</b> · ${subsTag}${cntTag}`);
+    if (st.count > 0) {
+      const metrics = [`👁 <b>${fmtN(st.views)}</b> (ср. ${fmtN(st.avgViews)})`];
+      if (st.likes > 0) metrics.push(`❤️ ${fmtN(st.likes)}`);
+      if (st.saves > 0) metrics.push(`🔖 ${fmtN(st.saves)}`);
+      if (st.avgFw > 0) metrics.push(`⏱ ${st.avgFw}%`);
+      else if (st.er > 0) metrics.push(`ER ${st.er.toFixed(1)}%`);
+      platLines.push(`   ${metrics.join(" · ")}`);
+    } else if (!pm.connected) {
+      platLines.push("   <i>Не подключён</i>");
+    } else {
+      platLines.push("   <i>Нет публикаций в базе</i>");
+    }
+  }
+  blocks.push(platLines.join("\n"));
+
+  // Last 7 days momentum
+  const cutoff7d = Date.now() - 7 * 24 * 3600 * 1000;
+  const recent7 = rows.filter((r) => {
+    const ts = Date.parse(r.published_at || "");
+    return !Number.isNaN(ts) && ts >= cutoff7d;
+  });
+  if (recent7.length) {
+    const views7 = recent7.reduce((s, r) => s + Number(r.views || 0), 0);
+    const best7 = [...recent7].sort((a, b) => Number(b.views || 0) - Number(a.views || 0))[0];
+    const bIcon = platMeta[best7.platform]?.icon || "▶️";
+    blocks.push(
+      [
+        `⚡ <b>За 7 дней:</b> ${recent7.length} публ. · 👁 <b>${fmtN(views7)}</b>`,
+        `🔥 Лучший: ${bIcon} <b>${fmtN(best7.views)}</b> — <i>${escapeHtml(trimTitle(best7.title, 34))}</i>`,
+      ].join("\n")
+    );
+  }
+
+  // Compact audience line
   const audLines = formatAudienceLines(aud);
   if (audLines.length) {
-    blocks.push(["👥 <b>Аудитория</b>", ...audLines].join("\n"));
+    const compact = audLines.map((l) => l.replace(/^•\s*/, "")).join(" · ");
+    blocks.push(`👥 <b>Аудитория:</b> ${compact}`);
   }
 
-  const topLines = ["🏆 <b>Топ-5 роликов</b>"];
-  top5.forEach((r, idx) => {
-    const icon = r.platform === "tiktok" ? "🎵" : (r.platform === "telegram" ? "💬" : (r.platform === "instagram" ? "📸" : "▶️"));
-    const dur = r.duration_sec > 0 ? ` • ${r.duration_sec}с` : "";
-    const fw = Number(r.full_watch_rate) > 0 ? ` • ${Number(r.full_watch_rate).toFixed(0)}%` : "";
-    const cleanTitle = String(r.title || "").replace(/\s+/g, " ").trim().slice(0, 48);
-    topLines.push(
-      `${idx + 1}. ${icon} <b>${Number(r.views).toLocaleString("ru-RU")}</b> • ❤️ ${r.likes}${fw}${dur}\n   <i>${escapeHtml(cleanTitle)}</i>`
-    );
-  });
-  blocks.push(topLines.join("\n"));
-
-  blocks.push("<i>💡 Выгрузки TikTok Studio (.zip / .csv) → Drive / 06-ANALYTICS/inbox/</i>");
+  blocks.push("<i>Нажми площадку ниже для детального разбора и последних постов.</i>");
   return blocks.join("\n\n");
 }
 
-export async function handleAnalyticsCommand(env, chatId) {
+export async function handleAnalyticsCommand(env, chatId, tab = "overview", editMsgId = null) {
   const active = await getActiveBrand(env);
-  const text = await buildAnalyticsDashboard(env, active);
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+  const text = await buildAnalyticsDashboard(env, active, tab);
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
     text,
     parse_mode: "HTML",
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: "🔄 Синхр. аналитику", callback_data: "analytics_sync:all" },
-          { text: "🏛 Совет ИИ (5 агентов)", callback_data: "council_hub:open" },
-        ],
-        [
-          { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
-          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
-        ],
-      ],
-    },
+    reply_markup: buildAnalyticsKeyboard(tab),
   });
 }
 
 export async function handleSyncAnalyticsCommand(env, chatId) {
   const active = await getActiveBrand(env);
-  const [tgSync, igSync] = await Promise.all([
+  const [tgSync, igSync, xSync, thSync] = await Promise.all([
     syncTelegramAnalytics(env, active).catch(() => null),
     syncInstagramAnalytics(env, active).catch(() => null),
+    syncXAnalytics(env, active).catch(() => null),
+    syncThreadsAnalytics(env, active).catch(() => null),
   ]);
   const jobId = makeJobId();
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
@@ -881,6 +1055,16 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
     extraNotes.push(`📸 Instagram: 👥 ${Number(igSync.followers || 0).toLocaleString("ru-RU")}, публ.: ${Number(igSync.posts_synced || 0)}`);
   } else if (igSync?.reason && igSync.reason !== "no_token") {
     extraNotes.push(`⚠️ Instagram: ${igSync.reason}`);
+  }
+  if (xSync?.ok) {
+    extraNotes.push(`𝕏 X: 👥 ${Number(xSync.followers || 0).toLocaleString("ru-RU")}, постов: ${Number(xSync.posts_synced || 0)}`);
+  } else if (xSync?.reason && xSync.reason !== "no_token") {
+    extraNotes.push(`⚠️ X: ${xSync.reason}`);
+  }
+  if (thSync?.ok) {
+    extraNotes.push(`🧵 Threads: 👥 ${Number(thSync.followers || 0).toLocaleString("ru-RU")}, постов: ${Number(thSync.posts_synced || 0)}`);
+  } else if (thSync?.reason && thSync.reason !== "no_token") {
+    extraNotes.push(`⚠️ Threads: ${thSync.reason}`);
   }
   const extraText = extraNotes.length ? `\n${extraNotes.join("\n")}` : "";
   if (!dispatch.ok) {
@@ -952,7 +1136,13 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
       callback_query_id: cb.id,
       text: "📈 Аналитика",
     });
-    await handleAnalyticsCommand(env, chatId);
+    await handleAnalyticsCommand(env, chatId, "overview");
+    return true;
+  }
+  if (action === "analytics_tab") {
+    const tab = ["overview", "youtube", "tiktok", "instagram", "telegram", "x", "threads"].includes(arg) ? arg : "overview";
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    await handleAnalyticsCommand(env, chatId, tab, cb?.message?.message_id || null);
     return true;
   }
   if (action === "tiktok_setup") {

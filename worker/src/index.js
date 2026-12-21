@@ -63,6 +63,8 @@ import {
 } from "./competitors.js";
 import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
 import { syncInstagramAnalytics } from "./instagram.js";
+import { syncThreadsAnalytics } from "./threads.js";
+import { syncXAnalytics } from "./x.js";
 import {
   getTopAnalyticsVideos,
   handleAnalyticsCallback,
@@ -1014,10 +1016,12 @@ export default {
         tier: "t4",
       });
     }
-    // Daily automated Layer-1 analytics sync (Telegram + Instagram + YouTube + TikTok + Inbox)
+    // Daily automated Layer-1 analytics sync (Telegram + Instagram + Threads + X + YouTube + TikTok + Inbox)
     await Promise.all([
       syncTelegramAnalytics(env, active).catch(() => null),
       syncInstagramAnalytics(env, active).catch(() => null),
+      syncThreadsAnalytics(env, active).catch(() => null),
+      syncXAnalytics(env, active).catch(() => null),
     ]);
     await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
