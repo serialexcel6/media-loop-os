@@ -464,6 +464,267 @@ export async function getAnalyticsBriefLine(env, brandSlug) {
   }
 }
 
+
+// ── Telegram Channel Binding & $0 Public Analytics (v5.4.0) ─────────────────
+
+function normalizeTgChannelInput(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return null;
+  s = s.replace(/^https?:\/\/(?:t\.me|telegram\.me)\//i, "");
+  s = s.replace(/^(?:t\.me|telegram\.me)\//i, "");
+  s = s.split(/[?#/]/)[0].trim();
+  if (!s) return null;
+  if (/^-100\d{5,}$/.test(s) || /^-\d{5,}$/.test(s)) {
+    return { chat_id: s, username: "" };
+  }
+  const uname = s.replace(/^@+/, "").trim();
+  if (!/^[a-zA-Z0-9_]{4,64}$/.test(uname)) return null;
+  return { chat_id: `@${uname}`, username: uname };
+}
+
+export async function getTelegramChannelConfig(env, brandSlug) {
+  try {
+    const slug = String(brandSlug || "").trim();
+    if (slug) {
+      const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+        .bind(`tg_channel_${slug}`)
+        .first();
+      if (row?.value) {
+        const parsed = JSON.parse(row.value);
+        if (parsed?.chat_id) return parsed;
+      }
+    }
+  } catch {}
+  if (env.TELEGRAM_CHANNEL_ID) {
+    return normalizeTgChannelInput(env.TELEGRAM_CHANNEL_ID) || {
+      chat_id: String(env.TELEGRAM_CHANNEL_ID).trim(),
+      username: "",
+    };
+  }
+  return null;
+}
+
+export async function getTelegramChannelStats(env, brandSlug) {
+  try {
+    const slug = String(brandSlug || "").trim();
+    if (!slug) return null;
+    const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+      .bind(`tg_stats_${slug}`)
+      .first();
+    return row?.value ? JSON.parse(row.value) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseTgCount(raw) {
+  const s = String(raw || "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!s) return 0;
+  const m = s.match(/^([0-9]+(?:[.,][0-9]+)?)([KM]?)$/);
+  if (!m) return parseInt(s.replace(/[^0-9]/g, ""), 10) || 0;
+  const num = parseFloat(m[1].replace(",", "."));
+  if (m[2] === "M") return Math.round(num * 1_000_000);
+  if (m[2] === "K") return Math.round(num * 1_000);
+  return Math.round(num);
+}
+
+function decodeHtmlBasic(str) {
+  return String(str || "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchTelegramPublicPosts(username, limit = 20) {
+  const uname = String(username || "").replace(/^@+/, "").trim();
+  if (!uname) return [];
+  try {
+    const res = await fetch(`https://t.me/s/${encodeURIComponent(uname)}`, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; MediaLoopOS/5.4)",
+        Accept: "text/html",
+      },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const parts = html.split('data-post="');
+    const posts = [];
+    for (let i = 1; i < parts.length; i++) {
+      const chunk = parts[i];
+      const postIdMatch = chunk.match(/^([^"]+)"/);
+      if (!postIdMatch) continue;
+      const postSlug = postIdMatch[1].trim(); // e.g. channel/42
+      const numId = postSlug.split("/")[1];
+      if (!numId || !/^\d+$/.test(numId)) continue;
+
+      const viewsMatch = chunk.match(/class="tgme_widget_message_views"[^>]*>([^<]+)</i);
+      const views = viewsMatch ? parseTgCount(viewsMatch[1]) : 0;
+
+      const timeMatch = chunk.match(/datetime="([^"]+)"/i);
+      const published_at = timeMatch ? timeMatch[1].trim() : new Date().toISOString();
+
+      const textMatch = chunk.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+      const cleanText = textMatch ? decodeHtmlBasic(textMatch[1]) : "";
+      const title = (cleanText || `Telegram post #${numId}`).slice(0, 90);
+
+      posts.push({
+        platform: "telegram",
+        video_id: `tg_${postSlug.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+        title,
+        views,
+        likes: 0,
+        comments: 0,
+        saves: 0,
+        published_at,
+        source: "tg_public",
+      });
+    }
+    return posts.slice(-limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function syncTelegramAnalytics(env, brandSlug) {
+  const slug = String(brandSlug || "").trim() || (await getActiveBrand(env));
+  const cfg = await getTelegramChannelConfig(env, slug);
+  if (!cfg?.chat_id) {
+    return { ok: false, reason: "no_channel" };
+  }
+
+  const chatRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "getChat", { chat_id: cfg.chat_id });
+  const cntRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "getChatMemberCount", { chat_id: cfg.chat_id });
+
+  const username = String(chatRes?.result?.username || cfg.username || "").replace(/^@+/, "").trim();
+  const title = String(chatRes?.result?.title || cfg.title || (username ? `@${username}` : cfg.chat_id)).trim();
+  const members = cntRes?.ok ? Number(cntRes.result || 0) : 0;
+
+  let posts = [];
+  if (username) {
+    posts = await fetchTelegramPublicPosts(username, 20);
+    if (posts.length) {
+      await upsertAnalytics(env, { brand_slug: slug, videos: posts });
+    }
+  }
+
+  const statsObj = {
+    chat_id: cfg.chat_id,
+    username,
+    title,
+    members,
+    posts_synced: posts.length,
+    updated_at: new Date().toISOString(),
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(`tg_stats_${slug}`, JSON.stringify(statsObj)).run();
+
+  if (chatRes?.ok && (username !== cfg.username || title !== cfg.title)) {
+    const updatedCfg = { ...cfg, username, title };
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(`tg_channel_${slug}`, JSON.stringify(updatedCfg)).run();
+  }
+
+  return { ok: Boolean(chatRes?.ok || cntRes?.ok || posts.length), ...statsObj };
+}
+
+export async function handleSetTgChannelCommand(env, chatId, trimmed) {
+  const active = await getActiveBrand(env);
+  const arg = String(trimmed || "").replace(/^\/set_tg_channel(@\S+)?\s*/i, "").trim();
+  if (!arg) {
+    const cur = await getTelegramChannelConfig(env, active);
+    const curLine = cur?.chat_id
+      ? `Сейчас привязан: <b>${escapeHtml(cur.username ? `@${cur.username}` : cur.chat_id)}</b>`
+      : "Сейчас канал не привязан.";
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: [
+        `💬 <b>Telegram-канал для ${escapeHtml(active)}</b>`,
+        curLine,
+        "",
+        "Как привязать:",
+        "<code>/set_tg_channel @username</code>",
+        "или для приватного канала:",
+        "<code>/set_tg_channel -1001234567890</code>",
+        "",
+        "Отвязать: <code>/set_tg_channel off</code>",
+      ].join("\n"),
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  if (arg.toLowerCase() === "off" || arg.toLowerCase() === "clear") {
+    await env.DB.prepare(`DELETE FROM settings WHERE key IN (?, ?)`).bind(`tg_channel_${active}`, `tg_stats_${active}`).run();
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Привязка Telegram-канала для ${active} сброшена.`);
+    return;
+  }
+
+  const parsed = normalizeTgChannelInput(arg);
+  if (!parsed) {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "⚠️ Неверный формат. Пример: /set_tg_channel @my_channel или /set_tg_channel -1001234567890");
+    return;
+  }
+
+  const chatRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "getChat", { chat_id: parsed.chat_id });
+  if (!chatRes?.ok) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: [
+        `⚠️ Бот не видит канал <code>${escapeHtml(parsed.chat_id)}</code>.`,
+        `Причина: <i>${escapeHtml(String(chatRes?.description || "chat not found"))}</i>`,
+        "",
+        "Проверь, что бот добавлен в администраторы канала (с правом публикации), и повтори команду.",
+      ].join("\n"),
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  const savedCfg = {
+    chat_id: parsed.chat_id,
+    username: String(chatRes.result?.username || parsed.username || "").replace(/^@+/, ""),
+    title: String(chatRes.result?.title || parsed.chat_id),
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(`tg_channel_${active}`, JSON.stringify(savedCfg)).run();
+
+  const sync = await syncTelegramAnalytics(env, active);
+  const label = savedCfg.username ? `@${savedCfg.username}` : savedCfg.chat_id;
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: [
+      `✅ <b>Telegram-канал подключён для ${escapeHtml(active)}!</b>`,
+      `• Канал: <b>${escapeHtml(savedCfg.title)}</b> (<code>${escapeHtml(label)}</code>)`,
+      `• Подписчиков: <b>${Number(sync.members || 0).toLocaleString("ru-RU")}</b>`,
+      `• Считано постов: <b>${Number(sync.posts_synced || 0)}</b>`,
+      "",
+      "<i>Теперь автопостинг и аналитика Telegram работают с этим каналом.</i>",
+    ].join("\n"),
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [[
+        { text: "📈 Моя аналитика", callback_data: "analytics_open:dashboard" },
+        { text: "📡 Режим публикаций", callback_data: "sys_open:pub_modes" },
+      ]],
+    },
+  });
+}
+
 export async function buildAnalyticsDashboard(env, brandSlug) {
   const profile = await getBrandProfile(env, brandSlug);
   const slot = getTodayConveyorHint();
@@ -473,12 +734,19 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
   const ttBadge = ttAcc?.access_token
     ? `✅ TikTok: ${escapeHtml(ttAcc.display_name || "Personal")} (👥 ${Number(ttAcc.follower_count || 0).toLocaleString("ru-RU")})`
     : "⚪ TikTok не подключён (/tiktok)";
+  const tgCfg = await getTelegramChannelConfig(env, profile.slug);
+  const tgStats = await getTelegramChannelStats(env, profile.slug);
+  const tgLabel = tgCfg?.username ? `@${tgCfg.username}` : (tgCfg?.title || tgCfg?.chat_id || "");
+  const tgBadge = tgCfg?.chat_id
+    ? `✅ Telegram: ${escapeHtml(tgLabel)} (👥 ${Number(tgStats?.members || 0).toLocaleString("ru-RU")})`
+    : "⚪ Telegram не подключён (/set_tg_channel)";
 
   if (!rows.length) {
     return [
       `📈 <b>${escapeHtml(profile.display_name)}</b>`,
       `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
       `🎵 ${ttBadge}`,
+      `💬 ${tgBadge}`,
       "",
       "В базе пока нет метрик. Нажми <b>🔄 Синхр. аналитику</b>.",
     ].join("\n");
@@ -489,6 +757,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
   let totalSaves = 0;
   let ytCount = 0;
   let ttCount = 0;
+  let tgCount = 0;
   let deepCount = 0;
   let fullWatchSum = 0;
   let fullWatchCnt = 0;
@@ -498,6 +767,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
     totalLikes += Number(r.likes || 0);
     totalSaves += Number(r.saves || 0);
     if (r.platform === "tiktok") ttCount += 1;
+    else if (r.platform === "telegram") tgCount += 1;
     else ytCount += 1;
     if (Number(r.full_watch_rate) > 0 || Number(r.avg_watch_sec) > 0) {
       deepCount += 1;
@@ -516,12 +786,13 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
       `📈 <b>${escapeHtml(profile.display_name)}</b>`,
       `📅 ${slot.dayRu}: ${escapeHtml(slot.slotLabel)}`,
       `🎵 ${ttBadge}`,
+      `💬 ${tgBadge}`,
     ].join("\n")
   );
 
   const statsLines = [
-    `📊 <b>Сводка (${rows.length} видео)</b>`,
-    `• YouTube: ${ytCount} | TikTok: ${ttCount}`,
+    `📊 <b>Сводка (${rows.length} публ.)</b>`,
+    `• YouTube: ${ytCount} | TikTok: ${ttCount}` + (tgCount > 0 ? ` | Telegram: ${tgCount}` : ""),
     `• Просмотры: <b>${totalViews.toLocaleString("ru-RU")}</b> (ср. ${avgViews.toLocaleString("ru-RU")})`,
     `• Лайки: ${totalLikes.toLocaleString("ru-RU")}` + (totalSaves > 0 ? ` | Сохр.: ${totalSaves}` : ""),
   ];
@@ -538,7 +809,7 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
 
   const topLines = ["🏆 <b>Топ-5 роликов</b>"];
   top5.forEach((r, idx) => {
-    const icon = r.platform === "tiktok" ? "🎵" : "▶️";
+    const icon = r.platform === "tiktok" ? "🎵" : (r.platform === "telegram" ? "💬" : "▶️");
     const dur = r.duration_sec > 0 ? ` • ${r.duration_sec}с` : "";
     const fw = Number(r.full_watch_rate) > 0 ? ` • ${Number(r.full_watch_rate).toFixed(0)}%` : "";
     const cleanTitle = String(r.title || "").replace(/\s+/g, " ").trim().slice(0, 48);
@@ -576,6 +847,7 @@ export async function handleAnalyticsCommand(env, chatId) {
 
 export async function handleSyncAnalyticsCommand(env, chatId) {
   const active = await getActiveBrand(env);
+  const tgSync = await syncTelegramAnalytics(env, active).catch(() => null);
   const jobId = makeJobId();
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
     brand: active,
@@ -585,14 +857,17 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
     mode: "sync_analytics",
     tier: "t4",
   });
+  const tgNote = tgSync?.ok
+    ? `\n💬 Telegram обновлён: 👥 ${Number(tgSync.members || 0).toLocaleString("ru-RU")}, постов: ${Number(tgSync.posts_synced || 0)}.`
+    : "";
   if (!dispatch.ok) {
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить сбор аналитики: ${dispatch.error}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить сбор аналитики YT/TT: ${dispatch.error}${tgNote}`);
     return;
   }
   await sendText(
     env.TELEGRAM_BOT_TOKEN,
     chatId,
-    `🔄 Запустил синхронизацию аналитики для ${active}: YouTube + TikTok Display API + разбор 06-ANALYTICS/inbox/ (обычно 15–40 сек)...`
+    `🔄 Запустил синхронизацию аналитики для ${active}: YouTube + TikTok + 06-ANALYTICS/inbox/ (15–40 сек)...${tgNote}`
   );
 }
 

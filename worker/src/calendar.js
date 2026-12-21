@@ -1,6 +1,7 @@
 import { escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getRecentTopicTitles } from "./signals.js";
+import { getTelegramChannelConfig } from "./analytics.js";
 
 const KYIV_TZ = "Europe/Kyiv";
 
@@ -1039,11 +1040,12 @@ export async function runCalendarReminders(env) {
       if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
         continue;
       }
-      if (!env.TELEGRAM_CHANNEL_ID) {
-        autoFailReason = "не задан TELEGRAM_CHANNEL_ID";
+      const tgCfg = await getTelegramChannelConfig(env, s.brand_slug);
+      if (!tgCfg?.chat_id) {
+        autoFailReason = "не задан TG-канал (/set_tg_channel)";
       } else {
         const postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-          chat_id: String(env.TELEGRAM_CHANNEL_ID),
+          chat_id: String(tgCfg.chat_id),
           text: s.body_text,
           disable_web_page_preview: true,
         });

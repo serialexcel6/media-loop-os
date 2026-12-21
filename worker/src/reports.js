@@ -5,7 +5,7 @@ import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary } from "./calendar.j
 
 import { escapeHtml, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
-import { getAnalyticsBriefLine } from "./analytics.js";
+import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
@@ -432,11 +432,19 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
     return;
   }
   const cur = await getPlatformPublishMode(env, platform);
+  let extraLine = "";
+  if (platform === "telegram") {
+    const active = await getActiveBrand(env);
+    const tgCfg = await getTelegramChannelConfig(env, active);
+    extraLine = tgCfg?.chat_id
+      ? `\nКанал: ${tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id}`
+      : "\nКанал: не привязан (/set_tg_channel @канал)";
+  }
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
     ...(editMsgId ? { message_id: editMsgId } : {}),
-    text: `${cfg.icon} Режим публикации ${cfg.name}\nСейчас: ${formatPlatformModeLabel(platform, cur)}\n\nВыбери режим:`,
+    text: `${cfg.icon} Режим публикации ${cfg.name}\nСейчас: ${formatPlatformModeLabel(platform, cur)}${extraLine}\n\nВыбери режим:`,
     reply_markup: {
       inline_keyboard: [
         [

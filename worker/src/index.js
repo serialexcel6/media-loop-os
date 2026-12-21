@@ -67,9 +67,11 @@ import {
   handleAnalyticsCallback,
   handleAnalyticsCommand,
   handleLogTikTokCommand,
+  handleSetTgChannelCommand,
   handleStrategyCommand,
   handleSyncAnalyticsCommand,
   sendCouncilHub,
+  syncTelegramAnalytics,
   upsertAnalytics,
 } from "./analytics.js";
 import {
@@ -287,6 +289,11 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
 
   if (trimmed.startsWith("/tiktok")) {
     await handleTikTokSetupCommand(env, chatId, requestUrl);
+    return;
+  }
+
+  if (trimmed.startsWith("/set_tg_channel")) {
+    await handleSetTgChannelCommand(env, chatId, trimmed);
     return;
   }
 
@@ -1027,7 +1034,8 @@ export default {
         tier: "t4",
       });
     }
-    // Daily automated Layer-1 analytics sync (YouTube + TikTok Display API + Spike Detector + Inbox)
+    // Daily automated Layer-1 analytics sync (Telegram public + YouTube + TikTok Display API + Spike Detector + Inbox)
+    await syncTelegramAnalytics(env, active).catch(() => null);
     await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
       topic: "sync_analytics_cron",
