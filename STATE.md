@@ -30,3 +30,8 @@
 
 ## Stage 5.2.1 — Unified YouTube & TikTok Mode Menus
 - Unified YouTube and TikTok publish-mode menus (`worker/src/reports.js`, `worker/src/index.js`): matching full-width `🛑 Отключить автопостинг (Вручную)` button row (no text truncation), matching status text, and identical in-place `editMessageText` + toast confirmation on selection.
+
+## Stage 5.3.0 — Smart Calendar 2.0, Format Generator, Morning Briefing 2.0 & BrandMark Safe Zone
+- `core/render.py`: Lowered `BrandMark` to universal safe zone (`MarginV=275, Fontsize=28`) clear of TikTok LIVE, Instagram Reels, and YouTube Shorts top navigation overlays.
+- `worker/src/calendar.js` + `worker/schema.sql`: Added `calendar_slots` table (auto-created in D1) with 5-platform multi-format support (YouTube Shorts/Long, TikTok Video/Carousel/Stories, Instagram Reels/Carousel/Post/Stories, X Text/Video/Carousel, Telegram Post/Video/Carousel), editable 7-day template grid, silent retirement of expired empty slots, Cross-Post Radar, 1-tap staggered vault spreading (`🌐 Разложить по сетке`), 1-tap X/Telegram derivatives (`✍️ Пост X / TG`), instant Gemini format generator (`🔥 Закрыть дыру`), and 5-minute reminders exclusively for ready (`🟢`) slots.
+- `worker/src/reports.js` + `worker/src/index.js`: Upgraded Morning Briefing 2.0 (07:00 Kyiv) with quiet overnight trend scout saving 2 fresh ideas to `💡 Банк идей`, removed unrequested 3-pitch morning spam, and updated dynamic version to `v5.3.0`.

@@ -1,3 +1,4 @@
+import { getJobCrossPostLine } from "./calendar.js";
 /**
  * MediaLoop OS — Vault, Trash, Scheduler & Zero-Waste Repair Commands
  */
@@ -139,7 +140,7 @@ export async function sendVaultList(env, chatId) {
           { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
         ],
         [
-          { text: "📅 Календарь (14 дн.)", callback_data: "queue_view:14d" },
+          { text: "📅 Календарь 2.0", callback_data: "cal_view:today" },
           { text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" },
         ],
         [
@@ -191,10 +192,12 @@ export async function sendVaultTab(env, chatId, tab) {
     const driveLine = meta.drive_url
       ? `\n🔗 <a href="${escapeHtml(meta.drive_url)}">Открыть видео на Google Drive</a>`
       : "";
+    const crossLine = await getJobCrossPostLine(env, j.job_id);
     const captionHtml =
       `${icon} <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>` +
-      `${schedLine}${driveLine}\n` +
-      `<code>Job: ${escapeHtml(j.job_id)}</code>`;
+      `${schedLine}${driveLine}` +
+      (crossLine ? `\n${crossLine}` : "") +
+      `\n<code>Job: ${escapeHtml(j.job_id)}</code>`;
 
     const replyMarkup = isQueue
       ? {
@@ -212,11 +215,14 @@ export async function sendVaultTab(env, chatId, tab) {
       : {
           inline_keyboard: [
             [
-              { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
-              { text: "⏰ Запланировать", callback_data: `vault_sched_menu:${j.job_id}` },
+              { text: "🌐 Разложить по сетке", callback_data: `cal_spread:${j.job_id}` },
+              { text: "✍️ Пост X / TG", callback_data: `cal_derive:${j.job_id}` },
             ],
             [
-              { text: "🎵 В черновики TikTok", callback_data: `vault_tiktok_draft:${j.job_id}` },
+              { text: "⏰ В календарь (1 слот)", callback_data: `vault_sched_menu:${j.job_id}` },
+              { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
+            ],
+            [
               { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
             ],
           ],

@@ -154,3 +154,23 @@ CREATE TABLE IF NOT EXISTS settings (
 INSERT OR IGNORE INTO settings (key, value) VALUES ('youtube_privacy', 'unlisted');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('active_brand', 'default');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ui_lang', 'en');
+
+CREATE TABLE IF NOT EXISTS calendar_slots (
+  slot_id TEXT PRIMARY KEY,
+  brand_slug TEXT NOT NULL,
+  scheduled_utc TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  format TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'empty',
+  job_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  body_text TEXT NOT NULL DEFAULT '',
+  extra_text TEXT NOT NULL DEFAULT '',
+  drive_url TEXT NOT NULL DEFAULT '',
+  reminder_sent INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'template',
+  template_key TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_slots_brand_sched ON calendar_slots(brand_slug, scheduled_utc);

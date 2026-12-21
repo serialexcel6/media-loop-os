@@ -1,3 +1,10 @@
+import {
+  getCalendarDigestSummary,
+  handleCalendarCallback,
+  runCalendarReminders,
+  runMorningTrendScout,
+  sendCalendarView,
+} from "./calendar.js";
 /**
  * MediaLoop OS Mobile Hub — Cloudflare Worker Entry Point (Stage 4.2 Personal Hybrid TikTok Analytics)
  * Routes HTTP API, Legal Pages, TikTok OAuth2, Private Brand Cartridges API, Telegram Webhook (text + photos), and Dual Cron.
@@ -80,10 +87,18 @@ import {
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
+  let gapLine = "";
+  try {
+    const cal = await getCalendarDigestSummary(env, active);
+    gapLine =
+      cal.gaps48h.length > 0
+        ? `\n🔴 <b>Незакрытые окна (48ч): ${cal.gaps48h.length}</b> — нажми «🔥 Закрыть дыру».`
+        : `\n🟢 <b>Ближайшие 48ч в календаре закрыты.</b>`;
+  } catch {}
   const text = [
-    `📡 <b>Контент</b> (<code>${active}</code>)`,
+    `📡 <b>Контент</b> (<code>${active}</code>)${gapLine}`,
     "",
-    "Подбери 3 темы под ближайшие пустые окна календаря, открой Банк идей или запусти свою тему через <code>/new</code>.",
+    "Закрой ближайший пустой слот, открой Календарь 2.0, подбери 3 темы или запусти свою через <code>/new</code>.",
   ].join("\n");
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
@@ -91,7 +106,11 @@ async function sendContentHub(env, chatId) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "📡 3 темы под календарь", callback_data: "discover_signals:3" }],
+        [
+          { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
+          { text: "📅 Календарь 2.0", callback_data: "cal_view:today" },
+        ],
+        [{ text: "📡 3 темы под видео", callback_data: "discover_signals:3" }],
         [
           { text: "💡 Банк идей", callback_data: "open_ideas:list" },
           { text: "🎬 Своя тема (/new)", callback_data: "sys_open:new_help" },
@@ -458,6 +477,11 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
+  if (trimmed === "/calendar" || trimmed === "/cal") {
+    await sendCalendarView(env, chatId, "today");
+    return;
+  }
+
   if (trimmed.startsWith("/schedule")) {
     await handleScheduleCommand(env, chatId, trimmed);
     return;
@@ -657,6 +681,9 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
+  if (await handleCalendarCallback(env, ctx, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
   if (await handleQueueCallback(env, chatId, callbackQuery, action, jobId)) {
     return;
   }
@@ -688,7 +715,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.2.1" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -951,6 +978,11 @@ export default {
     } catch (err) {
       console.error("[cron] runScheduledPublications error:", String(err));
     }
+    try {
+      await runCalendarReminders(env);
+    } catch (err) {
+      console.error("[cron] runCalendarReminders error:", String(err));
+    }
     if (!event?.cron || event.cron !== "0 5 * * *") {
       return;
     }
@@ -976,7 +1008,8 @@ export default {
       tier: "t4",
     }).catch(() => {});
 
-    const summary = await buildMorningPage(env);
+    const trendScout = await runMorningTrendScout(env, active).catch(() => null);
+    const summary = await buildMorningPage(env, trendScout);
     const today = new Date().toISOString().slice(0, 10);
     await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
       .bind(today, summary)
@@ -988,12 +1021,20 @@ export default {
       text: summary,
       parse_mode: "HTML",
       reply_markup: {
-        inline_keyboard: [[
-          { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
-          { text: t(lang, "btn_signals"), callback_data: "discover_signals:3" },
-        ]],
+        inline_keyboard: [
+          [
+            { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
+            { text: "📅 Календарь", callback_data: "cal_view:today" },
+          ],
+          [
+            { text: "💡 Банк идей", callback_data: "open_ideas:list" },
+            { text: "📡 3 питча", callback_data: "discover_signals:3" },
+          ],
+          [
+            { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
+          ],
+        ],
       },
     });
-    await sendDailySignals(env, chatId, 3);
   },
 };

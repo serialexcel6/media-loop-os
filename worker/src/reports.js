@@ -1,3 +1,4 @@
+import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary } from "./calendar.js";
 /**
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
@@ -116,67 +117,97 @@ function _trimWord(str, maxLen = 52) {
   return (sp > 20 ? cut.slice(0, sp) : cut) + "…";
 }
 
-export async function buildMorningPage(env) {
+export async function buildMorningPage(env, trendScout = null) {
   const activeBrand = await getActiveBrand(env);
   const counts = await env.DB.prepare(
     `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') GROUP BY status`
   ).bind(activeBrand).all();
 
-  const pending = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'pending_pitch', 'pending_approval', 'waiting_flow_assets') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
-  ).bind(activeBrand).first();
-
-  const schedRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'scheduled' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
-  ).bind(activeBrand).first();
-
-  const vaultRow = await env.DB.prepare(
+  const readyRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
-
   const ideaRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
 
-  const recent = await env.DB.prepare(
-    `SELECT job_id, topic, status FROM jobs
-     WHERE status NOT IN ('deleted', 'archived', 'skipped', 'rejected')
-       AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')
-     ORDER BY updated_at DESC LIMIT 5`
-  ).bind(activeBrand).all();
+  const statusMap = {};
+  for (const r of counts?.results || []) statusMap[r.status] = Number(r.cnt || 0);
 
-  const analyticsLine = await getAnalyticsBriefLine(env, activeBrand);
-  const statusMap = Object.fromEntries((counts.results || []).map((r) => [r.status, r.cnt]));
-
-  const statusIcons = {
-    published: "✅",
-    scheduled: "⏰",
-    vaulted: "📦",
-    idea: "💡",
-    pending_approval: "👀",
-    pending_pitch: "📝",
-    signal_pitch: "📡",
-    queued: "⏳",
-    waiting_flow_assets: "🔥",
-  };
+  let analyticsLine = "• Аналитика: синхронизируется автоматически каждое утро";
+  try {
+    const aRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS vids, COALESCE(SUM(views), 0) AS v, COALESCE(SUM(likes), 0) AS l FROM analytics_videos WHERE brand_slug = ?`
+    ).bind(activeBrand).first();
+    const topVid = await env.DB.prepare(
+      `SELECT title, views FROM analytics_videos WHERE brand_slug = ? ORDER BY views DESC LIMIT 1`
+    ).bind(activeBrand).first();
+    if (aRow && Number(aRow.vids || 0) > 0) {
+      const topPart = topVid?.title
+        ? `
+• Топ-ролик: «${escapeHtml(_trimWord(topVid.title, 44))}» (<b>${Number(topVid.views || 0).toLocaleString("ru-RU")}</b> просм.)`
+        : "";
+      analyticsLine =
+        `• Всего: <b>${Number(aRow.v || 0).toLocaleString("ru-RU")}</b> просм. (${aRow.vids} видео, ❤️ ${Number(aRow.l || 0).toLocaleString("ru-RU")})` +
+        topPart;
+    }
+  } catch {}
 
   const lines = [
-    `📊 <b>MediaLoop OS v5.0.4 — Статус</b>`,
-    `• Канал: <code>${escapeHtml(activeBrand)}</code> | Telegram: ${env.TG_CHANNEL_ID ? escapeHtml(String(env.TG_CHANNEL_ID)) : "не подключён"}`,
-    `• За 24ч: опубликовано <b>${statusMap.published || 0}</b> • пропущено <b>${statusMap.skipped || 0}</b>`,
-    `• Очередь: <b>${schedRow?.cnt || 0}</b> | Готовые: <b>${vaultRow?.cnt || 0}</b> | Идеи: <b>${ideaRow?.cnt || 0}</b>`,
-    `• Ждут решения: <b>${pending?.cnt || 0}</b>`,
-    analyticsLine,
+    trendScout
+      ? `☀️ <b>Утренний брифинг • MediaLoop OS v5.3.0</b>`
+      : `📊 <b>MediaLoop OS v5.3.0 — Статус</b>`,
   ];
 
-  if (recent.results && recent.results.length > 0) {
-    lines.push("", "<b>Активные задачи:</b>");
-    for (const row of recent.results) {
-      const ico = statusIcons[row.status] || "•";
-      lines.push(`${ico} ${escapeHtml(_trimWord(row.topic, 54))}`);
+  // Block 1: Today's Calendar & 48h Gaps
+  try {
+    const cal = await getCalendarDigestSummary(env, activeBrand);
+    lines.push("", "<b>📅 График на сегодня:</b>");
+    if (cal.todaySlots.length > 0) {
+      for (const s of cal.todaySlots.slice(0, 6)) {
+        const dt = new Date(s.scheduled_utc);
+        const hm = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Europe/Kyiv",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).format(dt);
+        const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
+        const f = FORMAT_LABELS[s.format] || s.format;
+        const st = s.status === "published" ? "✅" : s.status === "ready" ? "🟢" : s.status === "draft" ? "🟡" : "🔴";
+        const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : " — <i>пусто</i>";
+        lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);
+      }
+    } else {
+      lines.push("• На сегодня слотов пока нет.");
     }
-  } else {
-    lines.push("", "<i>Активных хвостов нет — воронка чистая.</i>");
+    if (cal.gaps48h.length > 0) {
+      lines.push(`• Незакрытые окна (48ч): <b>${cal.gaps48h.length}</b> 🔴`);
+    } else {
+      lines.push("• Ближайшие 48ч полностью закрыты 🟢");
+    }
+  } catch {}
+
+  // Block 2: Channel Pulse
+  lines.push(
+    "",
+    "<b>📈 Пульс и запас:</b>",
+    analyticsLine,
+    `• Хранилище: <b>${readyRow?.cnt || 0}</b> готовых видео | 💡 <b>${ideaRow?.cnt || 0}</b> в Банке идей`,
+    `• За 24ч: вышло <b>${statusMap.published || 0}</b>`
+  );
+
+  // Block 3: Morning Trend Scout (only when scout ran)
+  if (trendScout && (trendScout.trend_summary_ru || (trendScout.ideas && trendScout.ideas.length > 0))) {
+    lines.push("", "<b>🔍 Утренняя разведка трендов:</b>");
+    if (trendScout.trend_summary_ru) {
+      lines.push(escapeHtml(trendScout.trend_summary_ru));
+    }
+    if (trendScout.ideas && trendScout.ideas.length > 0) {
+      lines.push("<i>Добавлено в 💡 Банк идей:</i>");
+      for (const idea of trendScout.ideas) {
+        lines.push(`• <b>${escapeHtml(_trimWord(idea.title, 58))}</b>`);
+      }
+    }
   }
 
   return lines.join("\n");
