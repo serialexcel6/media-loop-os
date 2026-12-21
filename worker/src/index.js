@@ -161,9 +161,12 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
     t(lang, "sys_title"),
     "",
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
-    `• 📺 YT: <code>${modes.youtube === "manual" ? "вручную" : modes.youtube}</code> · 🎵 TT: <code>${modes.tiktok === "manual" ? "вручную" : "черновики"}</code>`,
-    `• 📸 IG: <code>${fmtM(modes.instagram)}</code> · 💬 TG: <code>${fmtM(modes.telegram)}</code> · 𝕏 X: <code>${fmtM(modes.x)}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
+    "",
+    "<b>📡 Режимы публикаций:</b>",
+    `• 📺 YT: <code>${modes.youtube === "manual" ? "вручную" : modes.youtube}</code> · 🎵 TT: <code>${modes.tiktok === "manual" ? "вручную" : "черновики"}</code>`,
+    `• 📸 IG: <code>${fmtM(modes.instagram)}</code> · 💬 TG: <code>${fmtM(modes.telegram)}</code>`,
+    `• 𝕏 X: <code>${fmtM(modes.x)}</code>`,
   ].join("\n");
 
   const method = editMsgId ? "editMessageText" : "sendMessage";
@@ -190,7 +193,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
           { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
         ],
         [
-          { text: "🧹 Очистить зависшие", callback_data: "sys_open:clean_pitches" },
+          { text: "🧹 Очистить", callback_data: "sys_open:clean_pitches" },
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
         ],
         [
@@ -234,7 +237,7 @@ async function sendStatusMessage(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🧹 Очистить зависшие", callback_data: "sys_open:clean_pitches" },
+          { text: "🧹 Очистить", callback_data: "sys_open:clean_pitches" },
           { text: t(lang, "sys_btn_limits"), callback_data: "show_limits:open" },
         ],
         [
@@ -741,7 +744,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.7" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.8" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints

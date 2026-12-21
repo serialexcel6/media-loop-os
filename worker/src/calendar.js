@@ -11,7 +11,7 @@ const GEMINI_ATTEMPTS = [
 ];
 
 export const PLATFORMS = {
-  youtube: { icon: "📺", name: "YouTube", short: "YT", formats: ["shorts", "long"] },
+  youtube: { icon: "📺", name: "YouTube", short: "YT", formats: ["shorts", "post", "long"] },
   tiktok: { icon: "🎵", name: "TikTok", short: "TT", formats: ["video", "carousel", "stories"] },
   instagram: { icon: "📸", name: "Instagram", short: "IG", formats: ["reels", "carousel", "post", "stories"] },
   x: { icon: "𝕏", name: "X", short: "X", formats: ["text", "video", "carousel"] },
@@ -31,10 +31,11 @@ export const FORMAT_LABELS = {
 
 const DOW_LABELS = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-const TEMPLATE_VERSION = 3;
+const TEMPLATE_VERSION = 4;
 
 const DEFAULT_TEMPLATE = [
   // Monday
+  { id: "mon_yt_post", dow: 1, time: "16:00", platform: "youtube", format: "post", enabled: true },
   { id: "mon_tt", dow: 1, time: "18:30", platform: "tiktok", format: "video", enabled: true },
   { id: "mon_yt", dow: 1, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
   { id: "mon_ig", dow: 1, time: "19:45", platform: "instagram", format: "reels", enabled: true },
@@ -47,6 +48,7 @@ const DEFAULT_TEMPLATE = [
   { id: "tue_ig_st", dow: 2, time: "20:15", platform: "instagram", format: "stories", enabled: true },
   // Wednesday
   { id: "wed_ig_car", dow: 3, time: "13:30", platform: "instagram", format: "carousel", enabled: true },
+  { id: "wed_yt_post", dow: 3, time: "16:00", platform: "youtube", format: "post", enabled: true },
   { id: "wed_tt", dow: 3, time: "18:30", platform: "tiktok", format: "video", enabled: true },
   { id: "wed_yt", dow: 3, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
   { id: "wed_ig", dow: 3, time: "19:45", platform: "instagram", format: "reels", enabled: true },
@@ -59,6 +61,7 @@ const DEFAULT_TEMPLATE = [
   { id: "thu_ig_st", dow: 4, time: "20:15", platform: "instagram", format: "stories", enabled: true },
   // Friday
   { id: "fri_tt_car", dow: 5, time: "11:00", platform: "tiktok", format: "carousel", enabled: true },
+  { id: "fri_yt_post", dow: 5, time: "16:00", platform: "youtube", format: "post", enabled: true },
   { id: "fri_yt", dow: 5, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
   { id: "fri_ig", dow: 5, time: "19:45", platform: "instagram", format: "reels", enabled: true },
   { id: "fri_x", dow: 5, time: "21:00", platform: "x", format: "text", enabled: true },
@@ -334,6 +337,25 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       if (tier === "t1" || tier === "t2") {
         await env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(row.slot_id).run();
       }
+    }
+  }
+  if (curVer < 4) {
+    // v5.3.8: seamlessly add 3 weekly YouTube Posts (Polls/Quizzes) to saved template without overwriting user times
+    const curTpl = await getCalendarTemplate(env, brandSlug);
+    const ytPosts = [
+      { id: "mon_yt_post", dow: 1, time: "16:00", platform: "youtube", format: "post", enabled: true },
+      { id: "wed_yt_post", dow: 3, time: "16:00", platform: "youtube", format: "post", enabled: true },
+      { id: "fri_yt_post", dow: 5, time: "16:00", platform: "youtube", format: "post", enabled: true },
+    ];
+    let added = false;
+    for (const yp of ytPosts) {
+      if (!curTpl.some((x) => x.platform === "youtube" && x.format === "post" && x.dow === yp.dow)) {
+        curTpl.push(yp);
+        added = true;
+      }
+    }
+    if (added) {
+      await saveCalendarTemplate(env, brandSlug, curTpl);
     }
   }
   if (curVer < TEMPLATE_VERSION) {
@@ -736,6 +758,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
     "x/carousel": `Write a 4-slide visual carousel for X in ${lang} (1 sharp insight per slide) + a punchy main tweet (<260 chars) in extra_text.`,
     "youtube/long": `Create a YouTube Long-Form (8-12 min) episode plan in ${lang}: 3 title/thumbnail concepts in extra_text, and a crisp 5-chapter outline + opening hook in body_text.`,
     "youtube/shorts": `Write a YouTube Shorts title with #shorts (<=75 chars) in body_text and a crisp 2-3 sentence searchable YouTube description in extra_text (in ${lang}).`,
+    "youtube/post": `Create a high-engagement YouTube Community Poll or Quiz in ${lang} for non-subscribers: put 1 sharp psychological dilemma question followed by 4 concise numbered answer options (each <=60 chars) in body_text; put a short insightful 1st-comment explanation + discussion question in extra_text.`,
     "tiktok/video": `Write a TikTok SEO caption (first 5 words searchable, conversational hook) + 4-5 relevant hashtags in body_text (in ${lang}).`,
     "instagram/reels": `Write an Instagram Reels caption in ${lang} optimized for DM shares & saves (magazine-style opening line + short takeaway + 3-4 hashtags) in body_text.`,
     "x/video": `Write a sharp native X video caption (<240 chars, reply-provoking, no hashtag dump) in body_text (in ${lang}).`,
@@ -954,7 +977,8 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
       kb.push([{ text: "📦 Карточка (T1) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
       kb.push([{ text: "✨ Текст/подводка (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (s.format === "post") {
-      kb.push([{ text: "✨ Пост (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
+      const genLbl = s.platform === "youtube" ? "✨ Опрос / Квиз (5 сек)" : "✨ Пост (5 сек)";
+      kb.push([{ text: genLbl, callback_data: `cal_gen:${s.slot_id}` }]);
       kb.push([{ text: "📦 Карточка (T1) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
     } else {
       kb.push([{ text: "✨ Пост (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
@@ -1062,6 +1086,7 @@ export async function runCalendarReminders(env) {
     if (s.body_text) {
       let bodyLabel = "📝 Текст (тап — скопировать):";
       if (s.platform === "youtube" && s.format === "shorts") bodyLabel = "📋 Заголовок YouTube (тап — скопировать):";
+      else if (s.platform === "youtube" && s.format === "post") bodyLabel = "📋 Опрос / пост YouTube (тап — скопировать):";
       else if (s.platform === "tiktok" && s.format === "video") bodyLabel = "📋 Подпись + хештеги TikTok (тап — скопировать):";
       else if (s.platform === "instagram" && s.format === "reels") bodyLabel = "📋 Подпись для Reels (тап — скопировать):";
       else if (s.format === "carousel") bodyLabel = "📋 Слайды / подпись карусели (тап — скопировать):";
@@ -1075,7 +1100,8 @@ export async function runCalendarReminders(env) {
     const suppressExtra = (s.platform === "instagram" && s.format === "reels") || (s.platform === "tiktok" && s.format === "video");
     if (s.extra_text && !suppressExtra) {
       let exLabel = "📝 Дополнительно (тап — скопировать):";
-      if (s.platform === "youtube") exLabel = "📝 Описание YouTube (тап — скопировать):";
+      if (s.platform === "youtube" && s.format === "post") exLabel = "💬 1-й комментарий (тап — скопировать):";
+      else if (s.platform === "youtube") exLabel = "📝 Описание YouTube (тап — скопировать):";
       else if (s.platform === "x") exLabel = "💬 Первый реплай / CTA (тап — скопировать):";
       else if (s.format === "carousel") exLabel = "📝 Подпись + хештеги (тап — скопировать):";
       lines.push("", `<b>${step}. ${exLabel}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
@@ -1087,6 +1113,11 @@ export async function runCalendarReminders(env) {
         "→ Обложка (карандаш) → выбери сильный кадр",
         "→ Вставь заголовок и описание",
         "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Нет» (T4) / «Да» (T5)",
+      ],
+      "youtube/post": [
+        "→ YouTube «+» → «Допис» → «Опитування» (или «Тест»)",
+        "→ Вставь вопрос и 4 варианта ответа (или прикрепи карточку T1)",
+        "→ Опубликуй → добавь 1-й комментарий под постом",
       ],
       "youtube/long": [
         "→ Загрузи видео → обложка 16:9 → вставь заголовок и таймкоды",
