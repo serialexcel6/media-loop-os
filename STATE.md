@@ -27,3 +27,6 @@
 - `core/tiktok_analytics.py` & `core/analytics.py`: Added `_fix_mojibake()` to repair double-encoded UTF-8 TikTok emojis without affecting Cyrillic.
 - `worker/src/signals.js`: Excluded `archived` and `signal_pitch` from `getRecentTopicTitles` `avoidList` so unapproved pitches never block fresh `/signals`.
 - `worker/src/index.js` & `worker/src/brands.js`: Updated `/health` stage to `5.1.0` and voice count label to 7 voices.
+
+## Stage 5.2.1 — Unified YouTube & TikTok Mode Menus
+- Unified YouTube and TikTok publish-mode menus (`worker/src/reports.js`, `worker/src/index.js`): matching full-width `🛑 Отключить автопостинг (Вручную)` button row (no text truncation), matching status text, and identical in-place `editMessageText` + toast confirmation on selection.

@@ -209,11 +209,26 @@ export async function handleYtModeCommand(env, chatId, trimmed) {
 
 export async function handleYtModeCallback(env, chatId, cb, modeArg) {
   const saved = await setYoutubePrivacy(env, modeArg);
+  const toast =
+    saved === "manual"
+      ? "🛑 YouTube: Вручную"
+      : saved === "public"
+        ? "🌍 YouTube: Public"
+        : "🔒 YouTube: Unlisted";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: `YouTube: ${saved === "manual" ? "вручную" : saved}`,
+    text: toast,
   });
-  await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${formatYtModeLabel(saved)}`);
+  const text = `✅ Режим YouTube обновлён: ${formatYtModeLabel(saved)}`;
+  if (cb?.message?.message_id) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      text,
+    });
+  } else {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
+  }
 }
 
 export async function handleLimitsCallback(env, chatId, cb) {
@@ -252,44 +267,51 @@ export async function setTikTokPublishMode(env, mode) {
   return clean;
 }
 
+export function formatTtModeLabel(mode) {
+  if (mode === "manual" || mode === "off") {
+    return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
+  }
+  return "📥 Черновики (автозагрузка в TikTok Inbox + подпись)";
+}
+
 export async function handleTtModeCommand(env, chatId, trimmed) {
   const arg = trimmed.replace(/^\/tt_mode\s*/i, "").trim().toLowerCase();
   if (arg === "inbox" || arg === "manual" || arg === "off") {
     const saved = await setTikTokPublishMode(env, arg);
-    const label = saved === "inbox"
-      ? "📥 Черновики (автозагрузка в TikTok Inbox + подпись)"
-      : "📎 Вручную (ссылка на Drive + подпись/хэштеги)";
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим TikTok обновлён: ${label}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим TikTok обновлён: ${formatTtModeLabel(saved)}`);
     return;
   }
   const cur = await getTikTokPublishMode(env);
-  const curLabel = cur === "inbox"
-    ? "📥 Черновики (автозагрузка в TikTok Inbox + подпись)"
-    : "📎 Вручную (ссылка на Drive + подпись/хэштеги)";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `🎵 Режим публикации TikTok\nСейчас: ${curLabel}\n\nВыбери режим:`,
+    text: `🎵 Режим публикации TikTok\nСейчас: ${formatTtModeLabel(cur)}\n\nВыбери режим:`,
     reply_markup: {
-      inline_keyboard: [[
-        { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
-        { text: "📎 Вручную (Drive + SEO)", callback_data: "tt_mode_set:manual" },
-      ]],
+      inline_keyboard: [
+        [
+          { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
+        ],
+        [
+          { text: "🛑 Отключить автопостинг (Вручную)", callback_data: "tt_mode_set:manual" },
+        ],
+      ],
     },
   });
 }
 
 export async function handleTtModeCallback(env, chatId, cb, modeArg) {
   const saved = await setTikTokPublishMode(env, modeArg);
-  const label = saved === "inbox"
-    ? "📥 Черновики (автозагрузка в TikTok Inbox + подпись)"
-    : "📎 Вручную (ссылка на Drive + подпись/хэштеги)";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: saved === "inbox" ? "📥 TikTok: Черновики" : "📎 TikTok: Вручную",
+    text: saved === "inbox" ? "📥 TikTok: Черновики" : "🛑 TikTok: Вручную",
   });
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
-    chat_id: chatId,
-    message_id: cb.message.message_id,
-    text: `✅ Режим TikTok обновлён: ${label}`,
-  });
+  const text = `✅ Режим TikTok обновлён: ${formatTtModeLabel(saved)}`;
+  if (cb?.message?.message_id) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      text,
+    });
+  } else {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
+  }
 }
