@@ -243,6 +243,7 @@ export async function sendVaultTab(env, chatId, tab) {
               { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
             ],
             [
+              { text: "🧹 Сбросить слоты", callback_data: `cal_clear_job:${j.job_id}` },
               { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
             ],
           ],

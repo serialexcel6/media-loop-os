@@ -1053,9 +1053,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     ).bind(brandSlug, s.platform).all();
     const usedSet = new Set((usedRows?.results || []).map((r) => r.job_id));
 
+    // Never suggest already-published legacy videos for YouTube Shorts (they were already uploaded to YT)
+    const statusFilter = s.platform === "youtube" ? `('vaulted', 'scheduled')` : `('vaulted', 'scheduled', 'published')`;
     const jobRows = await env.DB.prepare(
-      `SELECT * FROM jobs WHERE status IN ('vaulted', 'scheduled', 'published') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')
-       ORDER BY updated_at DESC LIMIT 20`
+      `SELECT * FROM jobs WHERE status IN ${statusFilter} AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')
+       ORDER BY CASE WHEN status = 'published' THEN 1 ELSE 0 END ASC, updated_at DESC LIMIT 25`
     ).bind(brandSlug).all();
 
     const slotIsVideo = isVideoFormat(s.platform, s.format);
@@ -1095,8 +1097,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       try { sc = JSON.parse(j.script_json || "{}"); } catch {}
       try { m = JSON.parse(j.video_meta_json || "{}"); } catch {}
       const tierTag = String(m.tier || "t4").toUpperCase();
-      const title = trimShort(sc.title || j.topic || j.job_id, 32);
-      return [{ text: `[${tierTag}] ${title}`, callback_data: `cal_attach:${s.slot_id}|${j.job_id}` }];
+      const prefix = j.status === "published" ? "♻️" : "📦";
+      const title = trimShort(sc.title || j.topic || j.job_id, 29);
+      return [{ text: `${prefix} [${tierTag}] ${title}`, callback_data: `cal_attach:${s.slot_id}|${j.job_id}` }];
     });
     kb.push([
       slotIsVideo
@@ -1401,6 +1404,31 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     ).bind(nextIso, arg).run();
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⏳ Отложено на +1 час" });
     await sendText(token, chatId, `⏳ Напоминание перенесено на ${formatKyivLabel(nextIso)}.`);
+    return true;
+  }
+
+  if (action === "cal_clear_job") {
+    const jobId = arg;
+    const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    await env.DB.prepare(
+      `DELETE FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND status != 'published'`
+    ).bind(brandSlug, jobId).run();
+    await syncCalendarWindow(env, brandSlug);
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧹 Слоты очищены" });
+    let sc = {};
+    try { sc = JSON.parse(j?.script_json || "{}"); } catch {}
+    const title = String(sc.title || j?.topic || jobId).trim();
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: `🧹 Невышедшие слоты очищены для:\n🎬 <b>${escapeHtml(title)}</b>\n\nТеперь его можно заново разложить по сетке или привязать к сегодняшнему окну.`,
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [[
+          { text: "🌐 По сетке", callback_data: `cal_spread:${jobId}` },
+          { text: "📅 Календарь", callback_data: "cal_view:today" },
+        ]],
+      },
+    });
     return true;
   }
 

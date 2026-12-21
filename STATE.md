@@ -44,3 +44,7 @@
 ## Stage 5.3.2 — Tier-Aware Cross-Post Calendar, Strict +1 Day Stagger & Vault Sync
 - `worker/src/calendar.js`: Made `cal_spread`, `cal_pick_vid`, `sendSlotCard`, and legacy migration strictly tier-aware (`T1` post card -> IG Post/TG/X, `T2` carousel -> TT Carousel + IG Carousel, `T3–T5` video -> YT Shorts -> +1d TT Video -> +1d IG Reels); fixed `cal_spread` to strictly enforce +1 day staggering per job, use template times as fallback, and print the actual placed slot date; upgraded `cal_derive` to reuse empty X/TG template slots without duplicates; added one-time `TEMPLATE_VERSION = 3` hygiene cleanup removing mismatched `T1`/`T2` jobs from non-published video slots.
 - `worker/src/vault.js`: Synced `vault_unschedule` and `vault_trash` with `calendar_slots` so removed/trashed items never fire stale reminders; upgraded `sendVaultList` to show live `📅 В календаре (🟢): N` count; shortened iPhone 2-column button labels (`🌐 По сетке`, `⏰ В 1 слот`, `✍️ Пост X + TG`, `📅 Календарь`) to eliminate `...` truncation.
+
+## Stage 5.3.3 — YouTube Radar Archive Guard & 1-Tap Slot Reset
+- `worker/src/calendar.js`: Prevented `cal_pick_vid` from offering already-`published` legacy videos for YouTube Shorts slots, sorted fresh `vaulted` jobs strictly ahead of `published` archive videos (marked `♻️` vs `📦`) on other platforms, and added `cal_clear_job` to clear non-published slots for a job in 1 tap.
+- `worker/src/vault.js`: Added `🧹 Сбросить слоты` button on ready Vault cards.
