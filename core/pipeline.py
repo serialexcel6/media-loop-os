@@ -882,10 +882,20 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
                 media_paths.append(dest)
     else:
         drive_file_id = str(video_meta.get("drive_file_id") or "").strip()
+        ass_path: Path | None = None
         if drive_file_id:
             mp4_path = review_dir / f"{job_id}_preview.mp4"
             download_file(g_token, drive_file_id, mp4_path)
             media_paths = [mp4_path]
+        sub_file_id = str(video_meta.get("subtitles_file_id") or "").strip()
+        if sub_file_id:
+            try:
+                ass_dest = review_dir / f"{job_id}_subtitles.ass"
+                download_file(g_token, sub_file_id, ass_dest)
+                if ass_dest.is_file():
+                    ass_path = ass_dest
+            except Exception:
+                ass_path = None
 
     if not media_paths:
         send_alert(tg_token, tg_chat, f"⚠️ Не удалось скачать медиа превью ({job_id}) с Google Drive для разбора.")
@@ -900,6 +910,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
         tier=tier,
         duration=float(video_meta.get("duration") or 0.0),
         subtitle_method=str(video_meta.get("subtitle_method") or ""),
+        ass_path=ass_path if is_video else None,
     )
     if not rev or rev.get("score") is None:
         send_alert(tg_token, tg_chat, f"⚠️ Агенты не смогли завершить разбор превью ({job_id}). Попробуй ещё раз.")

@@ -60,6 +60,10 @@ def _norm_token(text: str) -> str:
     return re.sub(r"[^a-zA-Zа-яА-ЯіїєґІЇЄҐ0-9]", "", text.lower())
 
 
+def _split_narration_words(narration_text: str) -> list[str]:
+    return [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
+
+
 def _merge_subword_tokens(raw_words: list[WordTiming]) -> list[WordTiming]:
     """Re-joins hyphenated/apostrophe sub-words (e.g. 'Будь' + '-яка', 'зобов' + \"'язань.\")."""
     merged: list[WordTiming] = []
@@ -103,19 +107,126 @@ def _strip_trailing_hallucination_burst(words: list[WordTiming]) -> list[WordTim
     return words[:cut] if cut > 0 else words
 
 
+def _speech_overlap_in_range(segments: list[tuple[float, float]], a: float, b: float) -> float:
+    """Returns total seconds of voiced speech inside [a, b]."""
+    if b <= a or not segments:
+        return 0.0
+    total = 0.0
+    for s, e in segments:
+        lo = max(a, s)
+        hi = min(b, e)
+        if hi > lo:
+            total += hi - lo
+    return total
+
+
+def _validate_alignment(
+    words: list[WordTiming],
+    expected_count: int,
+    total_duration: float,
+    narration_text: str,
+    audio_wav: Path | None = None,
+    speech_segments: list[tuple[float, float]] | None = None,
+) -> tuple[bool, str]:
+    """Sanity-checks aligned word timings to reject Whisper/Gemini drift, dead gaps, compressed bursts, or dropped tails."""
+    if not words or len(words) != expected_count:
+        return False, f"word_count_mismatch({len(words)}!={expected_count})"
+    if total_duration <= 0.5:
+        return True, "ok"
+
+    # 1. Monotonicity & tail overflow check (catches words crushed at total_duration)
+    overflow_words = 0
+    short_words = 0
+    max_short_run = 0
+    cur_short_run = 0
+    for idx, w in enumerate(words):
+        if w.start < -0.05 or w.end < w.start:
+            return False, f"invalid_bounds(idx={idx})"
+        if idx > 0 and w.start < words[idx - 1].start - 0.05:
+            return False, f"non_monotonic(idx={idx})"
+        if w.start >= total_duration - 0.05 and idx < len(words) - 2:
+            overflow_words += 1
+        dur = w.end - w.start
+        if dur <= 0.085:
+            short_words += 1
+            cur_short_run += 1
+            max_short_run = max(max_short_run, cur_short_run)
+        else:
+            cur_short_run = 0
+
+    if overflow_words >= 2:
+        return False, f"tail_overflow({overflow_words}_words_at_end)"
+    if len(words) >= 8 and (max_short_run >= 4 or (short_words / len(words)) > 0.14):
+        return False, f"compressed_burst(run={max_short_run},short={short_words}/{len(words)})"
+
+    segs = speech_segments
+    if segs is None and audio_wav and audio_wav.is_file():
+        segs = _detect_speech_segments(audio_wav, total_duration)
+
+    # 2. Coverage check against actual voiced boundaries
+    real_start = segs[0][0] if segs else 0.05
+    real_end = segs[-1][1] if segs else max(0.5, total_duration - 0.1)
+    if words[0].start > real_start + 2.2:
+        return False, f"late_start({words[0].start:.2f}s_vs_{real_start:.2f}s)"
+    if words[-1].end < real_end - max(2.5, total_duration * 0.10):
+        return False, f"early_end({words[-1].end:.2f}s_vs_{real_end:.2f}s)"
+
+    # 3. False dead-gap check: reject >2.2s gap between consecutive words if voiced speech occurs inside it
+    for idx in range(1, len(words)):
+        gap_s = words[idx - 1].end
+        gap_e = words[idx].start
+        gap = gap_e - gap_s
+        if gap > 2.2:
+            if segs:
+                voiced_in_gap = _speech_overlap_in_range(segs, gap_s, gap_e)
+                if voiced_in_gap >= 1.2:
+                    return False, f"false_gap({gap:.2f}s_at_{gap_s:.2f}s,voiced={voiced_in_gap:.2f}s)"
+            elif gap > max(3.5, total_duration * 0.12):
+                return False, f"excessive_gap({gap:.2f}s_at_{gap_s:.2f}s)"
+
+    # 4. Mid-track pacing drift check vs. silence-aligned (or proportional) baseline
+    if len(words) >= 16:
+        baseline = (
+            _silence_aligned_word_timings(audio_wav, narration_text, total_duration, precomputed_segments=segs)
+            if audio_wav and audio_wav.is_file()
+            else None
+        ) or _proportional_word_timings(narration_text, total_duration)
+        if len(baseline) == len(words):
+            max_drift_allowed = max(4.0, total_duration * 0.15)
+            for frac in (0.25, 0.50, 0.75):
+                q_idx = min(len(words) - 1, max(0, int(len(words) * frac)))
+                drift = abs(words[q_idx].start - baseline[q_idx].start)
+                if drift > max_drift_allowed:
+                    return False, f"timing_drift(at_{int(frac*100)}%:{words[q_idx].start:.2f}s_vs_{baseline[q_idx].start:.2f}s)"
+
+    return True, "ok"
+
+
 def _snap_to_narration(
     whisper_words: list[WordTiming],
     narration_text: str,
     total_duration: float,
+    audio_wav: Path | None = None,
 ) -> list[WordTiming] | None:
-    """Aligns Whisper timings onto exact ground-truth narration_text words (exact + fuzzy anchor matching)."""
-    ref_words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
+    """Aligns Whisper timings onto exact ground-truth narration_text words (time-bounded exact + fuzzy anchors)."""
+    ref_words = _split_narration_words(narration_text)
     if not ref_words or not whisper_words:
         return None
 
     clean_hyp = _strip_trailing_hallucination_burst(_merge_subword_tokens(whisper_words))
     if not clean_hyp:
         return None
+
+    segs = _detect_speech_segments(audio_wav, total_duration) if (audio_wav and audio_wav.is_file()) else []
+    baseline = (
+        _silence_aligned_word_timings(audio_wav, narration_text, total_duration, precomputed_segments=segs)
+        if (audio_wav and audio_wav.is_file())
+        else None
+    ) or _proportional_word_timings(narration_text, total_duration)
+    expected_starts = [w.start for w in baseline] if len(baseline) == len(ref_words) else [
+        (i / max(1, len(ref_words))) * total_duration for i in range(len(ref_words))
+    ]
+    anchor_window = max(4.5, total_duration * 0.18)
 
     ref_norms = [_norm_token(w) for w in ref_words]
     hyp_norms = [_norm_token(w.text) for w in clean_hyp]
@@ -130,6 +241,9 @@ def _snap_to_narration(
             r_idx = block.a + k
             h_idx = block.b + k
             hw = clean_hyp[h_idx]
+            # Reject time-travel anchors (e.g., stop-word matched 15s away in another sentence)
+            if abs(hw.start - expected_starts[r_idx]) > anchor_window:
+                continue
             matched_slots[r_idx] = WordTiming(
                 text=ref_words[r_idx],
                 start=hw.start,
@@ -162,6 +276,8 @@ def _snap_to_narration(
                 hn = hyp_norms[h_idx]
                 if not hn:
                     continue
+                if abs(clean_hyp[h_idx].start - expected_starts[r_idx]) > anchor_window:
+                    continue
                 ratio = difflib.SequenceMatcher(None, rn, hn).ratio()
                 if ratio > best_ratio:
                     best_ratio = ratio
@@ -178,8 +294,13 @@ def _snap_to_narration(
                 h_cursor = best_h + 1
         i = j
 
-    if matched_count < max(2, int(len(ref_words) * 0.30)):
+    min_matches = max(2, int(len(ref_words) * 0.45))
+    if matched_count < min_matches:
         return None
+    if n_ref >= 20:
+        second_half_matches = sum(1 for w in matched_slots[n_ref // 2 :] if w is not None)
+        if second_half_matches < max(2, int((n_ref - n_ref // 2) * 0.25)):
+            return None
 
     i = 0
     while i < n_ref:
@@ -190,12 +311,17 @@ def _snap_to_narration(
         while j < n_ref and matched_slots[j] is None:
             j += 1
 
-        prev_end = matched_slots[i - 1].end if i > 0 and matched_slots[i - 1] is not None else max(0.02, clean_hyp[0].start)
+        prev_end = (
+            matched_slots[i - 1].end
+            if i > 0 and matched_slots[i - 1] is not None
+            else max(0.02, min(expected_starts[0], clean_hyp[0].start))
+        )
         if j < n_ref and matched_slots[j] is not None:
             next_start = max(prev_end + 0.06 * (j - i), matched_slots[j].start)
         else:
-            last_hyp_end = clean_hyp[-1].end if clean_hyp else total_duration
-            next_start = min(total_duration, max(prev_end + 0.22 * (j - i), last_hyp_end))
+            real_end = segs[-1][1] if segs else total_duration
+            last_hyp_end = min(total_duration, clean_hyp[-1].end) if clean_hyp else real_end
+            next_start = min(total_duration, max(prev_end + 0.22 * (j - i), min(real_end, max(last_hyp_end, real_end - 0.5))))
 
         span = max(0.06 * (j - i), next_start - prev_end)
         weights = [max(2.0, float(len(ref_words[idx]))) for idx in range(i, j)]
@@ -224,6 +350,18 @@ def _snap_to_narration(
             if nxt_start > start + 0.04 and end > nxt_start:
                 end = nxt_start
         result.append(WordTiming(text=item.text, start=start, end=end))
+
+    ok, reason = _validate_alignment(
+        result,
+        expected_count=len(ref_words),
+        total_duration=total_duration,
+        narration_text=narration_text,
+        audio_wav=audio_wav,
+        speech_segments=segs if segs else None,
+    )
+    if not ok:
+        print(f"[subtitles] Whisper snap rejected by validator: {reason}", flush=True)
+        return None
     return result
 
 
@@ -237,9 +375,11 @@ def _gemini_audio_align(
     if not api_key or not audio_wav.is_file() or audio_wav.stat().st_size > 15_000_000:
         return None
 
-    ref_words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
+    ref_words = _split_narration_words(narration_text)
     if len(ref_words) < 3:
         return None
+
+    segs = _detect_speech_segments(audio_wav, total_duration)
 
     # Build numbered word list so Gemini aligns EVERY exact word (or short phrase) to real audio seconds
     indexed_words = " ".join(f"[{i}]{w}" for i, w in enumerate(ref_words))
@@ -257,7 +397,7 @@ def _gemini_audio_align(
             {"inline_data": {"mime_type": "audio/wav", "data": b64_wav}},
             {"text": prompt},
         ]
-        for model in ("gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+        for model in ("gemini-2.5-flash", "gemini-flash-latest"):
             body = {
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
@@ -275,11 +415,11 @@ def _gemini_audio_align(
                 txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
                 parsed = json.loads(txt)
                 items = parsed.get("words") if isinstance(parsed, dict) else None
-                if not isinstance(items, list) or len(items) < max(3, int(len(ref_words) * 0.6)):
+                if not isinstance(items, list) or len(items) < max(3, int(len(ref_words) * 0.65)):
                     continue
 
                 slots: list[WordTiming | None] = [None] * len(ref_words)
-                max_plausible = max(total_duration * 1.65, total_duration + 6.0)
+                max_plausible = max(total_duration * 1.45, total_duration + 5.0)
                 for it in items:
                     if not isinstance(it, dict):
                         continue
@@ -290,22 +430,23 @@ def _gemini_audio_align(
                         if s <= max_plausible:
                             slots[idx] = WordTiming(text=ref_words[idx], start=s, end=min(e, max_plausible))
 
-                # Reject non-monotonic outliers so one hallucinated timestamp never drags the rest to the end
+                # Reject non-monotonic or drifted outliers before calibration
                 last_good_s = -1.0
+                drift_cap = max(4.5, total_duration * 0.20)
                 for k in range(len(slots)):
                     w = slots[k]
                     if w is None:
                         continue
                     expected_pos = (k / max(len(slots), 1)) * total_duration
-                    if w.start < last_good_s - 0.35 or abs(w.start - expected_pos) > max(6.0, total_duration * 0.55):
+                    if w.start < last_good_s - 0.35 or abs(w.start - expected_pos) > drift_cap:
                         slots[k] = None
                     else:
                         last_good_s = max(last_good_s, w.start)
-                if sum(1 for w in slots if w is not None) < max(3, int(len(ref_words) * 0.45)):
+                if sum(1 for w in slots if w is not None) < max(3, int(len(ref_words) * 0.55)):
                     continue
 
                 # Anchor-calibrate Gemini timestamps ONLY if they drifted past actual FFmpeg speech boundaries
-                slots = _calibrate_slots_to_speech(slots, audio_wav, total_duration)
+                slots = _calibrate_slots_to_speech(slots, audio_wav, total_duration, precomputed_segments=segs)
 
                 # Fill any minor gaps smoothly
                 n = len(ref_words)
@@ -335,6 +476,19 @@ def _gemini_audio_align(
                         s = result[-1].end
                     e = max(s + 0.04, min(item.end, total_duration))
                     result.append(WordTiming(text=item.text, start=s, end=e))
+
+                ok, reason = _validate_alignment(
+                    result,
+                    expected_count=len(ref_words),
+                    total_duration=total_duration,
+                    narration_text=narration_text,
+                    audio_wav=audio_wav,
+                    speech_segments=segs if segs else None,
+                )
+                if not ok:
+                    print(f"[subtitles] Gemini Audio ({model}) rejected by validator: {reason}", flush=True)
+                    continue
+
                 print(f"[subtitles] Gemini Audio ({model}) aligned {len(result)} words.", flush=True)
                 return result
             except Exception as exc:
@@ -349,12 +503,13 @@ def _calibrate_slots_to_speech(
     slots: list[WordTiming | None],
     audio_wav: Path,
     total_duration: float,
+    precomputed_segments: list[tuple[float, float]] | None = None,
 ) -> list[WordTiming | None]:
     """Rescales drifted Gemini word timings to real FFmpeg speech bounds; untouched if already within ±0.40s."""
     valid = [w for w in slots if w is not None]
     if len(valid) < 3:
         return slots
-    segments = _detect_speech_segments(audio_wav, total_duration)
+    segments = precomputed_segments if precomputed_segments is not None else _detect_speech_segments(audio_wav, total_duration)
     real_start = segments[0][0] if segments else 0.05
     real_end = segments[-1][1] if segments else max(0.5, total_duration - 0.05)
     real_span = max(0.5, real_end - real_start)
@@ -436,11 +591,12 @@ def _silence_aligned_word_timings(
     audio_wav: Path,
     narration_text: str,
     total_duration: float,
+    precomputed_segments: list[tuple[float, float]] | None = None,
 ) -> list[WordTiming] | None:
-    words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
+    words = _split_narration_words(narration_text)
     if not words:
         return None
-    segments = _detect_speech_segments(audio_wav, total_duration)
+    segments = precomputed_segments if precomputed_segments is not None else _detect_speech_segments(audio_wav, total_duration)
     if len(segments) < 2:
         return None
 
@@ -477,7 +633,7 @@ def _silence_aligned_word_timings(
         t_end = _speech_pos_to_real_time(e_pos)
         if result and t_start < result[-1].end:
             t_start = result[-1].end
-        t_end = max(t_start + 0.06, t_end)
+        t_end = min(total_duration, max(t_start + 0.06, t_end))
         if idx == len(words) - 1:
             t_end = min(total_duration, max(t_end, segments[-1][1]))
         result.append(WordTiming(text=w, start=t_start, end=t_end))
@@ -485,7 +641,7 @@ def _silence_aligned_word_timings(
 
 
 def _proportional_word_timings(narration_text: str, total_duration: float) -> list[WordTiming]:
-    words = [w.strip() for w in narration_text.split() if w.strip() and w.strip() not in ("—", "–", "-")]
+    words = _split_narration_words(narration_text)
     if not words:
         return []
 
@@ -519,10 +675,12 @@ def _run_whisper_transcribe(
 ) -> list[WordTiming]:
     kwargs: dict[str, object] = {
         "word_timestamps": True,
-        "initial_prompt": narration_text[:450],
+        "initial_prompt": narration_text[:280],
         "vad_filter": use_vad,
         "condition_on_previous_text": False,
     }
+    if use_vad:
+        kwargs["vad_parameters"] = {"min_silence_duration_ms": 400}
     if lang_code:
         kwargs["language"] = lang_code
     segments, _ = model.transcribe(str(audio_wav), **kwargs)  # type: ignore[attr-defined]
@@ -551,8 +709,6 @@ def align_words(
             from faster_whisper import WhisperModel  # type: ignore
 
             lang_code = _normalize_whisper_lang(language)
-            raw_aligned: list[WordTiming] = []
-            used_model = ""
             # Lightweight models first (140MB base, 75MB tiny) for fast reliable GitHub Actions execution
             for model_size in ("base", "tiny"):
                 try:
@@ -561,34 +717,28 @@ def align_words(
                         flush=True,
                     )
                     model = WhisperModel(model_size, device="cpu", compute_type="int8")
-                    try:
+                    raw_aligned: list[WordTiming] = []
+                    for use_vad in (True, False):
                         try:
-                            raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=True)
-                        except Exception:
-                            raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=False)
-                    except Exception as no_vad_exc:
-                        print(f"[subtitles] Whisper {model_size} error: {no_vad_exc}", flush=True)
-                        raw_aligned = []
-                    if len(raw_aligned) >= 3:
-                        used_model = model_size
-                        break
+                            raw_aligned = _run_whisper_transcribe(model, audio_wav, lang_code, narration_text, use_vad=use_vad)
+                        except Exception as w_exc:
+                            print(f"[subtitles] Whisper {model_size} (vad={use_vad}) warn: {w_exc}", flush=True)
+                            raw_aligned = []
+                        if len(raw_aligned) >= 3:
+                            snapped = _snap_to_narration(raw_aligned, narration_text, total_duration, audio_wav=audio_wav)
+                            if snapped:
+                                print(
+                                    f"[subtitles] Whisper ({model_size}, vad={use_vad}) aligned {len(raw_aligned)} raw -> {len(snapped)} validated words.",
+                                    flush=True,
+                                )
+                                return snapped, f"whisper-{model_size}"
+                    print(
+                        f"[subtitles] Whisper ({model_size}) failed validation; trying next layer...",
+                        flush=True,
+                    )
                 except Exception as m_exc:
                     print(f"[subtitles] Whisper {model_size} init/run failed ({m_exc}); trying next...", flush=True)
                     continue
-
-            if len(raw_aligned) >= 3:
-                snapped = _snap_to_narration(raw_aligned, narration_text, total_duration)
-                if snapped:
-                    print(
-                        f"[subtitles] Whisper ({used_model}) aligned {len(raw_aligned)} raw -> {len(snapped)} snapped words.",
-                        flush=True,
-                    )
-                    return snapped, f"whisper-{used_model}"
-                print(
-                    f"[subtitles] Whisper ({used_model}) snap match too low; falling back to Gemini Audio alignment instead of raw transcript.",
-                    flush=True,
-                )
-            print("[subtitles] Whisper returned too few words; trying Gemini Audio alignment.", flush=True)
         except Exception as exc:
             print(f"[subtitles] faster-whisper unavailable ({exc}); trying Gemini Audio alignment.", flush=True)
 

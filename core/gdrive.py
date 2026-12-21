@@ -269,6 +269,8 @@ def upload_job_bundle(
                 up_src = upload_file_to_folder(access_token, path_obj, sources_proj_id, remote_name, mime)
                 if path_obj == audio_wav:
                     master_info["audio_file_id"] = up_src["id"]
+                elif path_obj == subtitles_ass:
+                    master_info["subtitles_file_id"] = up_src["id"]
             except Exception as exc:
                 print(f"[gdrive] Source upload warning ({remote_name}): {exc}", flush=True)
 

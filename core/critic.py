@@ -270,7 +270,7 @@ def _call_single_reviewer(
 ) -> dict[str, Any]:
     """Executes one completely isolated Gemini API call for a single independent reviewer."""
     parts = list(media_parts) + [{"text": prompt}]
-    for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+    for m in ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"):
         body = {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
@@ -295,6 +295,91 @@ def _call_single_reviewer(
     return {}
 
 
+def _parse_ass_ts(ts: str) -> float:
+    parts = ts.strip().split(":")
+    if len(parts) != 3:
+        return 0.0
+    try:
+        return int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
+    except Exception:
+        return 0.0
+
+
+def _audit_ass_subtitles(
+    ass_path: Path | None,
+    script: dict[str, Any],
+    duration: float,
+) -> tuple[str, list[str]]:
+    """Objectively audits generated ASS subtitles for dead gaps, compressed bursts, or dropped endings."""
+    if not ass_path or not ass_path.is_file():
+        return "", []
+    try:
+        lines = ass_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return "", []
+
+    events: list[tuple[float, float]] = []
+    for line in lines:
+        if not line.startswith("Dialogue: 1,"):
+            continue
+        cols = line.split(",", 9)
+        if len(cols) < 10:
+            continue
+        s = _parse_ass_ts(cols[1])
+        e = _parse_ass_ts(cols[2])
+        if e >= s:
+            events.append((s, e))
+
+    if not events:
+        return "⚠️ ОБЪЕКТИВНЫЙ АУДИТ .ASS: 0 событий субтитров!", ["Субтитры полностью отсутствуют (0 событий)"]
+
+    narration_words = [
+        w.strip()
+        for b in (script.get("beats") or [])
+        for w in str(b.get("narration") or "").split()
+        if w.strip() and w.strip() not in ("—", "–", "-")
+    ]
+    expected_n = len(narration_words)
+    actual_n = len(events)
+
+    max_gap = 0.0
+    max_gap_at = 0.0
+    short_cnt = 0
+    max_short_run = 0
+    cur_run = 0
+    for i, (s, e) in enumerate(events):
+        if e - s <= 0.085:
+            short_cnt += 1
+            cur_run += 1
+            max_short_run = max(max_short_run, cur_run)
+        else:
+            cur_run = 0
+        if i > 0:
+            gap = s - events[i - 1][1]
+            if gap > max_gap:
+                max_gap = gap
+                max_gap_at = events[i - 1][1]
+
+    issues: list[str] = []
+    if max_gap > 2.5:
+        issues.append(f"дыра без субтитров {max_gap:.1f}с (с {max_gap_at:.1f}с)")
+    if max_short_run >= 4 or (actual_n >= 10 and (short_cnt / actual_n) > 0.14):
+        issues.append(f"нечитаемое мелькание субтитров ({short_cnt}/{actual_n} слов <=0.08с, подряд {max_short_run})")
+    if expected_n >= 10 and actual_n < int(expected_n * 0.85):
+        issues.append(f"потеряна часть текста в субтитрах ({actual_n} из {expected_n} слов)")
+    if duration > 5.0 and events[-1][1] < duration - max(3.5, duration * 0.10):
+        issues.append(f"субтитры обрываются на {events[-1][1]:.1f}с из {duration:.1f}с")
+
+    if issues:
+        telemetry = f"⚠️ ОБЪЕКТИВНЫЙ ТЕХНИЧЕСКИЙ БРАК СУБТИТРОВ (.ASS): {'; '.join(issues)}."
+    else:
+        telemetry = (
+            f"Объективный аудит .ASS: OK ({actual_n}/{expected_n or actual_n} слов, "
+            f"{events[0][0]:.1f}с..{events[-1][1]:.1f}с, макс. пауза {max_gap:.1f}с)."
+        )
+    return telemetry, issues
+
+
 def review_rendered_preview(
     api_key: str,
     media_paths: list[Path],
@@ -304,6 +389,7 @@ def review_rendered_preview(
     tier: str = "",
     duration: float = 0.0,
     subtitle_method: str = "",
+    ass_path: Path | None = None,
 ) -> dict[str, Any]:
     """Runs 3 TRULY INDEPENDENT parallel Gemini API calls (Дима, Витя, Изюм) on the uploaded video/slides."""
     if not api_key or not media_paths:
@@ -347,6 +433,7 @@ def review_rendered_preview(
             sub_note = subtitle_method or "неизвестно"
 
             is_t1 = (tier_label == "T1")
+            ass_issues: list[str] = []
             if is_t1:
                 pts_dump = "\n".join(f"{i}. {p}" for i, p in enumerate(script.get("key_points") or [], start=1))
                 t1_close = str(script.get("t1_closing") or script.get("viewer_value") or "")
@@ -388,48 +475,63 @@ def review_rendered_preview(
                     for i, b in enumerate(beats, start=1)
                 )
                 is_t5 = (tier_label == "T5")
+                ass_telemetry, ass_issues = _audit_ass_subtitles(ass_path, script, duration)
+                ass_line = f"\n- {ass_telemetry}" if ass_telemetry else ""
                 face_rule = (
-                    "- Это T5 (ручной Google Flow каст): крупные и средние планы лиц героев РАЗРЕШЕНЫ и приветствуются! НЕ штрафуй за лица — штрафуй (−1.0..1.5) ТОЛЬКО за явные AI-артефакты (лишние пальцы, сломанная физика/глаза, скачки внешности/одежды в одной сцене)."
+                    "- Это T5 (ручной Google Flow каст): крупные и средние планы лиц героев РАЗРЕШЕНЫ! НЕ штрафуй за лица — штрафуй (−1.0..1.5) ТОЛЬКО за явные AI-артефакты, перекрытие глаз/лица субтитрами, или скачки внешности/одежды. В T5 НЕ заполняй scene_fixes (оставь []), т.к. кадры снимаются вручную в Flow — просто назови номера слабых сцен в comment."
                     if is_t5
                     else "- Крупные/фронтальные AI-лица в T3/T4 → −1.5 балла + обязательно внеси номера сцен в fix_plan.scene_fixes (до 4 сцен)."
                 )
-                cap_rule = (
-                    "- Оценка 9.0+ только без брака, артефактов и рассинхрона. С явным браком или рассинхроном — не выше 6.8!"
+                dur_rule = (
+                    "- Формат T5 (12 сцен, мини-фильм): норма хронометража 50–78 сек! НЕ штрафуй T5 за длину 55–75 сек. Штрафуй (−1.0) только если короче 40 сек или длиннее 82 сек."
                     if is_t5
-                    else "- Оценка 9.0+ только без единого брака. С AI-лицами или рассинхроном — не выше 6.8!"
+                    else "- T3/T4 длиннее 52 сек → −1.0 балл."
                 )
-                dima_prompt = f"""Ты — Дима, строгий технический продюсер визуала, монтажа и звука для {brand_name}. Ты оцениваешь видео НЕЗАВИСИМО от других агентов. Никакой лести!
+                cap_rule = (
+                    "- ЖЁСТКИЙ ПОТОЛОК: при рассинхроне субтитров с голосом (>1.5с), дыре >2.5с без субтитров во время речи, пропавшем финале субтитров или зацикленной сцене (>12с с jump-cut) → штраф −3.5, оценка НЕ ВЫШЕ 4.5! Оценка 9.0+ только без единого брака."
+                )
+                scene_fix_example = (
+                    '[]'
+                    if is_t5
+                    else '[{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural space, no visible face, 35mm film grain, vertical 9:16"}]'
+                )
+                dima_prompt = f"""Ты — Дима, строгий технический продюсер визуала, монтажа и звука для {brand_name}. Ты оцениваешь видео НЕЗАВИСИМО от других агентов. Никакой лести и мягкости!
 
 ТЕХНИЧЕСКИЕ ДАННЫЕ:
-- Формат: {tier_label}, Хронометраж: {dur_note}, Субтитры: {sub_note}
+- Формат: {tier_label}, Хронометраж: {dur_note}, Субтитры: {sub_note}{ass_line}
 - СЦЕНЫ ({len(beats)}):
 {beats_summary}
 
+ОБЯЗАТЕЛЬНЫЙ ТЕХНИЧЕСКИЙ ЧЕК (СВЕРЬ ПО САМОМУ ВИДЕО И ЗВУКУ):
+1. Синхрон субтитров и голоса в 3 точках: начало (00:03–00:08), середина (00:20–00:35) и финал (последние 10 сек) — совпадает ли текст на экране с тем, что реально произносит голос прямо сейчас? Нет ли дыр >2.5 сек без субтитров, нечитаемого мелькания или пропавших финальных фраз?
+2. Монтажный ритм сцен: нет ли зацикленных клипов (одна сцена тянется 12–18 сек с видимым рывком-петлёй) или скомканного финала (5 сцен пролетают за 5 секунд)?
+3. Безопасные зоны и лица: не перекрывают ли субтитры глаза/лицо героя или нижнюю зону TikTok/IG (нижние 420px / правые 170px)?
+4. Звук: нет ли вокала в фоне, не глушит ли музыка голос?
+
 ЖЁСТКИЕ ШТРАФЫ:
 {face_rule}
-- T4 длиннее 52 сек → −1.0 балл.
-- Рассинхрон субтитров или proportional → −1.0 балл.
+{dur_rule}
+- Рассинхрон субтитров с голосом / дыры / пропавший финал / зацикленная сцена → −3.5 балла!
 - Вокал/рэп в музыке или музыка глушит голос → −1.5 балла (remix_music=true или music_volume_delta=-2).
-- Наезд на safe zones TikTok/IG (справа 170px, снизу 470px) или нечитаемый логотип → −1.5 балла.
+- Субтитры закрывают глаза/лицо или залезают в нижние 420px / правые 170px → −1.5 балла.
 {cap_rule}
 
-Пиши comment и fix_summary СТРОГО НА РУССКОМ ЯЗЫКЕ (на английском только visual_prompt в fix_plan).
+Пиши comment и fix_summary СТРОГО НА РУССКОМ ЯЗЫКЕ В ИНФИНИТИВНОМ/БУДУЩЕМ ВРЕМЕНИ (например: «Пересинхронизировать...», НИКОГДА «Выполнено...»!).
 Верни ТОЛЬКО валидный JSON:
 {{
   "score": 6.8,
-  "comment": "1–2 жёстких конкретных предложения на русском: номера слабых сцен, AI-лица, звук, субтитры, safe zones",
-  "fix_summary": "Краткий план правок в 1 строку на русском (пустая строка только если правок нет)",
+  "comment": "1–2 жёстких конкретных предложения на русском: синхрон субтитров, ритм сцен, номера слабых сцен, звук, safe zones",
+  "fix_summary": "Краткий план будущих правок в 1 строку на русском (пустая строка только если правок нет)",
   "fix_plan": {{
-    "scene_fixes": [
-      {{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural space, no visible face, 35mm film grain, vertical 9:16"}}
-    ],
+    "scene_fixes": {scene_fix_example},
     "music_volume_delta": 0,
     "remix_music": false
   }}
 }}"""
 
                 vitya_prompt = """Ты — Витя, обычный живой холодный зритель, который листает ленту TikTok/Reels. Ты НЕ видишь сценарий, промпты и мнения других экспертов — только само видео со звуком.
-Будь максимально честным и резким: зацепило ли за первые 2 секунды, не скучно ли, не отталкивает ли картинка/ритм, досмотрел бы до конца и сохранил или свайпнул бы?
+Будь максимально честным и резким: зацепило ли за первые 2 секунды, не скучно ли, совпадают ли субтитры с тем, что слышишь ушами, не пропадают ли они, не мелькают ли нечитаемо, не закрывают ли лицо и не зависает/дёргается ли одна и та же картинка?
+Если субтитры отстают от голоса, пропадают, закрывают лицо или видео выглядит криво смонтированным — живой зритель мгновенно свайпает (ставь 3.0–5.0!).
 9.0+ ставь только если реально хочется переслать другу. Затянутый или скучный ролик — 5.0–7.0.
 
 Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
@@ -439,7 +541,9 @@ def review_rendered_preview(
 }"""
 
                 izyum_prompt = f"""Ты — Изюм, въедливый шеф-редактор и копирайтер бренда {brand_name} (язык контента: {lang_name}). Ты оцениваешь ролик НЕЗАВИСИМО от других агентов.
-Проверь: остроту хука, соответствие цифр в заголовке и в тексте, выполнена ли обещанная в заголовке/хуке конкретика (например, дана ли сама конкретная фраза/пример, а не общие рассуждения), отсутствие воды и банальностей, темп монолога ({dur_note}) и безупречную чистоту {lang_name} языка (ловить любые русизмы, кальки, опечатки, тире, суржик — назови точное неверное слово, если оно есть).
+Проверь ПО САМОМУ ВИДЕО И ТЕКСТУ:
+1. Остроту хука, соответствие цифр в заголовке и тексте, отсутствие воды и банальностей, темп монолога ({dur_note}) и безупречную чистоту {lang_name} языка (лови любые русизмы, кальки, опечатки, суржик).
+2. Экранные субтитры в самом видео: совпадают ли слова на экране с речью и доходит ли текст субтитров до самой последней фразы? Если субтитры отстают от речи, имеют провалы или финал текста вообще пропал с экрана → штраф −2.5 балла (оценка не выше 6.0)!{ass_line}
 
 ЗАГОЛОВОК: {script.get("title", "")}
 ХУК: {script.get("hook", "")}
@@ -449,7 +553,7 @@ def review_rendered_preview(
 Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
 {{
   "score": 7.5,
-  "comment": "1–2 конкретных предложения на русском про хук, глубину, логику, хронометраж и чистоту языка"
+  "comment": "1–2 конкретных предложения на русском про хук, глубину, соответствие субтитров голосу, хронометраж и чистоту языка"
 }}"""
             else:
                 raw_slides = list(script.get("carousel_slides") or [])
@@ -522,7 +626,23 @@ def review_rendered_preview(
             if not scores:
                 return {}
 
-            avg_score = round(sum(scores) / len(scores), 1)
+            # Hard programmatic cap if objective .ASS audit detected critical subtitle desync/dropout
+            if is_video and not is_t1 and ass_issues:
+                d_val = res_dima.get("score")
+                if d_val is not None:
+                    res_dima["score"] = min(float(d_val), 4.0)
+                issue_str = "; ".join(ass_issues)
+                d_comm = str(res_dima.get("comment") or "").strip()
+                if "дыра" not in d_comm.lower() and "рассинхрон" not in d_comm.lower():
+                    res_dima["comment"] = f"Критический брак субтитров ({issue_str}). {d_comm}".strip()
+                scores = [
+                    float(r["score"])
+                    for r in (res_dima, res_vitya, res_izyum)
+                    if r.get("score") is not None
+                ]
+                avg_score = min(5.0, round(sum(scores) / len(scores), 1))
+            else:
+                avg_score = round(sum(scores) / len(scores), 1)
             fallback_plan: dict[str, Any] = {}
             if is_video and isinstance(res_dima.get("fix_plan"), dict):
                 fallback_plan = res_dima["fix_plan"]
@@ -691,14 +811,15 @@ def _synthesize_repair_plan(
 
 ЖЁСТКИЕ ПРАВИЛА ХИРУРГИЧЕСКОЙ ПРАВКИ:
 1. Исправляй ТОЛЬКО то, на что прямо указали Дима, Витя или Изюм. ЗАПРЕЩЕНО придумывать лишние правки или переписывать удачные сцены/биты/слайды.
-2. Если агенты ругают первые секунды / скучный пустой кадр / AI-лицо → добавь в `scene_fixes` ТОЛЬКО эти номера сцен (макс 4 сцены) с сильным новым `visual_prompt` на английском.
+2. Для T3/T4: если агенты ругают первые секунды / скучный пустой кадр / AI-лицо → добавь в `scene_fixes` ТОЛЬКО эти номера сцен (макс 4 сцены) с сильным новым `visual_prompt` на английском. Для T5 (ручные кадры Google Flow): ВСЕГДА оставляй `scene_fixes: []` (движок не перегенерирует Flow-кадры через FLUX!).
+2б. Поле `fix_summary` пиши СТРОГО НА РУССКОМ ЯЗЫКЕ В ИНФИНИТИВНОМ/БУДУЩЕМ ВРЕМЕНИ («Переозвучить...», «Убавить музыку...»), НИКОГДА в прошедшем времени («Виконано...») и НИКОГДА на украинском!
 3. Если агенты ругают русизм/опечатку, слабый хук, воду, затянутость или отсутствие обещанной конкретной фразы → добавь в `beat_fixes` ТОЛЬКО те 1–3 бита, которые нужно подправить (остальные биты не включай — они останутся нетронутыми).
 4. Если Витя или Дима прямо ругают пафосную/нудную/тянучую озвучку → заполни `voice_style` короткой чёткой английской инструкцией для живой, энергичной, не-пафосной подачи. Если голос не ругали — оставь `voice_style` пустым `""`.
 5. Если все три агента довольны и реальных проблем нет — верни пустые списки и пустой `fix_summary`.
 
 {schema_block}"""
 
-    for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+    for m in ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"):
         body = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
@@ -718,8 +839,9 @@ def _synthesize_repair_plan(
             if isinstance(parsed, dict) and isinstance(parsed.get("fix_plan"), dict):
                 plan = parsed["fix_plan"]
                 summary = str(parsed.get("fix_summary") or fallback_summary or "").strip()
-                # Merge fallback scene_fixes if synthesizer missed Dima's explicit scene_fixes
-                if is_video and not is_t1 and not plan.get("scene_fixes") and fallback_plan.get("scene_fixes"):
+                if tier_label == "T5":
+                    plan["scene_fixes"] = []
+                elif is_video and not is_t1 and not plan.get("scene_fixes") and fallback_plan.get("scene_fixes"):
                     plan["scene_fixes"] = fallback_plan["scene_fixes"]
                 return plan, summary
         except Exception as exc:

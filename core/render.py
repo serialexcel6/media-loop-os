@@ -68,7 +68,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,{sub_font},76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
-Style: T5CenterHero,{sub_font},84,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,1,0,1,6,3,5,90,120,260,1
+Style: T5CenterHero,{sub_font},74,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,1,0,1,6,3,2,95,135,520,1
 Style: T5UpperLeft,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,7,88,260,310,1
 Style: T5UpperRight,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,9,260,135,310,1
 Style: T5LowerSafe,{sub_font},66,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,2,90,135,470,1
@@ -137,7 +137,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         brand_end = _format_ass_time(max(1.0, total_duration + 0.35))
         events.insert(
             0,
-            f"Dialogue: 0,0:00:00.00,{brand_end},BrandMark,,0,0,0,,{{\fad(300,400)}}{clean_brand}",
+            f"Dialogue: 0,0:00:00.00,{brand_end},BrandMark,,0,0,0,,{{\\fad(300,400)}}{clean_brand}",
         )
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -270,8 +270,8 @@ def _render_animated_scenes_backdrop(
             if is_vid:
                 src_d = _probe_media_duration(media)
                 vid_src_durs.append(src_d)
-                # If clip is within 45% of needed duration, slow it smoothly instead of jarring loop
-                if src_d > 0.5 and src_d < cd and (cd / src_d) <= 1.45:
+                # If clip is within 55% of needed duration, slow it smoothly instead of jarring loop
+                if src_d > 0.5 and src_d < cd and (cd / src_d) <= 1.55:
                     cmd.extend(["-i", str(media)])
                 else:
                     cmd.extend(["-stream_loop", "-1", "-t", f"{cd:.3f}", "-i", str(media)])
@@ -289,7 +289,7 @@ def _render_animated_scenes_backdrop(
 
             if is_video_flags[idx]:
                 src_d = vid_src_durs[idx]
-                slow_factor = (cd / src_d) if (src_d > 0.5 and src_d < cd and (cd / src_d) <= 1.45) else 1.0
+                slow_factor = (cd / src_d) if (src_d > 0.5 and src_d < cd and (cd / src_d) <= 1.55) else 1.0
                 pts_expr = f"{slow_factor:.4f}*(PTS-STARTPTS)" if slow_factor > 1.01 else "PTS-STARTPTS"
                 filter_parts.append(
                     f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
