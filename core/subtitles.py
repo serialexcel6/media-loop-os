@@ -397,7 +397,7 @@ def _gemini_audio_align(
             {"inline_data": {"mime_type": "audio/wav", "data": b64_wav}},
             {"text": prompt},
         ]
-        for model in ("gemini-2.5-flash", "gemini-flash-latest"):
+        for model in ("gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
             body = {
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},

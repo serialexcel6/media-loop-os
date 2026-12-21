@@ -270,7 +270,7 @@ def _call_single_reviewer(
 ) -> dict[str, Any]:
     """Executes one completely isolated Gemini API call for a single independent reviewer."""
     parts = list(media_parts) + [{"text": prompt}]
-    for m in ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"):
+    for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
         body = {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
@@ -819,7 +819,7 @@ def _synthesize_repair_plan(
 
 {schema_block}"""
 
-    for m in ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"):
+    for m in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
         body = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
