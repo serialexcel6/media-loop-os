@@ -3,6 +3,7 @@ import {
   handleCalendarCallback,
   runCalendarReminders,
   runMorningTrendScout,
+  runWeeklyAdaptiveTiming,
   sendCalendarView,
 } from "./calendar.js";
 /**
@@ -24,9 +25,11 @@ import {
 import {
   buildLimitsReport,
   buildMorningPage,
+  getAllPublishModes,
   getPlatformPublishMode,
   getTikTokPublishMode,
   getYoutubePrivacy,
+  sendPublishModesMenu,
   handleLimitsCallback,
   handlePlatformModeCallback,
   handlePlatformModeCommand,
@@ -149,30 +152,31 @@ async function sendAiHqHub(env, chatId) {
   });
 }
 
-async function sendSystemHub(env, chatId) {
-  const lang = await getUiLang(env);
-  const active = await getActiveBrand(env);
-  const ytMode = await getYoutubePrivacy(env);
-  const ttMode = await getTikTokPublishMode(env);
-  const igMode = await getPlatformPublishMode(env, "instagram");
-  const tgMode = await getPlatformPublishMode(env, "telegram");
-  const xMode = await getPlatformPublishMode(env, "x");
+async function sendSystemHub(env, chatId, editMsgId = null) {
+  const modes = await getAllPublishModes(env);
+  const lang = modes.lang === "en" || modes.lang === "uk" || modes.lang === "ru" ? modes.lang : await getUiLang(env);
+  const active = modes.active_brand || (await getActiveBrand(env));
   const fmtM = (m) => (m === "auto" ? "авто" : "вручную");
   const text = [
     t(lang, "sys_title"),
     "",
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
-    `• 📺 YT: <code>${ytMode === "manual" ? "вручную" : ytMode}</code> · 🎵 TT: <code>${ttMode === "manual" ? "вручную" : "черновики"}</code>`,
-    `• 📸 IG: <code>${fmtM(igMode)}</code> · 💬 TG: <code>${fmtM(tgMode)}</code> · 𝕏 X: <code>${fmtM(xMode)}</code>`,
+    `• 📺 YT: <code>${modes.youtube === "manual" ? "вручную" : modes.youtube}</code> · 🎵 TT: <code>${modes.tiktok === "manual" ? "вручную" : "черновики"}</code>`,
+    `• 📸 IG: <code>${fmtM(modes.instagram)}</code> · 💬 TG: <code>${fmtM(modes.telegram)}</code> · 𝕏 X: <code>${fmtM(modes.x)}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
   ].join("\n");
 
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
     text,
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
+        [
+          { text: "📡 Режим публикаций", callback_data: "sys_open:pub_modes" },
+        ],
         [
           { text: t(lang, "sys_btn_brands"), callback_data: "sys_open:brand" },
           { text: t(lang, "sys_btn_sync_brands"), callback_data: "sys_open:sync_brands" },
@@ -180,15 +184,6 @@ async function sendSystemHub(env, chatId) {
         [
           { text: t(lang, "sys_btn_status"), callback_data: "sys_open:status" },
           { text: t(lang, "sys_btn_limits"), callback_data: "show_limits:open" },
-        ],
-        [
-          { text: t(lang, "sys_btn_yt"), callback_data: "sys_open:yt_mode" },
-          { text: "🎵 Режим TikTok", callback_data: "sys_open:tt_mode" },
-        ],
-        [
-          { text: "📸 Instagram", callback_data: "sys_open:ig_mode" },
-          { text: "💬 Telegram", callback_data: "sys_open:tg_mode" },
-          { text: "𝕏 X", callback_data: "sys_open:x_mode" },
         ],
         [
           { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
@@ -553,8 +548,16 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   }
 
   if (action === "sys_open") {
-    const lang = await getUiLang(env);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id });
+    const msgId = callbackQuery.message?.message_id || null;
+    if (jobId === "pub_modes") {
+      await sendPublishModesMenu(env, chatId, msgId);
+      return;
+    } else if (jobId === "back_hub") {
+      await sendSystemHub(env, chatId, msgId);
+      return;
+    }
+    const lang = await getUiLang(env);
     if (jobId === "new_help") {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
@@ -568,15 +571,15 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     } else if (jobId === "status") {
       await sendStatusMessage(env, chatId);
     } else if (jobId === "yt_mode") {
-      await handleYtModeCommand(env, chatId, "/yt_mode");
+      await handleYtModeCommand(env, chatId, "/yt_mode", msgId);
     } else if (jobId === "tt_mode") {
-      await handleTtModeCommand(env, chatId, "/tt_mode");
+      await handleTtModeCommand(env, chatId, "/tt_mode", msgId);
     } else if (jobId === "ig_mode") {
-      await handlePlatformModeCommand(env, chatId, "instagram");
+      await handlePlatformModeCommand(env, chatId, "instagram", "", msgId);
     } else if (jobId === "tg_mode") {
-      await handlePlatformModeCommand(env, chatId, "telegram");
+      await handlePlatformModeCommand(env, chatId, "telegram", "", msgId);
     } else if (jobId === "x_mode") {
-      await handlePlatformModeCommand(env, chatId, "x");
+      await handlePlatformModeCommand(env, chatId, "x", "", msgId);
     } else if (jobId === "tiktok") {
       await handleTikTokSetupCommand(env, chatId, requestUrl);
     } else if (jobId === "folders") {
@@ -738,7 +741,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.6" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.7" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -1031,6 +1034,10 @@ export default {
       tier: "t4",
     }).catch(() => {});
 
+    // Monday morning (UTC day 1): autonomous weekly Adaptive Timing check with guardrails
+    if (new Date().getUTCDay() === 1) {
+      await runWeeklyAdaptiveTiming(env, active).catch(() => null);
+    }
     const trendScout = await runMorningTrendScout(env, active).catch(() => null);
     const summary = await buildMorningPage(env, trendScout);
     const today = new Date().toISOString().slice(0, 10);

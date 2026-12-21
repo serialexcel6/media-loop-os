@@ -413,7 +413,7 @@ export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
       },
     ]);
   }
-  keyboard.push([{ text: "🔄 Синхр. аналитику (YT + TT + Inbox)", callback_data: "analytics_sync:all" }]);
+  keyboard.push([{ text: "🔄 Синхр. аналитику", callback_data: "analytics_sync:all" }]);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,

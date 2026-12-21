@@ -154,8 +154,8 @@ export async function buildMorningPage(env, trendScout = null) {
 
   const lines = [
     trendScout
-      ? `☀️ <b>Утренний брифинг • MediaLoop OS v5.3.6</b>`
-      : `📊 <b>MediaLoop OS v5.3.6 — Статус</b>`,
+      ? `☀️ <b>Утренний брифинг • MediaLoop OS v5.3.7</b>`
+      : `📊 <b>MediaLoop OS v5.3.7 — Статус</b>`,
   ];
 
   // Block 1: Today's Calendar & 48h Gaps
@@ -185,6 +185,17 @@ export async function buildMorningPage(env, trendScout = null) {
     } else {
       lines.push("• Ближайшие 48ч полностью закрыты 🟢");
     }
+    if (trendScout) {
+      const atRow = await env.DB.prepare(
+        `SELECT value, updated_at FROM settings WHERE key = ?`
+      ).bind(`adaptive_timing_note_${activeBrand}`).first().catch(() => null);
+      if (atRow?.value && atRow?.updated_at) {
+        const ageMs = Date.now() - Date.parse(String(atRow.updated_at).replace(" ", "T") + "Z");
+        if (!Number.isNaN(ageMs) && ageMs < 36 * 3600_000) {
+          lines.push(`• 🧠 Авто-время: ${escapeHtml(String(atRow.value))}`);
+        }
+      }
+    }
   } catch {}
 
   // Block 2: Channel Pulse
@@ -213,7 +224,7 @@ export async function buildMorningPage(env, trendScout = null) {
   return lines.join("\n");
 }
 
-export async function handleYtModeCommand(env, chatId, trimmed) {
+export async function handleYtModeCommand(env, chatId, trimmed, editMsgId = null) {
   const arg = trimmed.replace(/^\/yt_mode\s*/i, "").trim().toLowerCase();
   if (arg === "public" || arg === "unlisted" || arg === "manual" || arg === "off") {
     const saved = await setYoutubePrivacy(env, arg);
@@ -221,8 +232,10 @@ export async function handleYtModeCommand(env, chatId, trimmed) {
     return;
   }
   const cur = await getYoutubePrivacy(env);
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
     text: `🎬 Режим публикации YouTube Shorts\nСейчас: ${formatYtModeLabel(cur)}\n\nВыбери режим:`,
     reply_markup: {
       inline_keyboard: [
@@ -231,7 +244,8 @@ export async function handleYtModeCommand(env, chatId, trimmed) {
           { text: "🌍 Боевой (Public)", callback_data: "yt_mode_set:public" },
         ],
         [
-          { text: "🛑 Отключить автопостинг (Вручную)", callback_data: "yt_mode_set:manual" },
+          { text: "🛑 Вручную", callback_data: "yt_mode_set:manual" },
+          { text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" },
         ],
       ],
     },
@@ -256,6 +270,7 @@ export async function handleYtModeCallback(env, chatId, cb, modeArg) {
       chat_id: chatId,
       message_id: cb.message.message_id,
       text,
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }]] },
     });
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
@@ -305,7 +320,7 @@ export function formatTtModeLabel(mode) {
   return "📥 Черновики (автозагрузка в TikTok Inbox + подпись)";
 }
 
-export async function handleTtModeCommand(env, chatId, trimmed) {
+export async function handleTtModeCommand(env, chatId, trimmed, editMsgId = null) {
   const arg = trimmed.replace(/^\/tt_mode\s*/i, "").trim().toLowerCase();
   if (arg === "inbox" || arg === "manual" || arg === "off") {
     const saved = await setTikTokPublishMode(env, arg);
@@ -313,17 +328,18 @@ export async function handleTtModeCommand(env, chatId, trimmed) {
     return;
   }
   const cur = await getTikTokPublishMode(env);
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
     text: `🎵 Режим публикации TikTok\nСейчас: ${formatTtModeLabel(cur)}\n\nВыбери режим:`,
     reply_markup: {
       inline_keyboard: [
         [
           { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
+          { text: "🛑 Вручную", callback_data: "tt_mode_set:manual" },
         ],
-        [
-          { text: "🛑 Отключить автопостинг (Вручную)", callback_data: "tt_mode_set:manual" },
-        ],
+        [{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }],
       ],
     },
   });
@@ -341,6 +357,7 @@ export async function handleTtModeCallback(env, chatId, cb, modeArg) {
       chat_id: chatId,
       message_id: cb.message.message_id,
       text,
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }]] },
     });
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
@@ -405,7 +422,7 @@ export function formatPlatformModeLabel(platform, mode) {
   return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
 }
 
-export async function handlePlatformModeCommand(env, chatId, platform, trimmed = "") {
+export async function handlePlatformModeCommand(env, chatId, platform, trimmed = "", editMsgId = null) {
   const cfg = EXTRA_PLATFORM_MODES[platform];
   if (!cfg) return;
   const arg = String(trimmed || "").replace(/^\/\S+\s*/i, "").trim().toLowerCase();
@@ -415,13 +432,18 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
     return;
   }
   const cur = await getPlatformPublishMode(env, platform);
-  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
     text: `${cfg.icon} Режим публикации ${cfg.name}\nСейчас: ${formatPlatformModeLabel(platform, cur)}\n\nВыбери режим:`,
     reply_markup: {
       inline_keyboard: [
-        [{ text: "🚀 Автопубликация", callback_data: `plat_mode_set:${platform}|auto` }],
-        [{ text: "🛑 Отключить автопостинг (Вручную)", callback_data: `plat_mode_set:${platform}|manual` }],
+        [
+          { text: "🚀 Автопостинг", callback_data: `plat_mode_set:${platform}|auto` },
+          { text: "🛑 Вручную", callback_data: `plat_mode_set:${platform}|manual` },
+        ],
+        [{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }],
       ],
     },
   });
@@ -442,8 +464,70 @@ export async function handlePlatformModeCallback(env, chatId, cb, arg) {
       chat_id: chatId,
       message_id: cb.message.message_id,
       text,
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }]] },
     });
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
   }
+}
+
+export async function getAllPublishModes(env) {
+  const out = { youtube: "unlisted", tiktok: "inbox", instagram: "manual", telegram: "manual", x: "manual", lang: "", active_brand: "" };
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT key, value FROM settings WHERE key IN ('youtube_privacy', 'tiktok_publish_mode', 'ig_publish_mode', 'tg_publish_mode', 'x_publish_mode', 'ui_lang', 'active_brand')`
+    ).all();
+    for (const r of rows?.results || []) {
+      const v = String(r.value || "").trim().toLowerCase();
+      if (r.key === "youtube_privacy") out.youtube = v === "public" ? "public" : (v === "manual" || v === "off" ? "manual" : "unlisted");
+      else if (r.key === "tiktok_publish_mode") out.tiktok = v === "manual" || v === "off" ? "manual" : "inbox";
+      else if (r.key === "ig_publish_mode") out.instagram = v === "auto" ? "auto" : "manual";
+      else if (r.key === "tg_publish_mode") out.telegram = v === "auto" ? "auto" : "manual";
+      else if (r.key === "x_publish_mode") out.x = v === "auto" ? "auto" : "manual";
+      else if (r.key === "ui_lang") out.lang = v;
+      else if (r.key === "active_brand") out.active_brand = String(r.value || "").trim();
+    }
+  } catch {}
+  return out;
+}
+
+export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
+  const m = await getAllPublishModes(env);
+  const ytTxt = m.youtube === "manual" ? "🛑 вручную" : (m.youtube === "public" ? "🌍 Public" : "🔒 Unlisted");
+  const ttTxt = m.tiktok === "manual" ? "🛑 вручную" : "📥 черновики";
+  const igTxt = m.instagram === "auto" ? "🚀 авто" : "🛑 вручную";
+  const tgTxt = m.telegram === "auto" ? "🚀 авто" : "🛑 вручную";
+  const xTxt = m.x === "auto" ? "🚀 авто" : "🛑 вручную";
+  const text = [
+    "📡 <b>Режим публикаций</b>",
+    "",
+    `• 📺 YouTube: <code>${ytTxt}</code>`,
+    `• 🎵 TikTok: <code>${ttTxt}</code>`,
+    `• 📸 Instagram: <code>${igTxt}</code>`,
+    `• 💬 Telegram: <code>${tgTxt}</code>`,
+    `• 𝕏 X: <code>${xTxt}</code>`,
+    "",
+    "<i>В режиме «вручную» бот присылает напоминание за 5 мин с чек-листом.</i>",
+  ].join("\n");
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
+    chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
+    text,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "📺 YouTube", callback_data: "sys_open:yt_mode" },
+          { text: "🎵 TikTok", callback_data: "sys_open:tt_mode" },
+        ],
+        [
+          { text: "📸 Instagram", callback_data: "sys_open:ig_mode" },
+          { text: "💬 Telegram", callback_data: "sys_open:tg_mode" },
+          { text: "𝕏 X", callback_data: "sys_open:x_mode" },
+        ],
+        [{ text: "⬅️ В Систему", callback_data: "sys_open:back_hub" }],
+      ],
+    },
+  });
 }

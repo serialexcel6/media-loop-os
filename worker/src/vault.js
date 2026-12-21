@@ -39,7 +39,7 @@ export async function sendIdeasList(env, chatId) {
     const summary = script.pitch_summary ? `\n📌 ${script.pitch_summary}` : "";
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `💡 ${title}${summary}${hook}\n[${j.brand_slug || "default"} • Job: ${j.job_id}]`,
+      text: `💡 ${title}${summary}${hook}`,
       reply_markup: {
         inline_keyboard: [
           [

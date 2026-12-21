@@ -79,7 +79,7 @@ const DEFAULT_TEMPLATE = [
 
 function isVideoFormat(platform, format) {
   return (
-    (platform === "youtube" && format === "shorts") ||
+    (platform === "youtube" && (format === "shorts" || format === "long")) ||
     (platform === "tiktok" && format === "video") ||
     (platform === "instagram" && format === "reels") ||
     (platform === "x" && format === "video") ||
@@ -89,6 +89,19 @@ function isVideoFormat(platform, format) {
 
 function needsManualVisual(platform, format) {
   return format === "carousel" || (platform === "youtube" && format === "long");
+}
+
+let _calTableReady = false;
+const _lastSyncTs = new Map();
+
+function clampXText(raw, maxLen = 268) {
+  const txt = String(raw || "").trim();
+  if (txt.length <= maxLen) return txt;
+  const cut = txt.slice(0, maxLen);
+  const lastStop = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "), cut.lastIndexOf("\n"));
+  if (lastStop > maxLen * 0.55) return cut.slice(0, lastStop + 1).trim();
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trim() + "…";
 }
 
 function statusIcon(status) {
@@ -171,6 +184,7 @@ function formatKyivLabel(isoUtc) {
 }
 
 export async function ensureCalendarTables(env) {
+  if (_calTableReady) return;
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS calendar_slots (
       slot_id TEXT PRIMARY KEY,
@@ -191,6 +205,7 @@ export async function ensureCalendarTables(env) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`
   ).run();
+  _calTableReady = true;
 }
 
 export async function getCalendarTemplate(env, brandSlug) {
@@ -213,10 +228,15 @@ export async function saveCalendarTemplate(env, brandSlug, tpl) {
   ).bind(key, JSON.stringify(tpl)).run();
 }
 
-export async function syncCalendarWindow(env, brandSlug) {
+export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   await ensureCalendarTables(env);
-  const now = new Date();
-  const expireCutoff = new Date(now.getTime() - 15 * 60_000).toISOString();
+  const nowMs = Date.now();
+  const lastTs = _lastSyncTs.get(brandSlug) || 0;
+  if (!opts.force && nowMs - lastTs < 15 * 60_000) {
+    return;
+  }
+  const now = new Date(nowMs);
+  const expireCutoff = new Date(nowMs - 15 * 60_000).toISOString();
 
   // 1. Silently retire expired empty slots so the calendar never becomes a wall of overdue red debt
   await env.DB.prepare(
@@ -323,30 +343,35 @@ export async function syncCalendarWindow(env, brandSlug) {
     ).bind(verKey, String(TEMPLATE_VERSION)).run();
   }
 
-  // 3. Materialize next 7 days from weekly template (no duplicate empty slot if same day+platform+format already exists)
+  // 3. Materialize next 7 days from weekly template in 1 range SELECT + 1 DB.batch()
   const tpl = await getCalendarTemplate(env, brandSlug);
   const todayKyiv = getKyivParts(now).ymd;
+  const weekStartUtc = kyivYmdTimeToUtcIso(todayKyiv, "00:00");
+  const weekEndUtc = kyivYmdTimeToUtcIso(addDaysYmd(todayKyiv, 6), "23:59");
+  const weekRows = await env.DB.prepare(
+    `SELECT slot_id, scheduled_utc, platform, format, status, source, template_key FROM calendar_slots
+     WHERE brand_slug = ? AND status != 'skipped' AND scheduled_utc >= ? AND scheduled_utc <= ?`
+  ).bind(brandSlug, weekStartUtc, weekEndUtc).all();
+  const byDay = new Map();
+  for (const r of weekRows?.results || []) {
+    const dKey = getKyivParts(new Date(r.scheduled_utc)).ymd;
+    if (!byDay.has(dKey)) byDay.set(dKey, []);
+    byDay.get(dKey).push(r);
+  }
+  const batchStmts = [];
   for (let offset = 0; offset < 7; offset++) {
     const ymd = addDaysYmd(todayKyiv, offset);
-    const dayStartUtc = kyivYmdTimeToUtcIso(ymd, "00:00");
-    const dayEndUtc = kyivYmdTimeToUtcIso(ymd, "23:59");
     const probeUtc = kyivYmdTimeToUtcIso(ymd, "12:00");
     const dow = getKyivParts(new Date(probeUtc)).dow;
+    const daySlots = byDay.get(ymd) || [];
 
-    const dayRows = await env.DB.prepare(
-      `SELECT slot_id, platform, format, status, source, template_key FROM calendar_slots
-       WHERE brand_slug = ? AND status != 'skipped' AND scheduled_utc >= ? AND scheduled_utc <= ?`
-    ).bind(brandSlug, dayStartUtc, dayEndUtc).all();
-    const daySlots = dayRows?.results || [];
-
-    // Clean up any redundant empty template slot when a filled/ready/published slot already covers that day+platform+format
     for (const ds of daySlots) {
       if (ds.status === "empty" && ds.source === "template") {
         const hasFilled = daySlots.some(
           (o) => o.slot_id !== ds.slot_id && o.platform === ds.platform && o.format === ds.format && o.status !== "empty"
         );
         if (hasFilled) {
-          await env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(ds.slot_id).run();
+          batchStmts.push(env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(ds.slot_id));
         }
       }
     }
@@ -364,14 +389,20 @@ export async function syncCalendarWindow(env, brandSlug) {
       );
       if (alreadyCovered) continue;
       const slotId = `cal_${ymd.replace(/-/g, "").slice(2)}${item.id.slice(0, 6)}${Math.random().toString(36).slice(2, 5)}`;
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO calendar_slots
-          (slot_id, brand_slug, scheduled_utc, platform, format, status, source, template_key)
-         VALUES (?, ?, ?, ?, ?, 'empty', 'template', ?)`
-      ).bind(slotId, brandSlug, schedUtc, item.platform, item.format, tKey).run();
+      batchStmts.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO calendar_slots
+            (slot_id, brand_slug, scheduled_utc, platform, format, status, source, template_key)
+           VALUES (?, ?, ?, ?, ?, 'empty', 'template', ?)`
+        ).bind(slotId, brandSlug, schedUtc, item.platform, item.format, tKey)
+      );
       daySlots.push({ slot_id: slotId, platform: item.platform, format: item.format, status: "empty", source: "template", template_key: tKey });
     }
   }
+  if (batchStmts.length > 0) {
+    await env.DB.batch(batchStmts);
+  }
+  _lastSyncTs.set(brandSlug, Date.now());
 }
 
 function medianOf(nums) {
@@ -379,6 +410,75 @@ function medianOf(nums) {
   const s = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+}
+
+export async function runWeeklyAdaptiveTiming(env, brandSlug) {
+  await ensureCalendarTables(env);
+  const rows = await env.DB.prepare(
+    `SELECT platform, published_at, views FROM analytics_videos
+     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 30`
+  ).bind(brandSlug).all().catch(() => ({ results: [] }));
+
+  const buckets = { youtube: {}, tiktok: {} };
+  for (const r of rows?.results || []) {
+    const plat = String(r.platform || "").toLowerCase();
+    if (!buckets[plat]) continue;
+    const dt = new Date(r.published_at);
+    if (Number.isNaN(dt.getTime())) continue;
+    const hh = Number(getKyivParts(dt).hhmm.slice(0, 2));
+    if (hh < 10 || hh > 22) continue;
+    if (!buckets[plat][hh]) buckets[plat][hh] = [];
+    buckets[plat][hh].push(Number(r.views || 0));
+  }
+
+  const tpl = await getCalendarTemplate(env, brandSlug);
+  const changes = [];
+
+  function tryShift(plat, fmt, minuteStr) {
+    const platMap = buckets[plat] || {};
+    const eligible = Object.entries(platMap)
+      .map(([h, arr]) => ({ hour: Number(h), n: arr.length, median: medianOf(arr) }))
+      .filter((x) => x.n >= 5 && x.hour >= 10 && x.hour <= 22)
+      .sort((a, b) => b.median - a.median);
+    if (!eligible.length) return null;
+    const best = eligible[0];
+    const curSlot = tpl.find((x) => x.platform === plat && x.format === fmt && x.enabled);
+    if (!curSlot) return null;
+    const curHour = Number(String(curSlot.time || "19:00").slice(0, 2));
+    if (best.hour === curHour) return null;
+    const curMed = platMap[curHour]?.length ? medianOf(platMap[curHour]) : 0;
+    if (curMed > 0 && best.median < curMed * 1.15) return null;
+    const newTime = `${String(best.hour).padStart(2, "0")}:${minuteStr}`;
+    for (const item of tpl) {
+      if (item.platform === plat && item.format === fmt) item.time = newTime;
+    }
+    changes.push(`${PLATFORMS[plat].short} ${curSlot.time}→${newTime}`);
+    return best.hour;
+  }
+
+  const newYtHour = tryShift("youtube", "shorts", "30");
+  tryShift("tiktok", "video", "30");
+  if (newYtHour !== null) {
+    const igTime = `${String(newYtHour).padStart(2, "0")}:45`;
+    for (const item of tpl) {
+      if (item.platform === "instagram" && item.format === "reels") item.time = igTime;
+    }
+  }
+
+  if (changes.length > 0) {
+    await saveCalendarTemplate(env, brandSlug, tpl);
+    await env.DB.prepare(
+      `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template' AND scheduled_utc > ?`
+    ).bind(brandSlug, new Date().toISOString()).run();
+    await syncCalendarWindow(env, brandSlug, { force: true });
+    const note = `сдвинул слоты (${changes.join(", ")}) по медиане просмотров`;
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(`adaptive_timing_note_${brandSlug}`, note).run();
+    return { changed: true, note };
+  }
+  return { changed: false, note: "" };
 }
 
 export async function computeOptimalPublishTimes(env, brandSlug) {
@@ -626,7 +726,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
   }
 
   const formatSpecs = {
-    "x/text": `Write a sharp, reply-provoking X (Twitter) post or compact 3-tweet mini-thread in ${lang}. No hashtag spam, no "link in bio". Strong first line. Put optional follow-up question/CTA in extra_text (for first reply).`,
+    "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang}. STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
     "telegram/post": `Write a high-signal Telegram channel post in ${lang}. Strong first sentence (works as push notification preview), 3-4 crisp short paragraphs with clear takeaways, closing question for comments. No fluff.`,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write a 3-frame Instagram Stories sequence in ${lang}: Frame 1 (hook/question), Frame 2 (core insight), Frame 3 (interactive poll/reaction CTA). Format clearly as "1️⃣ ... 2️⃣ ... 3️⃣ ...".`,
@@ -662,10 +762,14 @@ Return ONLY valid JSON:
 
   const res = await callGeminiJson(env, prompt, 1400);
   if (!res.ok) return { ok: false, error: res.error };
+  let bodyOut = String(res.data?.body_text || "").trim();
+  if (slot.platform === "x" && (slot.format === "text" || slot.format === "video")) {
+    bodyOut = clampXText(bodyOut, 268);
+  }
   return {
     ok: true,
     title: String(res.data?.title || "").trim(),
-    body_text: String(res.data?.body_text || "").trim(),
+    body_text: bodyOut,
     extra_text: String(res.data?.extra_text || "").trim(),
   };
 }
@@ -845,16 +949,19 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
       kb.push([{ text: "🎬 Новое видео (3 темы)", callback_data: "discover_signals:3" }]);
     } else if (s.format === "carousel") {
       kb.push([{ text: "📦 Карусель (T2) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: "✨ Сгенерировать слайды (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: "✨ Слайды (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
+    } else if (s.format === "stories") {
+      kb.push([{ text: "📦 Карточка (T1) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
+      kb.push([{ text: "✨ Текст/подводка (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (s.format === "post") {
-      kb.push([{ text: "✨ Сгенерировать пост (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: "✨ Пост (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
       kb.push([{ text: "📦 Карточка (T1) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
     } else {
-      kb.push([{ text: "✨ Сгенерировать пост (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: "✨ Пост (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     }
   } else if (s.status === "draft") {
     kb.push([
-      { text: "🟢 Визуал готов (вкл. напоминание)", callback_data: `cal_ready:${s.slot_id}` },
+      { text: "🟢 Визуал готов", callback_data: `cal_ready:${s.slot_id}` },
     ]);
     kb.push([
       { text: "🔄 Перегенерировать", callback_data: `cal_gen:${s.slot_id}` },
@@ -902,9 +1009,15 @@ export async function runCalendarReminders(env) {
   const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
 
   for (const s of rows?.results || []) {
-    if (s.platform === "telegram" && s.format === "post" && tgAuto && env.TELEGRAM_CHANNEL_ID && s.body_text) {
+    let autoFailReason = "";
+    if (s.platform === "telegram" && s.format === "post" && tgAuto && s.body_text) {
       const schedMs = Date.parse(s.scheduled_utc);
-      if (!Number.isNaN(schedMs) && schedMs <= nowMs + 60_000) {
+      if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
+        continue;
+      }
+      if (!env.TELEGRAM_CHANNEL_ID) {
+        autoFailReason = "не задан TELEGRAM_CHANNEL_ID";
+      } else {
         const postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
           chat_id: String(env.TELEGRAM_CHANNEL_ID),
           text: s.body_text,
@@ -917,16 +1030,19 @@ export async function runCalendarReminders(env) {
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
-            `✅ Автопубликация в Telegram выполнена: ${s.title || s.slot_id}`
+            `✅ Опубликовано автоматически: 💬 Telegram · ${s.title || s.slot_id}`
           );
           continue;
         }
+        autoFailReason = String(postRes?.description || "ошибка API Telegram");
       }
     }
 
     const kp = getKyivParts(new Date(s.scheduled_utc));
     const lines = [
-      `⏰ <b>Через 5 минут выход · ${kp.hhmm} (Киев)</b>`,
+      autoFailReason
+        ? `⚠️ <b>Автопостинг TG не сработал (${escapeHtml(autoFailReason)}) — выложи вручную · ${kp.hhmm}</b>`
+        : `⏰ <b>Через 5 минут выход · ${kp.hhmm} (Киев)</b>`,
       `📌 <b>Площадка:</b> ${formatSlotTag(s.platform, s.format)}`,
     ];
     if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
@@ -936,7 +1052,7 @@ export async function runCalendarReminders(env) {
       const fileLabel =
         s.format === "carousel"
           ? "Открыть папку со слайдами"
-          : s.format === "post"
+          : (s.format === "post" || s.format === "stories")
             ? "Открыть карточку на Google Диске"
             : "Открыть видео на Google Диске";
       lines.push("", `<b>${step}. 📂 Файл:</b> <a href="${escapeHtml(s.drive_url)}">${fileLabel}</a>`);
@@ -956,7 +1072,8 @@ export async function runCalendarReminders(env) {
       step += 1;
     }
 
-    if (s.extra_text) {
+    const suppressExtra = (s.platform === "instagram" && s.format === "reels") || (s.platform === "tiktok" && s.format === "video");
+    if (s.extra_text && !suppressExtra) {
       let exLabel = "📝 Дополнительно (тап — скопировать):";
       if (s.platform === "youtube") exLabel = "📝 Описание YouTube (тап — скопировать):";
       else if (s.platform === "x") exLabel = "💬 Первый реплай / CTA (тап — скопировать):";
@@ -969,11 +1086,11 @@ export async function runCalendarReminders(env) {
         "→ Скачай видео → YouTube «+» → Short",
         "→ Обложка (карандаш) → выбери сильный кадр",
         "→ Вставь заголовок и описание",
-        "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Да»",
+        "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Нет» (T4) / «Да» (T5)",
       ],
       "youtube/long": [
         "→ Загрузи видео → обложка 16:9 → вставь заголовок и таймкоды",
-        "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Да»",
+        "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Нет» (T4) / «Да» (T5)",
       ],
       "tiktok/video": [
         "→ Скачай видео → TikTok «+» → Загрузить",
@@ -984,17 +1101,21 @@ export async function runCalendarReminders(env) {
       "tiktok/carousel": [
         "→ Сохрани слайды в Фото → TikTok «+» → выбери по порядку → «Фото»",
         "→ Добавь спокойный фон (~10%) → вставь подпись",
-        "→ Ещё параметры: «Контент с ИИ» ВКЛ",
+        "→ Ещё параметры: «Контент с ИИ» (если AI-фото)",
+      ],
+      "tiktok/stories": [
+        "→ Скачай карточку → TikTok «+» → «История» (Story)",
+        "→ Добавь короткий вопрос/стикер → Опубликовать",
       ],
       "instagram/reels": [
         "→ Скачай видео → Instagram «+» → Reels",
         "→ Обложка → кадр + выровняй в сетке профиля",
         "→ Вставь подпись · «Поделиться в ленту» ВКЛ",
-        "→ Доп. настройки: «Метка ИИ» ВКЛ · «Высокое качество» ВКЛ",
+        "→ Доп. настройки: «Метка ИИ» ВКЛ (для T5) · «Высокое качество» ВКЛ",
       ],
       "instagram/carousel": [
         "→ Сохрани слайды → Instagram «+» → Публикация (4:5, по порядку)",
-        "→ Вставь подпись → Доп. настройки: «Метка ИИ» ВКЛ",
+        "→ Вставь подпись → Доп. настройки: «Метка ИИ» (если AI-фото)",
       ],
       "instagram/post": [
         "→ Сохрани карточку → Instagram «+» → Публикация",
@@ -1089,7 +1210,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await env.DB.prepare(
         `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template'`
       ).bind(brandSlug).run();
-      await syncCalendarWindow(env, brandSlug);
+      await syncCalendarWindow(env, brandSlug, { force: true });
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✅ Время сетки обновлено из аналитики" });
       await sendCalendarView(env, chatId, "week", msgId);
       return true;
@@ -1176,8 +1297,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     }
     // Cross-Post Radar: find ready/published videos NOT yet placed on this platform
     const usedRows = await env.DB.prepare(
-      `SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug = ? AND platform = ? AND job_id != '' AND status != 'skipped'`
-    ).bind(brandSlug, s.platform).all();
+      `SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug = ? AND platform = ? AND format = ? AND job_id != '' AND status != 'skipped'`
+    ).bind(brandSlug, s.platform, s.format).all();
     const usedSet = new Set((usedRows?.results || []).map((r) => r.job_id));
 
     // Never suggest already-published legacy videos for YouTube Shorts (they were already uploaded to YT)
@@ -1190,6 +1311,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const slotIsVideo = isVideoFormat(s.platform, s.format);
     const slotIsCarousel = s.format === "carousel";
     const slotIsPost = s.format === "post";
+    const slotIsStories = s.format === "stories";
 
     const candidates = (jobRows?.results || []).filter((j) => {
       let m = {};
@@ -1199,13 +1321,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const tier = String(m.tier || "t4").toLowerCase();
       if (slotIsVideo) return tier !== "t1" && tier !== "t2";
       if (slotIsCarousel) return tier === "t2";
-      if (slotIsPost) return tier === "t1";
+      if (slotIsPost || slotIsStories) return tier === "t1";
       return true;
     }).slice(0, 5);
 
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     if (!candidates.length) {
-      const noun = slotIsCarousel ? "карусели (T2)" : slotIsPost ? "карточки (T1)" : "видео (T3–T5)";
+      const noun = slotIsCarousel ? "карусели (T2)" : (slotIsPost || slotIsStories) ? "карточки (T1)" : "видео (T3–T5)";
       const fallbackBtn = slotIsVideo
         ? { text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3" }
         : { text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` };
@@ -1298,7 +1420,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Контент не найден" });
       return true;
     }
-    await syncCalendarWindow(env, brandSlug);
+    await syncCalendarWindow(env, brandSlug, { force: true });
     let meta = {};
     let sc = {};
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
@@ -1335,9 +1457,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       ];
     } else if (tier === "t1") {
       plan = [
-        { platform: "instagram", format: "post", fallbackTime: "13:30", body: igCap, extra: "" },
+        { platform: "instagram", format: "stories", fallbackTime: tplTime("instagram", "stories", "20:15"), body: igCap, extra: "" },
         { platform: "telegram", format: "post", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "" },
-        { platform: "x", format: "text", fallbackTime: tplTime("x", "text", "21:00"), body: xCap, extra: "" },
+        { platform: "x", format: "text", fallbackTime: tplTime("x", "text", "21:00"), body: clampXText(xCap, 268), extra: "" },
       ];
     } else {
       plan = [
@@ -1540,7 +1662,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     await env.DB.prepare(
       `DELETE FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND status != 'published'`
     ).bind(brandSlug, jobId).run();
-    await syncCalendarWindow(env, brandSlug);
+    await syncCalendarWindow(env, brandSlug, { force: true });
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧹 Слоты очищены" });
     let sc = {};
     try { sc = JSON.parse(j?.script_json || "{}"); } catch {}
