@@ -890,30 +890,87 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
 
 export async function runCalendarReminders(env) {
   await ensureCalendarTables(env);
-  const cutoff = new Date(Date.now() + 5 * 60_000 + 30_000).toISOString();
+  const nowMs = Date.now();
+  const cutoff = new Date(nowMs + 5 * 60_000 + 30_000).toISOString();
   const rows = await env.DB.prepare(
     `SELECT * FROM calendar_slots
      WHERE status = 'ready' AND reminder_sent = 0 AND scheduled_utc <= ?
      ORDER BY scheduled_utc ASC LIMIT 10`
   ).bind(cutoff).all();
 
+  const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
+  const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
+
   for (const s of rows?.results || []) {
+    if (s.platform === "telegram" && s.format === "post" && tgAuto && env.TELEGRAM_CHANNEL_ID && s.body_text) {
+      const schedMs = Date.parse(s.scheduled_utc);
+      if (!Number.isNaN(schedMs) && schedMs <= nowMs + 60_000) {
+        const postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+          chat_id: String(env.TELEGRAM_CHANNEL_ID),
+          text: s.body_text,
+          disable_web_page_preview: true,
+        });
+        if (postRes?.ok) {
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(s.slot_id).run();
+          await sendText(
+            env.TELEGRAM_BOT_TOKEN,
+            String(env.TELEGRAM_CHAT_ID),
+            `✅ Автопубликация в Telegram выполнена: ${s.title || s.slot_id}`
+          );
+          continue;
+        }
+      }
+    }
+
+    const kp = getKyivParts(new Date(s.scheduled_utc));
     const lines = [
-      `⏰ <b>Через 5 минут публикация (${escapeHtml(formatKyivLabel(s.scheduled_utc))})!</b>`,
-      `📌 <b>Куда выложить:</b> ${formatSlotTag(s.platform, s.format)}`,
+      `⏰ <b>Через 5 минут выход · ${kp.hhmm} (Киев)</b>`,
+      `📌 <b>Площадка:</b> ${formatSlotTag(s.platform, s.format)}`,
     ];
-    if (s.title) lines.push(`🎬 <b>${escapeHtml(s.title)}</b>`);
-    if (s.drive_url) lines.push(`📂 <b>Файл на Google Диске:</b> <a href="${escapeHtml(s.drive_url)}">Открыть видео</a>`);
+    if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
+
+    let step = 1;
+    if (s.drive_url) {
+      const fileLabel =
+        s.format === "carousel"
+          ? "Открыть папку со слайдами"
+          : s.format === "post"
+            ? "Открыть карточку на Google Диске"
+            : "Открыть видео на Google Диске";
+      lines.push("", `<b>${step}. 📂 Файл:</b> <a href="${escapeHtml(s.drive_url)}">${fileLabel}</a>`);
+      step += 1;
+    }
+
     if (s.body_text) {
-      const label = s.platform === "youtube" && s.format === "shorts"
-        ? "📺 YouTube заголовок (тап — скопировать):"
-        : "📝 Текст / подпись (тап — скопировать):";
-      lines.push("", `<b>${label}</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+      let bodyLabel = "📝 Текст (тап — скопировать):";
+      if (s.platform === "youtube" && s.format === "shorts") bodyLabel = "📋 Заголовок YouTube (тап — скопировать):";
+      else if (s.platform === "tiktok" && s.format === "video") bodyLabel = "📋 Подпись + хештеги TikTok (тап — скопировать):";
+      else if (s.platform === "instagram" && s.format === "reels") bodyLabel = "📋 Подпись для Reels (тап — скопировать):";
+      else if (s.format === "carousel") bodyLabel = "📋 Слайды / подпись карусели (тап — скопировать):";
+      else if (s.format === "stories") bodyLabel = "📋 Сценарий Сторис (тап — скопировать):";
+      else if (s.platform === "x") bodyLabel = "📋 Основной пост X (тап — скопировать):";
+      else if (s.platform === "telegram") bodyLabel = "📋 Готовый пост Telegram (тап — скопировать):";
+      lines.push("", `<b>${step}. ${bodyLabel}</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+      step += 1;
     }
+
     if (s.extra_text) {
-      const exLabel = s.platform === "youtube" ? "📝 Описание YouTube:" : s.platform === "x" ? "💬 Первый реплай (ссылка/CTA):" : "📝 Доп. подпись / хештеги:";
-      lines.push("", `<b>${exLabel}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
+      let exLabel = "📝 Дополнительно (тап — скопировать):";
+      if (s.platform === "youtube") exLabel = "📝 Описание YouTube (тап — скопировать):";
+      else if (s.platform === "x") exLabel = "💬 Первый реплай / CTA (тап — скопировать):";
+      else if (s.format === "carousel") exLabel = "📝 Подпись + хештеги (тап — скопировать):";
+      lines.push("", `<b>${step}. ${exLabel}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
     }
+
+    let tip = "";
+    if (s.platform === "youtube" && s.format === "shorts") tip = "💡 Выбери кадр обложки · аудитория «Не для детей»";
+    else if (s.platform === "tiktok" && s.format === "video") tip = "💡 Загрузка в 1080p · обложка с текстом";
+    else if (s.format === "carousel") tip = "💡 Режим «Фото / Карусель» · спокойная фоновая музыка ~10%";
+    else if (s.platform === "instagram" && s.format === "reels") tip = "💡 «Поделиться в ленту» вкл · 3–5 хештегов";
+    else if (s.platform === "x") tip = "💡 Без лишних хештегов · ссылку только в 1-й реплай";
+    if (tip) lines.push("", `<i>${tip}</i>`);
 
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: String(env.TELEGRAM_CHAT_ID),
@@ -921,10 +978,15 @@ export async function runCalendarReminders(env) {
       parse_mode: "HTML",
       disable_web_page_preview: true,
       reply_markup: {
-        inline_keyboard: [[
-          { text: "✅ Опубликовано", callback_data: `cal_done:${s.slot_id}` },
-          { text: "⏳ +1 час", callback_data: `cal_snooze:${s.slot_id}` },
-        ]],
+        inline_keyboard: [
+          [
+            { text: "✅ Опубликовано", callback_data: `cal_done:${s.slot_id}` },
+            { text: "⏳ +1 час", callback_data: `cal_snooze:${s.slot_id}` },
+          ],
+          [
+            { text: "📅 Календарь", callback_data: "cal_view:today" },
+          ],
+        ],
       },
     });
 

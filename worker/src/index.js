@@ -24,11 +24,14 @@ import {
 import {
   buildLimitsReport,
   buildMorningPage,
+  getPlatformPublishMode,
   getTikTokPublishMode,
   getYoutubePrivacy,
+  handleLimitsCallback,
+  handlePlatformModeCallback,
+  handlePlatformModeCommand,
   handleTtModeCallback,
   handleTtModeCommand,
-  handleLimitsCallback,
   handleYtModeCallback,
   handleYtModeCommand,
 } from "./reports.js";
@@ -151,12 +154,16 @@ async function sendSystemHub(env, chatId) {
   const active = await getActiveBrand(env);
   const ytMode = await getYoutubePrivacy(env);
   const ttMode = await getTikTokPublishMode(env);
+  const igMode = await getPlatformPublishMode(env, "instagram");
+  const tgMode = await getPlatformPublishMode(env, "telegram");
+  const xMode = await getPlatformPublishMode(env, "x");
+  const fmtM = (m) => (m === "auto" ? "авто" : "вручную");
   const text = [
     t(lang, "sys_title"),
     "",
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
-    `• ${t(lang, "sys_yt")}: <code>${ytMode === "manual" ? "вручную (автопостинг выкл)" : ytMode}</code>`,
-    `• Режим TikTok: <code>${ttMode === "manual" ? "вручную (автопостинг выкл)" : "черновики"}</code>`,
+    `• 📺 YT: <code>${ytMode === "manual" ? "вручную" : ytMode}</code> · 🎵 TT: <code>${ttMode === "manual" ? "вручную" : "черновики"}</code>`,
+    `• 📸 IG: <code>${fmtM(igMode)}</code> · 💬 TG: <code>${fmtM(tgMode)}</code> · 𝕏 X: <code>${fmtM(xMode)}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
   ].join("\n");
 
@@ -177,6 +184,11 @@ async function sendSystemHub(env, chatId) {
         [
           { text: t(lang, "sys_btn_yt"), callback_data: "sys_open:yt_mode" },
           { text: "🎵 Режим TikTok", callback_data: "sys_open:tt_mode" },
+        ],
+        [
+          { text: "📸 Instagram", callback_data: "sys_open:ig_mode" },
+          { text: "💬 Telegram", callback_data: "sys_open:tg_mode" },
+          { text: "𝕏 X", callback_data: "sys_open:x_mode" },
         ],
         [
           { text: t(lang, "sys_btn_folders"), callback_data: "sys_open:folders" },
@@ -559,6 +571,12 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await handleYtModeCommand(env, chatId, "/yt_mode");
     } else if (jobId === "tt_mode") {
       await handleTtModeCommand(env, chatId, "/tt_mode");
+    } else if (jobId === "ig_mode") {
+      await handlePlatformModeCommand(env, chatId, "instagram");
+    } else if (jobId === "tg_mode") {
+      await handlePlatformModeCommand(env, chatId, "telegram");
+    } else if (jobId === "x_mode") {
+      await handlePlatformModeCommand(env, chatId, "x");
     } else if (jobId === "tiktok") {
       await handleTikTokSetupCommand(env, chatId, requestUrl);
     } else if (jobId === "folders") {
@@ -681,6 +699,11 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
+  if (action === "plat_mode_set") {
+    await handlePlatformModeCallback(env, chatId, callbackQuery, jobId);
+    return;
+  }
+
   if (await handleCalendarCallback(env, ctx, chatId, callbackQuery, action, jobId)) {
     return;
   }
@@ -715,7 +738,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.4" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.5" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints

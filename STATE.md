@@ -51,3 +51,7 @@
 
 ## Stage 5.3.4 — Full 7-Day Calendar Rendering (Mon–Sun)
 - `worker/src/calendar.js`: Raised 7-day / gaps view cap from 18 to 40 slots with a 3,750-char Telegram safety guard and compact 24-char titles in week mode so all 7 days (Mon–Sun) render completely.
+
+## Stage 5.3.5 — All-Platform Mode Toggles (IG / TG / X) & Structured Publish Reminders
+- `worker/src/reports.js` + `worker/src/index.js`: Added unified publish mode toggles (`🚀 Автопубликация` / `🛑 Отключить автопостинг (Вручную)`) for Instagram, Telegram, and X right inside `⚙️ Система` alongside YouTube & TikTok, plus live 5-platform status summary.
+- `worker/src/calendar.js`: Redesigned 5-minute publish reminders (`runCalendarReminders`) with numbered platform-specific steps (file link, 1-tap copy blocks, format-aware checklist tip, quick `📅 Календарь` button) and optional Telegram channel auto-posting when `tg_publish_mode = 'auto'` and `TELEGRAM_CHANNEL_ID` is set.

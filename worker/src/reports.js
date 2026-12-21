@@ -154,8 +154,8 @@ export async function buildMorningPage(env, trendScout = null) {
 
   const lines = [
     trendScout
-      ? `☀️ <b>Утренний брифинг • MediaLoop OS v5.3.4</b>`
-      : `📊 <b>MediaLoop OS v5.3.4 — Статус</b>`,
+      ? `☀️ <b>Утренний брифинг • MediaLoop OS v5.3.5</b>`
+      : `📊 <b>MediaLoop OS v5.3.5 — Статус</b>`,
   ];
 
   // Block 1: Today's Calendar & 48h Gaps
@@ -336,6 +336,107 @@ export async function handleTtModeCallback(env, chatId, cb, modeArg) {
     text: saved === "inbox" ? "📥 TikTok: Черновики" : "🛑 TikTok: Вручную",
   });
   const text = `✅ Режим TikTok обновлён: ${formatTtModeLabel(saved)}`;
+  if (cb?.message?.message_id) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
+      chat_id: chatId,
+      message_id: cb.message.message_id,
+      text,
+    });
+  } else {
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
+  }
+}
+
+const EXTRA_PLATFORM_MODES = {
+  telegram: {
+    key: "tg_publish_mode",
+    icon: "💬",
+    name: "Telegram",
+    autoLabel: "🚀 Автопубликация (в канал Telegram при настроенном ID)",
+    autoToast: "🚀 Telegram: Авто",
+    manualToast: "🛑 Telegram: Вручную",
+  },
+  instagram: {
+    key: "ig_publish_mode",
+    icon: "📸",
+    name: "Instagram",
+    autoLabel: "🚀 Автопубликация (при подключённом API; без API — напоминание за 5 мин)",
+    autoToast: "🚀 Instagram: Авто",
+    manualToast: "🛑 Instagram: Вручную",
+  },
+  x: {
+    key: "x_publish_mode",
+    icon: "𝕏",
+    name: "X",
+    autoLabel: "🚀 Автопубликация (при подключённом API; без API — напоминание за 5 мин)",
+    autoToast: "🚀 X: Авто",
+    manualToast: "🛑 X: Вручную",
+  },
+};
+
+export async function getPlatformPublishMode(env, platform) {
+  const cfg = EXTRA_PLATFORM_MODES[platform];
+  if (!cfg) return "manual";
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(cfg.key).first();
+    const val = String(row?.value || "").trim().toLowerCase();
+    return val === "auto" ? "auto" : "manual";
+  } catch {
+    return "manual";
+  }
+}
+
+export async function setPlatformPublishMode(env, platform, mode) {
+  const cfg = EXTRA_PLATFORM_MODES[platform];
+  if (!cfg) return "manual";
+  const raw = String(mode || "").trim().toLowerCase();
+  const clean = raw === "auto" ? "auto" : "manual";
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(cfg.key, clean).run();
+  return clean;
+}
+
+export function formatPlatformModeLabel(platform, mode) {
+  const cfg = EXTRA_PLATFORM_MODES[platform];
+  if (!cfg) return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
+  if (mode === "auto") return cfg.autoLabel;
+  return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
+}
+
+export async function handlePlatformModeCommand(env, chatId, platform, trimmed = "") {
+  const cfg = EXTRA_PLATFORM_MODES[platform];
+  if (!cfg) return;
+  const arg = String(trimmed || "").replace(/^\/\S+\s*/i, "").trim().toLowerCase();
+  if (arg === "auto" || arg === "manual" || arg === "off") {
+    const saved = await setPlatformPublishMode(env, platform, arg);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим ${cfg.name} обновлён: ${formatPlatformModeLabel(platform, saved)}`);
+    return;
+  }
+  const cur = await getPlatformPublishMode(env, platform);
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: `${cfg.icon} Режим публикации ${cfg.name}\nСейчас: ${formatPlatformModeLabel(platform, cur)}\n\nВыбери режим:`,
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🚀 Автопубликация", callback_data: `plat_mode_set:${platform}|auto` }],
+        [{ text: "🛑 Отключить автопостинг (Вручную)", callback_data: `plat_mode_set:${platform}|manual` }],
+      ],
+    },
+  });
+}
+
+export async function handlePlatformModeCallback(env, chatId, cb, arg) {
+  const [platform, modeArg] = String(arg || "").split("|");
+  const cfg = EXTRA_PLATFORM_MODES[platform];
+  if (!cfg) return;
+  const saved = await setPlatformPublishMode(env, platform, modeArg);
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
+    callback_query_id: cb.id,
+    text: saved === "auto" ? cfg.autoToast : cfg.manualToast,
+  });
+  const text = `✅ Режим ${cfg.name} обновлён: ${formatPlatformModeLabel(platform, saved)}`;
   if (cb?.message?.message_id) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
       chat_id: chatId,
