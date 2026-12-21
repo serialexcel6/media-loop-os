@@ -1,4 +1,4 @@
-import { getJobCrossPostLine } from "./calendar.js";
+import { ensureCalendarTables, getJobCrossPostLine } from "./calendar.js";
 /**
  * MediaLoop OS — Vault, Trash, Scheduler & Zero-Waste Repair Commands
  */
@@ -115,39 +115,59 @@ async function sendVaultCard(env, chatId, job, captionHtml, replyMarkup) {
 
 export async function sendVaultList(env, chatId) {
   const token = env.TELEGRAM_BOT_TOKEN;
+  await ensureCalendarTables(env).catch(() => {});
   const schedRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'scheduled'`).first();
   const readyRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted'`).first();
   const ideaRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first();
+  const cutoffIso = new Date(Date.now() - 15 * 60_000).toISOString();
+  const calRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'ready' AND scheduled_utc >= ?`
+  ).bind(cutoffIso).first().catch(() => ({ cnt: 0 }));
+
   const schedCount = Number(schedRow?.cnt || 0);
   const readyCount = Number(readyRow?.cnt || 0);
   const ideaCount = Number(ideaRow?.cnt || 0);
+  const calReadyCount = Number(calRow?.cnt || 0);
 
-  const hubText =
-    `📦 <b>Хранилище</b>\n\n` +
-    `• ⏰ В очереди: <b>${schedCount}</b>\n` +
-    `• 📦 Готовые ролики: <b>${readyCount}</b>\n` +
-    `• 💡 Банк идей: <b>${ideaCount}</b>\n\n` +
-    `Выбери раздел:`;
+  const lines = [
+    `📦 <b>Хранилище</b>`,
+    ``,
+    `• 📅 В календаре (🟢): <b>${calReadyCount}</b>`,
+  ];
+  if (schedCount > 0) {
+    lines.push(`• ⏰ Старая очередь: <b>${schedCount}</b>`);
+  }
+  lines.push(
+    `• 📦 Готовые в банке: <b>${readyCount}</b>`,
+    `• 💡 Банк идей: <b>${ideaCount}</b>`,
+    ``,
+    `Выбери раздел:`
+  );
+
+  const kb = [
+    [
+      { text: `📅 Календарь (${calReadyCount})`, callback_data: "cal_view:today" },
+      { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
+    ],
+  ];
+  if (schedCount > 0) {
+    kb.push([
+      { text: `⏰ Очередь (${schedCount})`, callback_data: "vault_tab:scheduled" },
+      { text: `💡 Идеи (${ideaCount})`, callback_data: "open_ideas:list" },
+    ]);
+    kb.push([{ text: "🗑 Мусорка", callback_data: "sys_open:trash" }]);
+  } else {
+    kb.push([
+      { text: `💡 Идеи (${ideaCount})`, callback_data: "open_ideas:list" },
+      { text: "🗑 Мусорка", callback_data: "sys_open:trash" },
+    ]);
+  }
 
   await tgApi(token, "sendMessage", {
     chat_id: chatId,
-    text: hubText,
+    text: lines.join("\n"),
     parse_mode: "HTML",
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: `⏰ Очередь (${schedCount})`, callback_data: "vault_tab:scheduled" },
-          { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
-        ],
-        [
-          { text: "📅 Календарь 2.0", callback_data: "cal_view:today" },
-          { text: `💡 Банк идей (${ideaCount})`, callback_data: "open_ideas:list" },
-        ],
-        [
-          { text: "🗑 Мусорка", callback_data: "sys_open:trash" },
-        ],
-      ],
-    },
+    reply_markup: { inline_keyboard: kb },
   });
 }
 
@@ -215,11 +235,11 @@ export async function sendVaultTab(env, chatId, tab) {
       : {
           inline_keyboard: [
             [
-              { text: "🌐 Разложить по сетке", callback_data: `cal_spread:${j.job_id}` },
+              { text: "🌐 По сетке", callback_data: `cal_spread:${j.job_id}` },
               { text: "✍️ Пост X / TG", callback_data: `cal_derive:${j.job_id}` },
             ],
             [
-              { text: "⏰ В календарь (1 слот)", callback_data: `vault_sched_menu:${j.job_id}` },
+              { text: "⏰ В 1 слот", callback_data: `vault_sched_menu:${j.job_id}` },
               { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
             ],
             [
@@ -743,6 +763,10 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     await env.DB.prepare(
       `UPDATE jobs SET status = 'vaulted', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), jobId).run();
+    await ensureCalendarTables(env).catch(() => {});
+    await env.DB.prepare(
+      `DELETE FROM calendar_slots WHERE job_id = ? AND status != 'published'`
+    ).bind(jobId).run().catch(() => {});
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "↩️ Снято с очереди" });
     await tgApi(token, "editMessageReplyMarkup", {
       chat_id: chatId,
@@ -1011,6 +1035,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       return true;
     }
     meta.scheduled_utc = utcIso;
+    delete meta.manual_reminder_sent;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();
@@ -1023,6 +1048,11 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     await env.DB.prepare(`UPDATE jobs SET status = 'skipped', updated_at = datetime('now') WHERE job_id = ?`)
       .bind(jobId)
       .run();
+    await ensureCalendarTables(env).catch(() => {});
+    await env.DB.prepare(`DELETE FROM calendar_slots WHERE job_id = ? AND status != 'published'`)
+      .bind(jobId)
+      .run()
+      .catch(() => {});
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🗑 Перенесено в Мусорку" });
     await tgApi(token, "editMessageReplyMarkup", {
       chat_id: chatId,
