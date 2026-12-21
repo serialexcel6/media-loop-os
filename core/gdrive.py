@@ -135,11 +135,13 @@ def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
 
     top_ids["brand_root"] = top_ids["01-BRAND"]
     top_ids["brand_fonts"] = ensure_folder(access_token, "fonts", parent_id=top_ids["01-BRAND"])
+    top_ids["brand_cast"] = ensure_folder(access_token, "cast", parent_id=top_ids["01-BRAND"])
     top_ids["masters_month"] = ensure_folder(access_token, month_folder, parent_id=top_ids["02-MASTERS"])
     top_ids["sources_month"] = ensure_folder(access_token, month_folder, parent_id=top_ids["03-SOURCES"])
 
     music_root = top_ids["04-MUSIC"]
     top_ids["music_root"] = music_root
+    top_ids["music_t5"] = ensure_folder(access_token, "t5", parent_id=music_root)
     for mood_name in ("dark", "calm", "tension"):
         top_ids[f"music_{mood_name}"] = ensure_folder(access_token, mood_name, parent_id=music_root)
     top_ids["flow_inbox"] = top_ids["05-FLOW-INBOX"]
@@ -429,6 +431,35 @@ def download_flow_inbox_media(
     return downloaded
 
 
+def download_flow_inbox_audio(
+    access_token: str,
+    brand_slug: str,
+    job_id: str,
+    dest_dir: Path,
+) -> tuple[Path | None, str]:
+    """Checks 05-FLOW-INBOX/<job_id>/ for a custom per-video audio track (.mp3/.wav/.m4a) uploaded by creator."""
+    info = ensure_flow_inbox_folder(access_token, brand_slug, job_id)
+    files = list_files_in_folder(access_token, info["id"])
+    audio_files = [
+        f
+        for f in files
+        if str(f.get("name", "")).lower().endswith(AUDIO_EXTS)
+        or str(f.get("mimeType", "")).startswith("audio/")
+    ]
+    if not audio_files:
+        return None, ""
+    audio_files.sort(key=lambda x: str(x.get("createdTime") or ""), reverse=True)
+    chosen = audio_files[0]
+    name = str(chosen.get("name") or "custom_t5_track.mp3")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / sanitize_filename(name, fallback="custom_t5_track.mp3")
+    if not dest_path.suffix:
+        dest_path = dest_path.with_suffix(".mp3")
+    download_file(access_token, str(chosen["id"]), dest_path)
+    print(f"[gdrive] Using custom T5 inbox audio track: {name}", flush=True)
+    return dest_path, Path(name).stem
+
+
 def pick_and_download_drive_music(
     access_token: str,
     brand_slug: str,
@@ -436,21 +467,25 @@ def pick_and_download_drive_music(
     dest_dir: Path,
     exclude_name: str = "",
     preferred_name: str = "",
+    prefer_t5: bool = False,
 ) -> tuple[Path | None, str]:
-    """Ensures music/{dark,calm,tension} folders exist and downloads a random royalty-free audio file."""
+    """Ensures music/{t5,dark,calm,tension} folders exist and downloads a random royalty-free audio file."""
     tree = ensure_project_tree(access_token, brand_slug)
     clean_mood = (mood or "dark").strip().lower()
     if clean_mood not in ("dark", "calm", "tension"):
         clean_mood = "dark"
 
-    search_order = [
+    search_order = []
+    if prefer_t5 and tree.get("music_t5"):
+        search_order.append(tree["music_t5"])
+    search_order.extend([
         tree[f"music_{clean_mood}"],
         tree["music_root"],
         tree["music_dark"],
         tree["music_calm"],
         tree["music_tension"],
         tree["system_shared_music"],
-    ]
+    ])
     seen_ids: set[str] = set()
     candidates: list[dict[str, str]] = []
     pref_low = preferred_name.strip().lower()
@@ -592,7 +627,33 @@ def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
         "status": "active",
         "content_pillars": [],
         "research_sources": [],
+        "cast": [],
+        "cast_rules": [],
     }
+
+    def _parse_cast_entry(item_text: str) -> dict[str, Any]:
+        clean = re.sub(r"[*`]+", "", item_text).strip()
+        clean = clean.replace("\\_", "_")
+        m_head = re.match(r"^([^()—–\-:]+?)\s*(?:\(([^)]+)\))?\s*[—–\-:]\s*(.+)$", clean)
+        name = m_head.group(1).strip() if m_head else clean.split()[0]
+        cid = (m_head.group(2).strip().lower() if (m_head and m_head.group(2)) else re.sub(r"[^a-z0-9_]+", "", name.lower()))
+        if not cid:
+            cid = f"char_{len(cfg['cast']) + 1}"
+        m_voice = re.search(r"\bvoice\s*:\s*([A-Za-z]+)", clean, flags=re.IGNORECASE)
+        voice = m_voice.group(1).strip() if m_voice else ""
+        refs = re.findall(r"[A-Za-z0-9_\-]+\.(?:jpg|jpeg|png|webp)", clean, flags=re.IGNORECASE)
+        seen_refs: list[str] = []
+        for rf in refs:
+            if rf not in seen_refs:
+                seen_refs.append(rf)
+        return {
+            "id": cid,
+            "name": name,
+            "voice": voice,
+            "refs": seen_refs,
+            "raw": clean,
+        }
+
     current_list_key: str | None = None
     for raw_line in (raw_text or "").splitlines():
         line = raw_line.strip()
@@ -605,18 +666,27 @@ def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
         if "research" in low and ("source" in low or "news" in low or "источник" in low):
             current_list_key = "research_sources"
             continue
+        if any(tok in low for tok in ("recurring cinema cast", "cinema cast", "recurring cast", "постоянный каст", "персонажи t5")):
+            current_list_key = "cast"
+            continue
         if line.startswith("#") or re.match(r"^\d+\.\s+[A-ZА-Я]", line):
             current_list_key = None
             continue
         if current_list_key and re.match(r"^[-•*]\s+", line):
             item = re.sub(r"^[-•*]\s+", "", line).strip()
             if item:
-                cfg[current_list_key].append(item)
+                if current_list_key == "cast":
+                    cfg["cast"].append(_parse_cast_entry(item))
+                else:
+                    cfg[current_list_key].append(item)
             continue
         if ":" in line:
             k, v = line.split(":", 1)
             norm_k = re.sub(r"[*_`]+", "", k).strip().lower()
             val = re.sub(r"^[*_`]+|[*_`]+$", "", v).strip()
+            if current_list_key == "cast" and norm_k in ("narrator separation", "dynamic wardrobe rule", "wardrobe rule", "cast rule") and val:
+                cfg["cast_rules"].append(f"{norm_k.title()}: {val}")
+                continue
             if norm_k in key_map and val:
                 cfg[key_map[norm_k]] = val
                 current_list_key = None

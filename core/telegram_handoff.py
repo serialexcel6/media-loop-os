@@ -461,6 +461,7 @@ def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
         f"Core Metaphor: {metaphor or 'N/A'}",
         f"World: {vb.get('world', 'N/A')}",
         f"Anchor/Hero: {vb.get('protagonist_or_motif', 'N/A')}",
+        f"Wardrobe: {vb.get('wardrobe_plan', 'N/A')}",
         f"Palette: {vb.get('color_palette', 'N/A')}",
         f"Lens/Light: {vb.get('lighting_and_lens', 'N/A')}",
         "",
@@ -493,7 +494,12 @@ def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
         est_s = max(3, min(9, round(len(narr.split()) / 2.35)))
         fp = str(b.get("frame_prompt") or b.get("visual_prompt") or "").strip()
         mp = str(b.get("motion_prompt") or "").strip()
-        ref_tag = "REF:00" if b.get("use_anchor_ref") else "NO_REF"
+        cast_refs = [str(x).strip() for x in (b.get("cast_refs") or []) if str(x).strip()]
+        sr = str(b.get("scene_ref") or "").strip()
+        if not sr and b.get("use_anchor_ref"):
+            sr = "00"
+        ref_parts = ([f"SHOT_{sr}"] if sr else []) + cast_refs
+        ref_tag = ("REFS:" + "+".join(ref_parts)) if ref_parts else "NO_REF"
         meta_str = " | ".join(x for x in (tool, ref_tag, f"~{est_s}s", act, shot, lens, cam, f"cut:{cut}", f"subs:{sub}") if x)
         lines.extend([
             f"--- SHOT {idx:02d} [{meta_str}] ---",
@@ -536,18 +542,40 @@ def send_t5_flow_kit(
         if vb.get("world"):
             vb_lines.append(f"• <b>Мир:</b> {html.escape(str(vb.get('world') or ''))}")
         if vb.get("protagonist_or_motif"):
-            vb_lines.append(f"• <b>Образ/герой:</b> {html.escape(str(vb.get('protagonist_or_motif') or ''))}")
+            vb_lines.append(f"• <b>Герои:</b> {html.escape(str(vb.get('protagonist_or_motif') or ''))}")
+        if vb.get("wardrobe_plan"):
+            vb_lines.append(f"• <b>Гардероб:</b> {html.escape(str(vb.get('wardrobe_plan') or ''))}")
         if vb.get("lighting_and_lens"):
             vb_lines.append(f"• <b>Свет/оптика:</b> {html.escape(str(vb.get('lighting_and_lens') or ''))}")
         if vb.get("color_palette"):
             vb_lines.append(f"• <b>Палитра:</b> {html.escape(str(vb.get('color_palette') or ''))}")
         vb_block = "🎬 <b>Lookbook / Visual Bible:</b>\n" + "\n".join(vb_lines) + "\n\n"
 
+    def _format_ref_badge(beat_obj: dict[str, Any]) -> str:
+        c_refs = [str(x).strip() for x in (beat_obj.get("cast_refs") or []) if str(x).strip()]
+        sr = str(beat_obj.get("scene_ref") or "").strip()
+        if not sr and beat_obj.get("use_anchor_ref"):
+            sr = "00"
+        parts: list[str] = []
+        if sr:
+            parts.append(f"Кадр {sr}")
+        parts.extend(c_refs)
+        if parts:
+            return "📎 " + " + ".join(parts)
+        return "🚫 БЕЗ рефа"
+
+    cheat_lines: list[str] = []
+    for idx, b in enumerate(beats, start=1):
+        tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
+        short_tool = "🎬 Veo" if tool_raw == "VEO_3_1" else "🖼 Фото"
+        cheat_lines.append(f"<code>{idx:02d}</code> {short_tool} • {html.escape(_format_ref_badge(b))}")
+    cheat_block = "📋 <b>Шпаргалка по кадрам:</b>\n" + "\n".join(cheat_lines) + "\n\n"
+
     prompt_blocks: list[str] = []
     if anchor:
         prompt_blocks.append(
-            f"🎯 <b>Кадр 00 — Референс стиля и героя (сгенерируй ПЕРВЫМ в Nano Banana)</b>\n"
-            f"<i>Прикрепляй Кадр 00 как референс ТОЛЬКО к сценам с пометкой 📎 С Кадром 00 (на Drive его загружать НЕ нужно):</i>\n"
+            f"🎯 <b>Кадр 00 — Референс локации и света (сгенерируй ПЕРВЫМ, на Drive НЕ грузить)</b>\n"
+            f"<i>Прикрепляй его строго к кадрам с пометкой 📎 Кадр 00 в шпаргалке:</i>\n"
             f"<pre>{html.escape(anchor)}</pre>"
         )
 
@@ -563,7 +591,9 @@ def send_t5_flow_kit(
         narr = str(b.get("narration") or "").strip()
         est_s = max(3, min(9, round(len(narr.split()) / 2.35)))
         tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
-        tool_badge = "🎬 Оживить (Veo 3.1)" if tool_raw == "VEO_3_1" else "🖼 Фото .png (или оживить)"
+        is_veo = tool_raw == "VEO_3_1"
+        tool_badge = "🎬 Оживить (Veo 3.1)" if is_veo else "🖼 Фото .png"
+        ref_badge = _format_ref_badge(b)
         shot = str(b.get("shot_type") or "").strip()
         lens = str(b.get("lens") or "").strip()
         cam = str(b.get("camera_move") or "").strip()
@@ -573,14 +603,14 @@ def send_t5_flow_kit(
         action = str(b.get("physical_action") or "").strip()
         meta_bits = " • ".join(x for x in (f"~{est_s}с", shot, lens, cam, cut_lbl, sub_lbl) if x)
         parts_blk = [
-            f"<b>Кадр {idx:02d}</b> [{tool_badge}] • {'📎 С Кадром 00' if b.get('use_anchor_ref') else '🚫 БЕЗ Кадра 00'}",
+            f"<b>Кадр {idx:02d}</b> [{tool_badge}] • {html.escape(ref_badge)}",
             f"<i>{html.escape(meta_bits)}</i>",
             f"🎙 «{html.escape(narr)}»",
         ]
         if action:
             parts_blk.append(f"⚡ <i>{html.escape(action)}</i>")
         parts_blk.append(f"🖼 <b>Кадр (Nano Banana):</b>\n<pre>{html.escape(fp)}</pre>")
-        if mp:
+        if mp and is_veo:
             parts_blk.append(f"🎬 <b>Движение (Veo 3.1):</b>\n<pre>{html.escape(mp)}</pre>")
         prompt_blocks.append("\n".join(parts_blk))
 
@@ -588,10 +618,11 @@ def send_t5_flow_kit(
         f"🔥 <b>T5 Cinema Production — Флагман ({est_total_s // 60}:{est_total_s % 60:02d})</b>\n"
         f"<b>{html.escape(title)}</b>\n\n"
         f"{vb_block}"
-        f"📊 <b>План Google Flow:</b> {len(beats)} сцен (~{est_total_s}с) — <b>{veo_cnt} ключевых оживлений Veo</b> + <b>{img_cnt} фото Nano Banana</b> (их тоже можно оживить по желанию).\n"
-        f"1. Открой <a href=\"https://labs.google/flow\">labs.google/flow</a> (<code>9:16</code>), сделай <b>Кадр 00</b> как референс.\n"
-        f"2. Закинь готовые <code>.mp4</code> / <code>.png</code> в папку Drive <b>по порядку</b> (переименовывать на iPhone не нужно!).\n"
-        f"3. Нажми <b>⚡ Собрать T5 из Drive</b> (чистые hard-cut склейки, 35mm зерно на фото и творческая композиция титров сработают сами)."
+        f"{cheat_block}"
+        f"📊 <b>План Google Flow:</b> {len(beats)} сцен (~{est_total_s}с) — <b>{veo_cnt} оживлений Veo</b> + <b>{img_cnt} фото Nano Banana</b> (промпты движения для фото сохранены в <code>DIRECTOR_SHOT_LIST.txt</code>).\n"
+        f"1. Открой <a href=\"https://labs.google/flow\">labs.google/flow</a> (<code>9:16</code>), бери рефы героев из <code>01-BRAND/cast/</code> по шпаргалке выше.\n"
+        f"2. Закидывай файлы в папку Drive <b>по одному по порядку 01 → {len(beats):02d}</b> (или пронумеруй <code>01.mp4</code>, <code>02.png</code>…), чтобы iPhone не перемешал порядок. При желании закинь туда же свой <code>.mp3/.wav</code> трек.\n"
+        f"3. Нажми <b>⚡ Собрать T5 из Drive</b>."
     )
 
     footer = (

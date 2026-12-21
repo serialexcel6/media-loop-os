@@ -46,6 +46,14 @@ CINEMA_VOICES: dict[str, dict[str, str]] = {
             "soft, intimate, breathy storytelling voice; warm contemplative pace and natural warmth"
         ),
     },
+    "Algieba": {
+        "gender": "male",
+        "tag": "♂",
+        "character": "Deep, smooth mature authoritative baritone",
+        "default_style": (
+            "deep, low-pitched, smooth mature male baritone; calm controlled authority and grounded presence"
+        ),
+    },
     # Female voices
     "Kore": {
         "gender": "female",
@@ -77,6 +85,7 @@ VOICE_ALIASES: dict[str, str] = {
     "algenib": "Algenib",
     "orus": "Orus",
     "enceladus": "Enceladus",
+    "algieba": "Algieba",
     "kore": "Kore",
     "gacrux": "Gacrux",
     "despina": "Despina",

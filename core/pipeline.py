@@ -29,6 +29,7 @@ from core.gdrive import (
     download_drive_sfx,
     download_file,
     download_folder_media,
+    download_flow_inbox_audio,
     download_flow_inbox_media,
     ensure_flow_inbox_folder,
     get_google_access_token,
@@ -1217,12 +1218,21 @@ def main() -> int:
             g_token = get_google_access_token()
             if g_token:
                 mood = str(script.get("music_mood") or "dark")
-                drive_music_path, _ = pick_and_download_drive_music(
-                    access_token=g_token,
-                    brand_slug=brand.slug,
-                    mood=mood,
-                    dest_dir=out_dir / "bg_music",
-                )
+                if mode == "t5_assemble":
+                    drive_music_path, _ = download_flow_inbox_audio(
+                        access_token=g_token,
+                        brand_slug=brand.slug,
+                        job_id=job_id,
+                        dest_dir=out_dir / "bg_music",
+                    )
+                if not drive_music_path:
+                    drive_music_path, _ = pick_and_download_drive_music(
+                        access_token=g_token,
+                        brand_slug=brand.slug,
+                        mood=mood,
+                        dest_dir=out_dir / "bg_music",
+                        prefer_t5=(tier == "t5"),
+                    )
         except Exception as exc:
             print(f"[pipeline] Drive music lookup warning (continuing): {exc}", flush=True)
 

@@ -216,9 +216,29 @@ def build_t5_cinema_prompt(
             f"{json.dumps(approved_pitch, ensure_ascii=False)}\n"
         )
 
+    has_cast = bool(brand.cast)
+    if has_cast:
+        cast_roster_lines = "\n".join(
+            f"  - {c.get('name', c.get('id', 'Character'))} (`{c.get('id', '')}`): {c.get('raw', '')}"
+            for c in brand.cast
+        )
+        cast_rules_lines = "\n".join(f"  - {r}" for r in brand.cast_rules) if brand.cast_rules else ""
+        cast_directive = (
+            "\nRECURRING CINEMA CAST AVAILABLE (MANDATORY HUMAN-DRIVEN STORYTELLING FOR T5):\n"
+            f"{cast_roster_lines}\n"
+            f"{cast_rules_lines}\n"
+            "HUMAN CINEMA RULES FOR THIS T5 FILM:\n"
+            "1. Cast 1 to 3 characters from the roster above to ACT OUT a grounded, recognizable real-world human story / interpersonal situation (e.g., quiet café conversation, apartment kitchen, rainy evening walk, office meeting, dinner table). NEVER default to abstract brutalist objects (scales, chains, stones, empty concrete rooms) when human scenes tell the story better.\n"
+            "2. CLOSE-UP NATURAL FACES ARE ENCOURAGED ON T5: Expressive human faces, eye contact, subtle micro-expressions, and intimate reaction shots are the heart of T5 cinema (the creator curates every T5 frame manually in Google Flow).\n"
+            "3. DYNAMIC WARDROBE-TO-SCENE: The studio outfits on the master cast photos in `01-BRAND/cast/` are neutral baselines ONLY. Design a realistic, scene-appropriate `wardrobe_plan` for each featured character matching the story location, season, and mood (within the brand's restrained dark-editorial palette), and keep each character's outfit 100% consistent across all shots in the same scene!\n"
+            f"4. VOICE SEPARATION: Keep `voice_cast.voice_name` as the brand's main observer narrator (`{brand.default_voice}`) by default so the narrator stays distinct from on-screen characters, unless the script is explicitly written as a first-person monologue by one specific cast member (in which case use that character's assigned voice).\n"
+        )
+    else:
+        cast_directive = ""
+
     return f"""You are the Lead Showrunner, Screenwriter, and Production Designer of MediaLoop OS (T5 Flagship Vertical Mini-Film — Pass 1: Beat Sheet & Lookbook).
 Create an absorbing, watch-to-the-end 50–85 second vertical mini-film script strictly in content language `{brand.language}` (0:45 to 1:30 spoken — rich, cinematic, zero filler, zero repetition).
-Do NOT write camera/shot prompts yet — a dedicated Director of Photography & Editor will build the Shot List and Cut Sheet in Pass 2. Spend 100% of your craft on deep storytelling, real verifiable psychology/science, human recognition, pacing, and ONE unforgettable physical visual metaphor.
+Do NOT write camera/shot prompts yet — a dedicated Director of Photography & Editor will build the Shot List and Cut Sheet in Pass 2. Spend 100% of your craft on deep human storytelling, real verifiable insights, emotional recognition, pacing, and cinematic visual continuity.{cast_directive}
 
 TOPIC: {topic}
 
@@ -234,12 +254,13 @@ Return ONLY valid JSON with this exact schema:
   "research_basis": "1-2 sentences in {brand.language} naming the real verifiable source, mechanism, fact, or study",
   "core_visual_metaphor": "1 vivid English sentence defining the central PHYSICAL visual metaphor that evolves from Act 1 to Act 5 (something tactile that tips, fractures, floods, ignites, shifts, or unravels—NEVER a static empty room)",
   "visual_bible": {{
-    "world": "A FRESH, atmospheric, film-grade visual universe invented specifically for THIS topic (architecture, weather, tactile materials, lived-in mood—NEVER a sterile furniture catalog)",
-    "protagonist_or_motif": "Exact recurring character (age, silhouette, attire, hands) and/or symbolic object with consistent material details across all shots",
+    "world": "A FRESH, lived-in, film-grade real-world setting invented specifically for THIS story (exact location, weather, time of day, tactile textures — NEVER a sterile studio or abstract empty room)",
+    "protagonist_or_motif": "Exact featured character(s) from the brand Recurring Cinema Cast (by exact name and id) or protagonist + their emotional dynamic",
+    "wardrobe_plan": "Exact scene-appropriate outfit for each featured character (adapted to THIS location/season within the brand palette, overriding studio master-ref clothing; kept identical across shots in the same scene)",
     "color_palette": "60/30/10 cinema color palette tailored to THIS story's emotional arc",
-    "lighting_and_lens": "Exact cinema optics & motivated lighting signature (e.g., 35mm anamorphic + 85mm prime, chiaroscuro rim light, practical warm tungsten vs cool window light, organic 35mm film grain)"
+    "lighting_and_lens": "Exact cinema optics & motivated lighting signature (e.g., 35mm anamorphic + 85mm prime, natural window light vs warm tungsten practicals, organic 35mm film grain)"
   }},
-  "anchor_reference_prompt": "65-90 word English Nano Banana MASTER REFERENCE prompt (Shot 00, 9:16 vertical) that establishes the exact world, lighting, color palette, film grain, and protagonist/symbolic object so the creator can attach this single image as a Style/Character Ingredient Reference in Google Flow for 100% continuity across all scenes. STRICTLY NO text, letters, numbers, clocks, or screens.",
+  "anchor_reference_prompt": "60-85 word English Nano Banana EMPTY-LOCATION style-anchor prompt (Shot 00, 9:16 vertical, NO people inside) establishing the exact primary location architecture, practical lighting, color palette, and 35mm grain so the creator attaches Shot 00 + character ref to Shot 01 for rock-solid world continuity. STRICTLY NO text, letters, numbers, clocks, or screens.",
   "key_points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"],
   "hook": "Opening 2-3 second pattern-interrupt hook in {brand.language}",
   "beats": [
@@ -255,7 +276,7 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
   "voice_cast": {{
-    "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
+    "voice_name": "Algenib | Orus | Enceladus | Algieba | Kore | Gacrux | Despina",
     "gender": "male | female",
     "voice_style": "English delivery direction tailored from scratch to THIS story (exact pace, deliberate pauses, intimacy, emotional arc from opening tension to grounded resolution)"
   }},
@@ -284,7 +305,10 @@ STRICT STORYTELLING RULES (0:45 TO 1:30 FLAGSHIP):
 """
 
 
-def _build_t5_director_pass_prompt(script: dict[str, Any]) -> str:
+def _build_t5_director_pass_prompt(
+    script: dict[str, Any],
+    brand_cast: list[dict[str, Any]] | None = None,
+) -> str:
     """Pass 2 of T5 Cinema Production: Director of Photography + Film Editor Cut Sheet (hybrid Veo + Nano Banana)."""
     beats_in = [
         {
@@ -297,6 +321,31 @@ def _build_t5_director_pass_prompt(script: dict[str, Any]) -> str:
         for i, b in enumerate(script.get("beats") or [])
     ]
     n_beats = len(beats_in)
+    cast_list = list(brand_cast or [])
+    if cast_list:
+        cast_block = (
+            "\nBRAND RECURRING CAST MASTER REFERENCES (in 01-BRAND/cast/):\n"
+            + json.dumps(
+                [{"id": c.get("id"), "name": c.get("name"), "refs": c.get("refs", []), "raw": c.get("raw", "")} for c in cast_list],
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+        cast_rules_block = (
+            "7. CHARACTER REFERENCE & DYNAMIC WARDROBE DISCIPLINE (`cast_refs` + `frame_prompt`):\n"
+            "   - For EVERY shot featuring a cast member, populate `cast_refs` with the EXACT filename(s) from the roster above (e.g., `[\"char_face.jpg\"]` or `[\"char_face.jpg\", \"char_body.jpg\"]`; for 2-character shots include both `*_face.jpg` files; for pure detail/environment shots with no character return `[]`).\n"
+            "   - SMART REF SELECTION FOR CLOTHING CHANGES: On Close-Up, Medium, or OTS shots where the character wears a scene-specific outfit (different from the studio master ref), attach ONLY `*_face.jpg` in `cast_refs` so Nano Banana locks the exact face while dressing the character purely from `frame_prompt`.\n"
+            "   - On Wide / Full-Body shots, attach `[\"<id>_face.jpg\", \"<id>_body.jpg\"]` AND explicitly write in `frame_prompt`: `exact face and body proportions from reference, wearing [exact scene outfit from visual_bible.wardrobe_plan] instead of reference clothing`.\n"
+            "   - Keep the exact same outfit from `visual_bible.wardrobe_plan` across all shots in the same scene/location for wardrobe continuity!\n"
+            "   - CLOSE-UP FACES ARE ENCOURAGED ON T5: Direct expressive, natural European indie-film close-ups and over-the-shoulder reaction shots (subtle gaze shifts, natural skin texture, zero glossy plastic).\n"
+            "   - EXPLICIT SCENE CONTINUITY (`scene_ref`): Populate `scene_ref` with `\"00\"` on the FIRST shot establishing the primary location (so creator attaches Shot 00 + character ref); populate `scene_ref` with `\"01\"` (or the 2-digit number of the first shot in that same scene/location) on subsequent shots in the SAME scene & outfit (so Nano Banana locks BOTH location and clothing automatically!); set `scene_ref` to `\"\"` on standalone macro details or brand-new locations. Set `use_anchor_ref` to `true` only when `scene_ref == \"00\"`.\n"
+        )
+    else:
+        cast_block = ""
+        cast_rules_block = (
+            "7. SHOT 00 ANCHOR DISCIPLINE (`use_anchor_ref`): Set `\"use_anchor_ref\": true` ONLY on shots that actually show the core anchor object or protagonist from Shot 00. Set `\"use_anchor_ref\": false` on standalone detail/environment/overhead shots without that anchor object (so Nano Banana does not clone the same framing/object into unrelated shots). Leave `cast_refs` as `[]`.\n"
+        )
+
     return f"""You are an A24-level Director of Photography and Film Editor preparing the official Production Shot List & Cut Sheet for a vertical 9:16 mini-film in Google Flow.
 You are receiving the locked Beat Sheet, Lookbook (`visual_bible`), and Master Reference (`anchor_reference_prompt`).
 Your job is to make EVERY cut, lens choice, lighting setup, negative-space composition, and subtitle placement work together seamlessly in real FFmpeg assembly.
@@ -304,9 +353,9 @@ Your job is to make EVERY cut, lens choice, lighting setup, negative-space compo
 CORE VISUAL METAPHOR:
 {script.get("core_visual_metaphor", "")}
 
-VISUAL BIBLE (HOLD 100% CONTINUITY WITH SHOT 00 ANCHOR):
+VISUAL BIBLE (HOLD 100% CONTINUITY INCLUDING WARDROBE_PLAN):
 {json.dumps(script.get("visual_bible") or {}, ensure_ascii=False)}
-
+{cast_block}
 BEATS TO DIRECT ({n_beats} shots):
 {json.dumps(beats_in, ensure_ascii=False)}
 
@@ -316,30 +365,32 @@ RETURN ONLY VALID JSON:
     {{
       "index": 1,
       "flow_tool": "VEO_3_1 | NANO_BANANA",
-      "use_anchor_ref": true,
+      "use_anchor_ref": false,
+      "scene_ref": "00",
+      "cast_refs": ["example_face.jpg"],
       "shot_type": "ECU (Macro) | Close-Up | Medium | Wide | Low-Angle | Overhead | OTS",
       "lens": "35mm anamorphic | 50mm prime | 85mm prime | 100mm macro",
       "camera_move": "Slow dolly push-in | Slow pull-back | Smooth pan left | Smooth pan right | Slow tilt up",
       "cut_type": "hard_cut | fade_black",
       "subtitle_layout": "center_hero | upper_left | upper_right | lower_safe",
-      "physical_action": "4-8 word summary of the concrete physical moment or visual tension",
-      "frame_prompt": "60-90 word rich English Nano Banana Start-Frame prompt (9:16 vertical, exact lens/lighting/35mm grain/Visual Bible continuity, explicitly leaving clean negative space matching `subtitle_layout` so text never covers the focal subject; STRICTLY NO text, letters, numbers, clocks, watches, dials, or screens)",
-      "motion_prompt": "25-45 word clean English Veo 3.1 Frames-to-Video prompt: ONLY the single concrete physical action unfolding + ONE smooth motivated camera move (so the creator can animate ANY shot in Flow if they wish)"
+      "physical_action": "4-8 word summary of the concrete human/visual moment",
+      "frame_prompt": "65-95 word rich English Nano Banana Start-Frame prompt (9:16 vertical, exact lens/lighting/35mm grain/Visual Bible & wardrobe_plan continuity, explicitly leaving clean negative space matching `subtitle_layout` so text never covers faces or focal subjects; STRICTLY NO text, letters, numbers, clocks, watches, dials, or screens)",
+      "motion_prompt": "20-40 word clean English Veo 3.1 Frames-to-Video prompt following SIMPLE PHYSICS: exactly ONE subtle, natural, artifact-free micro-action + ONE smooth motivated camera move"
     }}
   ]
 }}
 
 NON-NEGOTIABLE PRODUCTION RULES:
 1. SMART HYBRID BUDGET: Assign `"flow_tool": "VEO_3_1"` to **4 or 5 key hero shots** (Shot 1 Visual Hook + mid-film Turning Point + emotional Climax + Final Resolution shot) and `"NANO_BANANA"` to the remaining shots (which FFmpeg will animate seamlessly with camera-matched motion + 35mm grain, OR the creator can animate in Flow using `motion_prompt`). ALWAYS write BOTH rich `frame_prompt` AND clean `motion_prompt` for EVERY shot!
-2. ZERO "FURNITURE CATALOG" BOREDOM: STRICTLY FORBIDDEN to use "static locked", "standing contemplatively", "resting calmly", "empty table", or lifeless poses. Every shot must depict visual tension, lived-in atmosphere, or an active physical moment.
-3. SHOT 1 (0–3s VISUAL HOOK): Must be an unmistakable, scroll-stopping visual event (macro/slow-motion physical metaphor) that hooks the eye even with sound muted.
-4. SHOT SCALE ALTERNATION: Never repeat the same `shot_type` on two consecutive shots. Alternate dynamically (ECU Macro -> Wide -> Close-Up -> Overhead -> Medium -> Low-Angle).
+2. ZERO "FURNITURE CATALOG" BOREDOM: STRICTLY FORBIDDEN to use "static locked", "standing contemplatively", "resting calmly", "empty table", or lifeless poses. Every shot must carry human emotional tension, lived-in atmosphere, or an unmistakable narrative moment.
+3. SHOT 1 (0–3s VISUAL HOOK): Must be an unmistakable, scroll-stopping visual hook (an arresting human glance/tension or vivid physical detail) that hooks the eye even with sound muted.
+4. SHOT SCALE ALTERNATION: Never repeat the same `shot_type` on two consecutive shots. Alternate dynamically (Close-Up -> OTS -> Wide -> ECU Detail -> Medium -> Low-Angle).
 5. EDITOR CUT SHEET (`cut_type`): Use `"hard_cut"` on at least 75% of shots (clean cinema cuts, zero cheap slides/dissolves). Use `"fade_black"` ONLY on 1–3 major Act transitions where the film needs a brief 0.2s dark breath.
 6. CREATIVE SAFE-ZONE SUBTITLES (`subtitle_layout`): Vary subtitle placement purposefully across shots to match each frame's negative space!
    - Use `"center_hero"` ONLY for 2–3 high-impact punch beats (e.g., Shot 1 Hook, main Turn/Climax, or Final Line).
    - Alternate `"upper_left"`, `"upper_right"`, and `"lower_safe"` across the rest of the film (and compose `frame_prompt` so that area has clean dark/negative space). Never put `center_hero` on 3+ consecutive beats.
-7. SHOT 00 ANCHOR DISCIPLINE (`use_anchor_ref`): Set `"use_anchor_ref": true` ONLY on shots that actually show the core anchor object or protagonist from Shot 00. Set `"use_anchor_ref": false` on standalone detail/environment/overhead shots without that anchor object (so Nano Banana does not clone the same framing/object into unrelated shots).
-8. STRICTLY NO clocks, watches, stopwatches, dials, numbers, letters, books with readable text, or phone screens anywhere.
+{cast_rules_block}8. VEO 3.1 "SIMPLE PHYSICS" RULE (ZERO AI ARTIFACTS): In `motion_prompt`, STRICTLY FORBID complex multi-object manipulation, passing small items hand-to-hand, eating/drinking close-ups, fast walking/turning, or intricate finger choreography. Stick to ONE physically stable micro-action per shot (slow gaze shift, quiet exhale, subtle half-smile, steam rising from a cup, rain gliding on glass, gentle wind moving hair, slow head turn) paired with ONE smooth camera move.
+9. STRICTLY NO clocks, watches, stopwatches, dials, numbers, letters, books with readable text, or phone screens anywhere.
 """
 
 def generate_script(
@@ -424,7 +475,7 @@ def generate_script(
                     # Pass 2: Dedicated Director + DP pass for rich Nano Banana + Veo 3.1 dual prompts
                     try:
                         print(f"[brain] T5 Pass 2: Directing {len(beats)} Cinema Studio shots with {model_name}...", flush=True)
-                        dir_prompt = _build_t5_director_pass_prompt(script)
+                        dir_prompt = _build_t5_director_pass_prompt(script, brand_cast=brand.cast)
                         dir_resp = _http_json(
                             url,
                             payload={
@@ -449,6 +500,14 @@ def generate_script(
                                 ft = str(sh.get("flow_tool") or "NANO_BANANA").strip().upper()
                                 beat["flow_tool"] = "VEO_3_1" if ft == "VEO_3_1" else "NANO_BANANA"
                                 beat["use_anchor_ref"] = bool(sh.get("use_anchor_ref", False))
+                                raw_refs = sh.get("cast_refs") or []
+                                if isinstance(raw_refs, str):
+                                    raw_refs = [x.strip() for x in raw_refs.split(",") if x.strip()]
+                                beat["cast_refs"] = [str(x).strip() for x in raw_refs if str(x).strip()]
+                                sr = str(sh.get("scene_ref") or "").strip()
+                                if sr.isdigit():
+                                    sr = f"{int(sr):02d}"
+                                beat["scene_ref"] = sr if sr and sr.isdigit() else ("00" if beat["use_anchor_ref"] else "")
                                 beat["shot_type"] = str(sh.get("shot_type") or beat.get("shot_type") or "Close-Up").strip()
                                 beat["lens"] = str(sh.get("lens") or "50mm prime").strip()
                                 beat["camera_move"] = str(sh.get("camera_move") or beat.get("camera_move") or "Slow dolly push-in").strip()

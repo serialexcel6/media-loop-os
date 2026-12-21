@@ -87,6 +87,22 @@ class BrandKnowledge:
             return []
         return [str(x).strip() for x in raw if str(x).strip()][:5]
 
+    @property
+    def cast(self) -> list[dict[str, Any]]:
+        cfg = self.config or {}
+        raw = cfg.get("cast") or []
+        if not isinstance(raw, list):
+            return []
+        return [c for c in raw if isinstance(c, dict) and (c.get("name") or c.get("raw"))]
+
+    @property
+    def cast_rules(self) -> list[str]:
+        cfg = self.config or {}
+        raw = cfg.get("cast_rules") or []
+        if not isinstance(raw, list):
+            return []
+        return [str(x).strip() for x in raw if str(x).strip()]
+
     def as_prompt_context(self) -> str:
         sections: list[str] = []
         if self.config:
@@ -109,6 +125,13 @@ class BrandKnowledge:
                 lines.append(f"- **Forbidden Phrases:** {cfg['forbidden_phrases']}")
             if cfg.get("base_hashtags"):
                 lines.append(f"- **Base Hashtags:** {cfg['base_hashtags']}")
+            if self.cast:
+                cast_lines = []
+                for ch in self.cast:
+                    cast_lines.append(f"  - {ch.get('raw') or ch.get('name')}")
+                lines.append("- **Recurring Cinema Cast (T5 — 01-BRAND/cast/):**\n" + "\n".join(cast_lines))
+            if self.cast_rules:
+                lines.append("- **Cast & Wardrobe Rules:**\n" + "\n".join(f"  - {r}" for r in self.cast_rules))
             sections.append("### Brand Passport (Private Cartridge)\n" + "\n".join(lines))
 
         for filename in KNOWLEDGE_FILES:
@@ -178,6 +201,8 @@ def load_brand(repo_root: Path, brand_slug: str) -> BrandKnowledge:
                 "forbidden_topics": remote.get("forbidden_topics", ""),
                 "forbidden_phrases": remote.get("forbidden_phrases", ""),
                 "base_hashtags": cfg.get("base_hashtags", ""),
+                "cast": remote.get("cast") or cfg.get("cast") or [],
+                "cast_rules": remote.get("cast_rules") or cfg.get("cast_rules") or [],
             },
         )
 
