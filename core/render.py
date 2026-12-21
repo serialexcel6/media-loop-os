@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 import json
+import re
 import os
 import math
 import random
@@ -716,6 +717,32 @@ def _pick_best_music_offset(bg_music: Path, target_duration: float) -> float:
         return 0.0
 
 
+def _resolve_cue_ms(at_spec: Any, total_dur: float, scene_count: int) -> int:
+    """Maps semantic cue timing ('hook', 'scene_2', 'climax', 'ending', or seconds) to milliseconds."""
+    if isinstance(at_spec, (int, float)):
+        sec = max(0.08, min(total_dur - 0.5, float(at_spec)))
+        return int(sec * 1000)
+    key = str(at_spec or "hook").strip().lower()
+    if key == "hook":
+        return 80
+    if key == "climax":
+        return int(max(1.0, min(total_dur - 1.5, total_dur * 0.62)) * 1000)
+    if key == "ending":
+        return int(max(1.0, total_dur - 2.2) * 1000)
+    m = re.search(r"scene[_\s-]*(\d+)", key)
+    if m:
+        idx = max(1, int(m.group(1)))
+        sc = max(3, scene_count or 6)
+        sec = ((idx - 1) / float(sc)) * total_dur
+        sec = max(0.08, min(total_dur - 1.0, sec))
+        return int(sec * 1000)
+    try:
+        sec = max(0.08, min(total_dur - 0.5, float(key)))
+        return int(sec * 1000)
+    except Exception:
+        return 80
+
+
 def mix_background_music(
     clean_mp4: Path,
     bg_music: Path,
@@ -726,48 +753,128 @@ def mix_background_music(
     sfx_hook: Path | None = None,
     sfx_whoosh: Path | None = None,
     scene_count: int = 0,
+    sound_design: dict[str, Any] | None = None,
+    sfx_files: dict[str, Path] | None = None,
 ) -> Path:
-    """Remuxes video (-c:v copy, <1s) with smart music segment selection, loudness normalization, ducking & optional SFX."""
+    """Remuxes video (-c:v copy, <1s) with smart music segment selection, AI Sound Design (3rd ambient layer or music replacement + timed SFX cues), loudness normalization & voice ducking."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.2)
     vol = music_volume if music_volume is not None else 0.10
     vol = max(0.01, min(0.80, float(vol)))
-    start_sec = _pick_best_music_offset(bg_music, total_dur)
+
+    sd = sound_design if isinstance(sound_design, dict) else {}
+    smap = sfx_files if isinstance(sfx_files, dict) else {}
+
+    ambient_name = str(sd.get("ambient_bed") or "").strip()
+    ambient_path = smap.get(ambient_name) if ambient_name else None
+    if ambient_path and not ambient_path.is_file():
+        ambient_path = None
+    ambient_mode = str(sd.get("ambient_mode") or "layer").strip().lower()
+    if ambient_mode not in ("layer", "replace_music"):
+        ambient_mode = "layer"
+    try:
+        amb_vol_pct = float(sd.get("ambient_volume_pct") or 12)
+    except Exception:
+        amb_vol_pct = 12.0
+    amb_vol = max(0.04, min(0.26, amb_vol_pct / 100.0))
+
+    # If AI chose replace_music and ambient_bed exists, swap the main background input to ambient_path
+    effective_bg = bg_music
+    effective_vol = vol
+    use_third_layer_ambient = False
+    if not music_only and ambient_path:
+        if ambient_mode == "replace_music":
+            effective_bg = ambient_path
+            effective_vol = max(0.08, min(0.24, amb_vol * 1.15))
+        else:
+            use_third_layer_ambient = True
+
+    start_sec = _pick_best_music_offset(effective_bg, total_dur)
     trim_expr = f"atrim=start={start_sec:.2f}:duration={total_dur:.2f},asetpts=PTS-STARTPTS"
 
     extra_inputs: list[str] = []
     sfx_chains: list[str] = []
     sfx_labels: list[str] = []
     next_idx = 2
+    amb_idx: int | None = None
+
     if not music_only:
-        if sfx_hook and sfx_hook.is_file():
-            extra_inputs.extend(["-i", str(sfx_hook)])
-            sfx_chains.append(f"[{next_idx}:a]atrim=0:1.6,asetpts=PTS-STARTPTS,volume=0.28,adelay=80|80[sfx_h]")
-            sfx_labels.append("[sfx_h]")
+        if use_third_layer_ambient and ambient_path:
+            extra_inputs.extend(["-stream_loop", "-1", "-i", str(ambient_path)])
+            amb_idx = next_idx
             next_idx += 1
-        if sfx_whoosh and sfx_whoosh.is_file() and scene_count >= 3 and total_dur >= 12.0:
-            step = total_dur / float(scene_count)
-            cut_ms = [int(step * k * 1000) for k in range(1, min(scene_count, 4)) if 1.5 < step * k < total_dur - 1.5]
-            for wi, ms in enumerate(cut_ms[:3]):
-                extra_inputs.extend(["-i", str(sfx_whoosh)])
-                sfx_chains.append(f"[{next_idx}:a]atrim=0:1.2,asetpts=PTS-STARTPTS,volume=0.16,adelay={ms}|{ms}[sfx_w{wi}]")
-                sfx_labels.append(f"[sfx_w{wi}]")
+
+        cues = sd.get("sfx_cues") if isinstance(sd.get("sfx_cues"), list) else []
+        added_ai_cues = 0
+        for ci, cue in enumerate(cues[:3]):
+            if not isinstance(cue, dict):
+                continue
+            cname = str(cue.get("file") or "").strip()
+            cpath = smap.get(cname) if cname else None
+            if not (cpath and cpath.is_file()):
+                continue
+            try:
+                cdur = max(0.4, min(3.0, float(cue.get("duration_sec") or 1.4)))
+            except Exception:
+                cdur = 1.4
+            ms = _resolve_cue_ms(cue.get("at"), total_dur, scene_count)
+            fade_st = max(0.1, cdur - 0.25)
+            c_vol = 0.24 if str(cue.get("at") or "").lower() == "hook" else 0.18
+            extra_inputs.extend(["-i", str(cpath)])
+            sfx_chains.append(
+                f"[{next_idx}:a]atrim=0:{cdur:.2f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_st:.2f}:d=0.25,"
+                f"volume={c_vol:.2f},adelay={ms}|{ms}[sfx_ai{ci}]"
+            )
+            sfx_labels.append(f"[sfx_ai{ci}]")
+            next_idx += 1
+            added_ai_cues += 1
+
+        # Backward-compatible hook/whoosh fallback when script has no AI sfx_cues
+        if added_ai_cues == 0:
+            if sfx_hook and sfx_hook.is_file():
+                extra_inputs.extend(["-i", str(sfx_hook)])
+                sfx_chains.append(f"[{next_idx}:a]atrim=0:1.6,asetpts=PTS-STARTPTS,volume=0.28,adelay=80|80[sfx_h]")
+                sfx_labels.append("[sfx_h]")
                 next_idx += 1
+            if sfx_whoosh and sfx_whoosh.is_file() and scene_count >= 3 and total_dur >= 12.0:
+                step = total_dur / float(scene_count)
+                cut_ms = [int(step * k * 1000) for k in range(1, min(scene_count, 4)) if 1.5 < step * k < total_dur - 1.5]
+                for wi, ms in enumerate(cut_ms[:3]):
+                    extra_inputs.extend(["-i", str(sfx_whoosh)])
+                    sfx_chains.append(f"[{next_idx}:a]atrim=0:1.2,asetpts=PTS-STARTPTS,volume=0.16,adelay={ms}|{ms}[sfx_w{wi}]")
+                    sfx_labels.append(f"[sfx_w{wi}]")
+                    next_idx += 1
 
     if music_only:
         filter_complex = (
             f"[1:a]{trim_expr},loudnorm=I=-16:TP=-2:LRA=11,"
-            f"volume={vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2,"
+            f"volume={effective_vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2,"
             f"alimiter=limit=0.95[aout]"
         )
     else:
-        mix_inputs = ["[voice_main]", "[bg_ducked]"] + sfx_labels
+        if amb_idx is not None:
+            amb_start = _pick_best_music_offset(ambient_path, total_dur) if ambient_path else 0.0
+            amb_trim = f"atrim=start={amb_start:.2f}:duration={total_dur:.2f},asetpts=PTS-STARTPTS"
+            voice_split = "[0:a]asplit=3[voice_main][voice_sc][voice_sc2];"
+            amb_chain = (
+                f"[{amb_idx}:a]{amb_trim},loudnorm=I=-18:TP=-2:LRA=11,"
+                f"volume={amb_vol:.3f},afade=t=in:st=0:d=1.0,afade=t=out:st={fade_out_start:.2f}:d=1.2[amb_pre];"
+                f"[amb_pre][voice_sc2]sidechaincompress=threshold=0.04:ratio=2.5:attack=25:release=350[amb_ducked];"
+            )
+            mix_inputs = ["[voice_main]", "[bg_ducked]", "[amb_ducked]"] + sfx_labels
+        else:
+            voice_split = "[0:a]asplit=2[voice_main][voice_sc];"
+            amb_chain = ""
+            mix_inputs = ["[voice_main]", "[bg_ducked]"] + sfx_labels
+
         sfx_prefix = (";".join(sfx_chains) + ";") if sfx_chains else ""
         filter_complex = (
-            f"[0:a]asplit=2[voice_main][voice_sc];"
+            f"{voice_split}"
             f"[1:a]{trim_expr},loudnorm=I=-16:TP=-2:LRA=11,"
-            f"volume={vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2[bg_pre];"
+            f"volume={effective_vol:.3f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_start:.2f}:d=1.2[bg_pre];"
             f"[bg_pre][voice_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=20:release=320[bg_ducked];"
+            f"{amb_chain}"
             f"{sfx_prefix}"
             f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2:normalize=0,"
             f"alimiter=limit=0.95[aout]"
@@ -781,7 +888,7 @@ def mix_background_music(
         "-stream_loop",
         "-1",
         "-i",
-        str(bg_music),
+        str(effective_bg),
         *extra_inputs,
         "-filter_complex",
         filter_complex,
@@ -895,6 +1002,8 @@ def render_hybrid_videos(
     sfx_hook: Path | None = None,
     sfx_whoosh: Path | None = None,
     t5_cinema_mode: bool = False,
+    sound_design: dict[str, Any] | None = None,
+    sfx_files: dict[str, Path] | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -916,11 +1025,19 @@ def render_hybrid_videos(
     else:
         bg_path, track_name = pick_background_music(repo_root, mood)
 
-    if bg_path:
+    effective_sd = sound_design if isinstance(sound_design, dict) else (script.get("sound_design") if isinstance(script.get("sound_design"), dict) else None)
+    amb_fallback = None
+    if not bg_path and effective_sd and sfx_files:
+        amb_name = str(effective_sd.get("ambient_bed") or "").strip()
+        if amb_name and amb_name in sfx_files and sfx_files[amb_name].is_file():
+            amb_fallback = sfx_files[amb_name]
+            track_name = amb_fallback.stem
+
+    if bg_path or amb_fallback:
         try:
             mix_background_music(
                 output_clean_mp4,
-                bg_path,
+                bg_path or amb_fallback,  # type: ignore[arg-type]
                 output_music_mp4,
                 duration,
                 music_only=False,
@@ -928,15 +1045,19 @@ def render_hybrid_videos(
                 sfx_hook=sfx_hook,
                 sfx_whoosh=sfx_whoosh,
                 scene_count=len(scene_images or []),
+                sound_design=effective_sd,
+                sfx_files=sfx_files,
             )
         except Exception as exc:
-            print(f"[render] SFX mix fallback to standard music: {exc}", flush=True)
-            mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=False, music_volume=music_volume)
+            print(f"[render] SFX/Sound-Design mix fallback to standard music: {exc}", flush=True)
+            mix_background_music(output_clean_mp4, bg_path or amb_fallback, output_music_mp4, duration, music_only=False, music_volume=music_volume)  # type: ignore[arg-type]
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["subtitle_method"] = qa_clean["subtitle_method"]
         qa["subtitle_chunks"] = qa_clean["subtitle_chunks"]
         qa["music_track"] = track_name
         qa["music_mood"] = mood
+        if effective_sd and sfx_files:
+            qa["sound_design"] = effective_sd
     else:
         shutil.copy2(output_clean_mp4, output_music_mp4)
         qa = dict(qa_clean)

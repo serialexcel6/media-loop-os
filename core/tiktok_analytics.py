@@ -114,7 +114,7 @@ def sync_tiktok_display_api(brand_slug: str, max_pages: int = 5) -> dict[str, An
                 if create_ts
                 else None
             )
-            title = str(item.get("title") or item.get("video_description") or "").strip()
+            title = _fix_mojibake(str(item.get("title") or item.get("video_description") or "").strip())
             videos.append(
                 {
                     "platform": "tiktok",
@@ -157,6 +157,20 @@ def sync_tiktok_display_api(brand_slug: str, max_pages: int = 5) -> dict[str, An
 
 
 # ---------------- Layer 2: Drive Inbox Bulk Ingestion (TikTok Studio .zip & .csv) ----------------
+
+
+def _fix_mojibake(text: str) -> str:
+    """Repairs double-encoded UTF-8 emoji/symbols (e.g. TikTok 'ð\x9f§\xa0' -> '🧠') without altering valid Cyrillic."""
+    s = str(text or "")
+    if not s:
+        return s
+    def _repair_match(m: re.Match[str]) -> str:
+        chunk = m.group(0)
+        try:
+            return chunk.encode("latin-1").decode("utf-8")
+        except Exception:
+            return chunk
+    return re.sub(r"[\xc2-\xf4][\x80-\xbf]{1,3}", _repair_match, s)
 
 
 def _normalize_title(raw: str) -> str:
@@ -590,7 +604,7 @@ def ingest_drive_analytics_inbox(
                         if v:
                             audience_profile[k] = v
                 elif ext in CSV_EXTS:
-                    raw_text = local_path.read_text(encoding="utf-8-sig", errors="replace")
+                    raw_text = _fix_mojibake(local_path.read_text(encoding="utf-8-sig", errors="replace"))
                     c_vids, c_aud = parse_tiktok_csv_text(raw_text, existing_videos, filename_hint=fname)
                     csv_tables += 1
                     for v in c_vids:

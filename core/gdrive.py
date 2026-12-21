@@ -776,6 +776,71 @@ def move_file_to_folder(access_token: str, file_id: str, src_folder_id: str, dst
         return json.loads(resp.read().decode("utf-8"))
 
 
+def list_drive_sfx_catalog(
+    access_token: str,
+    brand_slug: str,
+) -> list[dict[str, str]]:
+    """Ensures 04-MUSIC/sfx/ exists and returns all available audio files as [{"id", "name"}] for AI sound design."""
+    try:
+        tree = ensure_project_tree(access_token, brand_slug)
+        sfx_folder_id = ensure_folder(access_token, "sfx", parent_id=tree["music_root"])
+        files = list_files_in_folder(access_token, sfx_folder_id)
+        return [
+            {"id": str(f.get("id", "")), "name": str(f.get("name", "")).strip()}
+            for f in files
+            if (
+                str(f.get("name", "")).lower().endswith(AUDIO_EXTS)
+                or str(f.get("mimeType", "")).startswith("audio/")
+            )
+            and f.get("id")
+            and f.get("name")
+        ]
+    except Exception as exc:
+        print(f"[gdrive] SFX catalog warning (continuing without catalog): {exc}", flush=True)
+        return []
+
+
+def download_drive_sfx_by_names(
+    access_token: str,
+    brand_slug: str,
+    filenames: list[str],
+    dest_dir: Path,
+) -> dict[str, Path]:
+    """Downloads only the exact SFX/ambience files selected by AI sound_design (avoids downloading unused large ambient beds)."""
+    wanted = [str(n or "").strip() for n in filenames if str(n or "").strip()]
+    if not wanted:
+        return {}
+    out: dict[str, Path] = {}
+    try:
+        catalog = list_drive_sfx_catalog(access_token, brand_slug)
+        if not catalog:
+            return out
+        by_lower = {c["name"].lower(): c for c in catalog}
+        by_stem = {Path(c["name"]).stem.lower(): c for c in catalog}
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        downloaded_ids: dict[str, Path] = {}
+        for req_name in wanted:
+            key = req_name.lower()
+            match = by_lower.get(key) or by_stem.get(Path(req_name).stem.lower())
+            if not match:
+                continue
+            fid = match["id"]
+            if fid in downloaded_ids:
+                out[req_name] = downloaded_ids[fid]
+                out[match["name"]] = downloaded_ids[fid]
+                continue
+            safe_name = Path(match["name"]).name
+            local_path = dest_dir / safe_name
+            download_file(access_token, fid, local_path)
+            downloaded_ids[fid] = local_path
+            out[req_name] = local_path
+            out[match["name"]] = local_path
+            print(f"[gdrive] Downloaded AI-selected SFX/ambience: {match['name']}", flush=True)
+    except Exception as exc:
+        print(f"[gdrive] Selective SFX download warning (continuing): {exc}", flush=True)
+    return out
+
+
 def download_drive_sfx(
     access_token: str,
     brand_slug: str,

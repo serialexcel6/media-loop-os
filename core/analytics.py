@@ -306,6 +306,20 @@ def _push_analytics_to_worker(payload: dict[str, Any]) -> dict[str, Any] | None:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _fix_mojibake(text: str) -> str:
+    """Repairs double-encoded UTF-8 emoji/symbols (e.g. TikTok 'ð\x9f§\xa0' -> '🧠') without altering valid Cyrillic."""
+    s = str(text or "")
+    if not s:
+        return s
+    def _repair_match(m: re.Match[str]) -> str:
+        chunk = m.group(0)
+        try:
+            return chunk.encode("latin-1").decode("utf-8")
+        except Exception:
+            return chunk
+    return re.sub(r"[\xc2-\xf4][\x80-\xbf]{1,3}", _repair_match, s)
+
+
 def build_self_learning_markdown(
     brand_slug: str,
     today: str,
@@ -354,14 +368,14 @@ def build_self_learning_markdown(
             deep.append(f"saves={v['saves']}")
         deep_str = f" | {', '.join(deep)}" if deep else ""
         lines.append(
-            f"{i}. **[{v.get('platform', 'yt')}] {v.get('title', '')}** — {views} views, {v.get('likes', 0)} likes "
+            f"{i}. **[{v.get('platform', 'yt')}] {_fix_mojibake(v.get('title', ''))}** — {views} views, {v.get('likes', 0)} likes "
             f"({eng}% eng, {v.get('duration_sec', 0)}s{deep_str})"
         )
     if len(sorted_vids) > 12:
         lines.extend(["", "## Lower Performers (Angles/Formats to Rethink)"])
         for v in sorted_vids[-5:]:
             lines.append(
-                f"- [{v.get('platform', 'yt')}] {v.get('title', '')} — {v.get('views', 0)} views, {v.get('likes', 0)} likes"
+                f"- [{v.get('platform', 'yt')}] {_fix_mojibake(v.get('title', ''))} — {v.get('views', 0)} views, {v.get('likes', 0)} likes"
             )
     if audience_profile:
         lines.extend(["", "## Audience Profile"])

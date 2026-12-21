@@ -65,7 +65,7 @@ export function formatSignalCardHtml(jobId, brand, signal, idx, total) {
 export async function getRecentTopicTitles(env, brand, limit = 30) {
   try {
     const rows = await env.DB.prepare(
-      `SELECT topic, script_json FROM jobs WHERE brand_slug = ? AND status != 'skipped' ORDER BY created_at DESC LIMIT ?`
+      `SELECT topic, script_json FROM jobs WHERE brand_slug = ? AND status NOT IN ('skipped', 'archived', 'signal_pitch') ORDER BY created_at DESC LIMIT ?`
     ).bind(brand, limit).all();
     const seen = new Set();
     for (const r of rows?.results || []) {

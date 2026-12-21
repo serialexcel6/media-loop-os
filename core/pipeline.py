@@ -27,6 +27,8 @@ from core.brand_loader import load_brand
 from core.brain import generate_script
 from core.gdrive import (
     download_drive_sfx,
+    download_drive_sfx_by_names,
+    list_drive_sfx_catalog,
     download_file,
     download_folder_media,
     download_flow_inbox_audio,
@@ -741,7 +743,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     script_json_path = out_dir / "script.json"
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    sfx_map = download_drive_sfx(g_token, brand_slug, out_dir / "sfx") if g_token else {"hook": None, "whoosh": None}
+    sfx_map, sfx_files = _prepare_sound_design_assets(g_token, brand_slug, script, out_dir / "sfx")
     qa_info, output_clean_mp4, _ = render_hybrid_videos(
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
@@ -758,6 +760,8 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         music_volume=vol_pct / 100.0,
         sfx_hook=sfx_map.get("hook"),
         sfx_whoosh=sfx_map.get("whoosh"),
+        sound_design=script.get("sound_design") if isinstance(script.get("sound_design"), dict) else None,
+        sfx_files=sfx_files,
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
@@ -967,9 +971,43 @@ def _ensure_full_script(
         raise RuntimeError("Missing required environment variable: GEMINI_API_KEY")
 
     approved_pitch = existing_script if existing_script else None
-    script = generate_script(gemini_key, brand, topic or brand.display_name or "featured topic", approved_pitch=approved_pitch, tier=tier)
+    sfx_catalog: list[str] = []
+    if not dry_run:
+        try:
+            g_tok_sfx = get_google_access_token()
+            if g_tok_sfx:
+                sfx_catalog = [f["name"] for f in list_drive_sfx_catalog(g_tok_sfx, brand.slug) if f.get("name")]
+                if sfx_catalog:
+                    print(f"[pipeline] Loaded {len(sfx_catalog)} SFX/ambience assets for AI Sound Design: {sfx_catalog}", flush=True)
+        except Exception as exc:
+            print(f"[pipeline] SFX catalog lookup skipped: {exc}", flush=True)
+    script = generate_script(gemini_key, brand, topic or brand.display_name or "featured topic", approved_pitch=approved_pitch, tier=tier, sfx_catalog=sfx_catalog)
     script = critique_and_refine_script(gemini_key, script, brand, tier=tier)
     return script, topic or str(script.get("title") or brand.display_name or "featured topic"), None, 0.0
+
+
+def _prepare_sound_design_assets(
+    g_token: str,
+    brand_slug: str,
+    script: dict[str, Any],
+    dest_dir: Path,
+) -> tuple[dict[str, Path | None], dict[str, Path]]:
+    """Downloads AI-selected sound_design assets from 04-MUSIC/sfx/ (or falls back to classic hook/whoosh SFX)."""
+    if not g_token:
+        return {"hook": None, "whoosh": None}, {}
+    sd = script.get("sound_design") if isinstance(script.get("sound_design"), dict) else {}
+    wanted: list[str] = []
+    amb = str(sd.get("ambient_bed") or "").strip()
+    if amb:
+        wanted.append(amb)
+    for cue in (sd.get("sfx_cues") or [])[:3]:
+        if isinstance(cue, dict) and str(cue.get("file") or "").strip():
+            wanted.append(str(cue["file"]).strip())
+    sfx_files: dict[str, Path] = {}
+    if wanted:
+        sfx_files = download_drive_sfx_by_names(g_token, brand_slug, wanted, dest_dir)
+    sfx_map = {"hook": None, "whoosh": None} if sfx_files else download_drive_sfx(g_token, brand_slug, dest_dir)
+    return sfx_map, sfx_files
 
 
 def main() -> int:
@@ -1261,7 +1299,11 @@ def main() -> int:
     readable_name = make_readable_basename(str(script.get("title", "")), job_id)
     output_mp4 = out_dir / f"{readable_name}.mp4"
     output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
-    sfx_map = download_drive_sfx(g_token, brand.slug, out_dir / "sfx") if (g_token and not args.dry_run) else {"hook": None, "whoosh": None}
+    sfx_map, sfx_files = (
+        _prepare_sound_design_assets(g_token, brand.slug, script, out_dir / "sfx")
+        if (g_token and not args.dry_run)
+        else ({"hook": None, "whoosh": None}, {})
+    )
     qa_info, output_clean_mp4, _ = render_hybrid_videos(
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
@@ -1278,6 +1320,8 @@ def main() -> int:
         sfx_hook=sfx_map.get("hook"),
         sfx_whoosh=sfx_map.get("whoosh"),
         t5_cinema_mode=(tier == "t5"),
+        sound_design=script.get("sound_design") if isinstance(script.get("sound_design"), dict) else None,
+        sfx_files=sfx_files,
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier

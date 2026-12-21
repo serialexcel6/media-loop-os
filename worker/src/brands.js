@@ -147,7 +147,7 @@ export async function handleBrandCommand(env, chatId, trimmed) {
 
   const lines = [
     `🎛 <b>Активный канал:</b> ${escapeHtml(profile.display_name)} (<code>${escapeHtml(profile.slug)}</code>)`,
-    `🌐 Язык: <code>${escapeHtml(profile.language_name)}</code> | 🎙 Голоса: <code>Авто-кастинг (6 голосов, резерв: ${escapeHtml(profile.default_voice)})</code>`,
+    `🌐 Язык: <code>${escapeHtml(profile.language_name)}</code> | 🎙 Голоса: <code>Авто-кастинг (7 голосов, резерв: ${escapeHtml(profile.default_voice)})</code>`,
     `🎯 Ниша: ${escapeHtml(profile.niche.slice(0, 140))}`,
     syncLine,
   ];
@@ -201,7 +201,7 @@ export async function handleBrandCallback(env, chatId, cb, action, arg) {
     await sendText(
       token,
       chatId,
-      `✅ Активный канал переключён: ${profile.display_name} (${profile.slug})\n🌐 Язык: ${profile.language_name} | 🎙 Голоса: Авто-кастинг (6 голосов, резерв: ${profile.default_voice})`
+      `✅ Активный канал переключён: ${profile.display_name} (${profile.slug})\n🌐 Язык: ${profile.language_name} | 🎙 Голоса: Авто-кастинг (7 голосов, резерв: ${profile.default_voice})`
     );
     return true;
   }

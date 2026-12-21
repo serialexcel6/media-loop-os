@@ -98,12 +98,38 @@ def _parse_json_response(raw_text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
+def _build_sfx_prompt_block(sfx_catalog: list[str] | None) -> tuple[str, str]:
+    """Returns (prompt_section, json_schema_snippet) for brand-agnostic AI Sound Design from 04-MUSIC/sfx/."""
+    names = [str(n).strip() for n in (sfx_catalog or []) if str(n).strip()]
+    if not names:
+        return "", ""
+    listed = ", ".join(f'"{n}"' for n in names[:30])
+    section = (
+        f"\nAVAILABLE SOUND & AMBIENCE LIBRARY (`04-MUSIC/sfx/`): [{listed}]\n"
+        "AI SOUND DESIGN RULES (OPTIONAL — USE ONLY WHEN IT GENUINELY SERVES THE STORY/SCENE):\n"
+        "- Pick filenames STRICTLY VERBATIM from the library above (NEVER invent filenames).\n"
+        "- `ambient_bed`: Pick an atmospheric track (e.g., storm, rain, wind, static) ONLY if the story setting or mood truly benefits from it. Leave empty string if clean music fits better.\n"
+        "- `ambient_mode`: Use `layer` to blend it softly as a 3rd atmospheric layer under voice + music, OR `replace_music` to replace background music completely with raw atmosphere when weather/ambience hits harder.\n"
+        "- `sfx_cues`: 0 to 3 sharp, motivated sound cues timed to `hook`, `scene_2`, `scene_3`, `climax`, or `ending` (e.g., a lighter/finger flick on a turn, radio static on a glitch, thunderclap on a dark reveal). Never spam unrelated sounds.\n"
+    )
+    schema = (
+        '  "sound_design": {\n'
+        '    "ambient_bed": "Exact filename from library or empty string",\n'
+        '    "ambient_mode": "layer | replace_music",\n'
+        '    "ambient_volume_pct": 12,\n'
+        '    "sfx_cues": [{"file": "Exact filename from library", "at": "hook | scene_2 | climax | ending", "duration_sec": 1.2}]\n'
+        '  },\n'
+    )
+    return section, schema
+
+
 def build_script_prompt(
     brand: BrandKnowledge,
     topic: str,
     trend_brief: str,
     approved_pitch: dict[str, Any] | None = None,
     tier: str = "t3",
+    sfx_catalog: list[str] | None = None,
 ) -> str:
     directives = getattr(brand, "council_directives", None) or []
     council_section = (
@@ -125,6 +151,7 @@ def build_script_prompt(
             f"{json.dumps(approved_pitch, ensure_ascii=False)}\n"
         )
 
+    sfx_section, sfx_schema = _build_sfx_prompt_block(sfx_catalog)
     return f"""You are The Brain of MediaLoop OS.
 Generate a complete, research-grounded vertical content package (for T1 static card, T2 carousel, T3 auto-video, and T5 Google Flow studio) strictly in content language `{brand.language}` based ONLY on the brand Knowledge Layer below, the topic, and the live research brief.
 
@@ -132,7 +159,7 @@ TOPIC: {topic}
 
 BRAND KNOWLEDGE LAYER:
 {brand.as_prompt_context()}
-{trend_section}{pitch_lock}
+{trend_section}{pitch_lock}{sfx_section}
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
@@ -164,8 +191,8 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences weaving real high-intent search keywords smoothly into readable prose)",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
-  "voice_cast": {{
-    "voice_name": "Algenib | Orus | Enceladus | Kore | Gacrux | Despina",
+{sfx_schema}  "voice_cast": {{
+    "voice_name": "Algenib | Orus | Enceladus | Algieba | Kore | Gacrux | Despina",
     "gender": "male | female",
     "voice_style": "English delivery direction tailored to THIS topic: crisp, confident, slightly brisk modern Shorts pace with tight natural pauses (NEVER slow, overly dramatic, or drawn-out)"
   }},
@@ -202,6 +229,7 @@ def build_t5_cinema_prompt(
     topic: str,
     trend_brief: str,
     approved_pitch: dict[str, Any] | None = None,
+    sfx_catalog: list[str] | None = None,
 ) -> str:
     """Pass 1 of T5 Cinema Production (0:45-1:30): Lead Showrunner + Screenwriter + Production Designer."""
     trend_section = (
@@ -236,6 +264,7 @@ def build_t5_cinema_prompt(
     else:
         cast_directive = ""
 
+    sfx_section, sfx_schema = _build_sfx_prompt_block(sfx_catalog)
     return f"""You are the Lead Showrunner, Screenwriter, and Production Designer of MediaLoop OS (T5 Flagship Vertical Mini-Film — Pass 1: Beat Sheet & Lookbook).
 Create an absorbing, watch-to-the-end 50–85 second vertical mini-film script strictly in content language `{brand.language}` (0:45 to 1:30 spoken — rich, cinematic, zero filler, zero repetition).
 Do NOT write camera/shot prompts yet — a dedicated Director of Photography & Editor will build the Shot List and Cut Sheet in Pass 2. Spend 100% of your craft on deep human storytelling, real verifiable insights, emotional recognition, pacing, and cinematic visual continuity.{cast_directive}
@@ -244,7 +273,7 @@ TOPIC: {topic}
 
 BRAND KNOWLEDGE LAYER:
 {brand.as_prompt_context()}
-{trend_section}{pitch_lock}
+{trend_section}{pitch_lock}{sfx_section}
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
@@ -275,7 +304,7 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences)",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
-  "voice_cast": {{
+{sfx_schema}  "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Algieba | Kore | Gacrux | Despina",
     "gender": "male | female",
     "voice_style": "English delivery direction tailored from scratch to THIS story (exact pace, deliberate pauses, intimacy, emotional arc from opening tension to grounded resolution)"
@@ -399,6 +428,7 @@ def generate_script(
     topic: str,
     approved_pitch: dict[str, Any] | None = None,
     tier: str = "t3",
+    sfx_catalog: list[str] | None = None,
 ) -> dict[str, Any]:
     models = discover_text_models(api_key)
     trend_brief = ""
@@ -406,9 +436,9 @@ def generate_script(
         trend_brief = research_trends_and_music(api_key, models[0], topic, brand.language)
 
     if tier == "t5":
-        prompt = build_t5_cinema_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch)
+        prompt = build_t5_cinema_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, sfx_catalog=sfx_catalog)
     else:
-        prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier)
+        prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier, sfx_catalog=sfx_catalog)
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
