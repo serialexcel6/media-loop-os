@@ -9,6 +9,11 @@
 - **Compact T5 Telegram Kit (`core/telegram_handoff.py`):** Adds 1-screen `01–12` shot cheat sheet with exact `cast_refs` badges, hides redundant `motion_prompt` blocks on photo-only shots in Telegram (kept in `DIRECTOR_SHOT_LIST.txt`), adds iPhone one-by-one upload tip.
 - **T5 Critic & Music Priority (`core/critic.py`, `core/pipeline.py`):** Removes T3/T4 close-up AI-face penalty for `T5` (judges natural acting & artifact-free quality instead); T5 assembly checks `05-FLOW-INBOX/<job_id>/*.mp3|wav` -> `04-MUSIC/t5/` -> `04-MUSIC/<mood>/`.
 
+## Stage 5.2.0 — Manual Publish Mode & 5-Minute Calendar Reminders
+- `worker/src/reports.js` & `worker/src/index.js`: Added 3rd option `🛑 Отключить автопостинг (Вручную)` (`manual`) to `📺 Режим YouTube` alongside `Unlisted` and `Public`, keeping all YouTube API code intact; updated `/health` stage to `5.2.0`.
+- `worker/src/vault.js`: When YouTube and/or TikTok are in `manual` mode, the 5-minute cron sends a ready-to-copy Telegram reminder 5 minutes before the scheduled slot (title with `#shorts`, descriptions, hashtags, Drive link, plus `✅ Я опубликовал` and `⏳ +1 час` buttons) and skips API auto-publishing when both platforms are manual.
+- `core/publish.py`: Respects `youtube_privacy == "manual"` during `only == "all"` publish runs so YouTube Data API is never called when auto-posting is disabled.
+
 ## Stage 5.1.1 — T5 Subtitle Sync Validator & Face-Safe Placement
 - `core/subtitles.py`: Added strict `_validate_alignment()` guard across both Whisper and Gemini Audio layers (rejects false dead gaps over voiced speech, compressed `<0.085s` word bursts, tail overflow, and >15% pacing drift, falling back cleanly to FFmpeg speech-aligned timings). Added time-bounded anchor filtering in `_snap_to_narration()` and cleaned up Gemini Audio model list.
 - `core/render.py`: Moved `T5CenterHero` from vertical center (`Alignment=5`, overlapping actor eyes/faces on close-ups) to cinema lower-third (`Alignment=2, MarginV=520, Fontsize=74`), fixed `\fad` escape bug in `BrandMark`, and widened smooth Veo `setpts` stretch cap from `1.45x` to `1.55x`.

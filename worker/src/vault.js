@@ -13,6 +13,7 @@ import {
   tgApi,
 } from "./telegram.js";
 import { getScheduledJobsForBrand, pickBestSlotForJob, resolveBrandScheduleConfig, toUtcIsoFromLocal } from "./queue.js";
+import { getTikTokPublishMode, getYoutubePrivacy } from "./reports.js";
 
 export async function sendIdeasList(env, chatId) {
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -258,19 +259,94 @@ export async function sendTrashList(env, chatId) {
   }
 }
 
+async function sendManualPublishReminder(env, j, meta, manualTargets) {
+  let script = {};
+  try { script = JSON.parse(j.script_json || "{}"); } catch {}
+  const tier = String(meta.tier || "t4").toUpperCase();
+  const title = String(script.title || j.topic || j.job_id).trim();
+  const ytTitleRaw = String(script.youtube_title || title).trim();
+  const ytTitle = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
+  const ytDesc = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
+  const ttCap = String(script.tiktok_seo_caption || script.caption || "").trim();
+  const tagsArr = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags : (Array.isArray(script.hashtags) ? script.hashtags : []);
+  const ttTags = tagsArr.slice(0, 5).join(" ").trim();
+  const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+  const whenStr = meta.scheduled_utc ? formatKyivFromIso(meta.scheduled_utc) : "сейчас";
+
+  const lines = [
+    `⏰ <b>Через 5 минут публикация (${escapeHtml(whenStr)})!</b>`,
+    `🎬 <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>`,
+    `📌 <b>Куда выложить вручную:</b> ${escapeHtml(manualTargets.join(", "))}`,
+  ];
+  if (driveUrl) {
+    lines.push(`📂 <b>Видео на Google Диске:</b> <a href="${escapeHtml(driveUrl)}">Открыть файл</a>`);
+  }
+  if (manualTargets.some((x) => x.includes("YouTube"))) {
+    lines.push("", `📺 <b>YouTube заголовок (тап — скопировать):</b>`, `<code>${escapeHtml(ytTitle)}</code>`);
+    if (ytDesc) {
+      lines.push(`📝 <b>YouTube описание:</b>`, `<code>${escapeHtml(ytDesc.slice(0, 700))}</code>`);
+    }
+  }
+  if (manualTargets.some((x) => x.includes("TikTok"))) {
+    const ttFull = [ttCap, ttTags].filter(Boolean).join("\n").trim();
+    if (ttFull) {
+      lines.push("", `🎵 <b>TikTok / Reels подпись (тап — скопировать):</b>`, `<code>${escapeHtml(ttFull.slice(0, 700))}</code>`);
+    }
+  }
+
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: String(env.TELEGRAM_CHAT_ID),
+    text: lines.join("\n"),
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    reply_markup: {
+      inline_keyboard: [[
+        { text: "✅ Я опубликовал", callback_data: `vault_manual_done:${j.job_id}` },
+        { text: "⏳ +1 час", callback_data: `vault_snooze_1h:${j.job_id}` },
+      ]],
+    },
+  });
+}
+
 export async function runScheduledPublications(env) {
   const rows = await env.DB.prepare(
     `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC LIMIT 10`
   ).all();
   const list = rows?.results || [];
+  if (!list.length) return;
+
+  const ytMode = await getYoutubePrivacy(env);
+  const ttMode = await getTikTokPublishMode(env);
+  const ytManual = ytMode === "manual";
+  const ttManual = ttMode === "manual";
+  const manualTargets = [];
+  if (ytManual) manualTargets.push("YouTube Shorts");
+  if (ttManual) manualTargets.push("TikTok / Reels");
+
   const nowMs = Date.now();
   for (const j of list) {
     let meta = {};
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
     if (!meta.scheduled_utc) continue;
     const targetMs = Date.parse(meta.scheduled_utc);
+    if (Number.isNaN(targetMs)) continue;
+
+    // 5-minute pre-publish reminder whenever manual mode is active on YouTube and/or TikTok
+    if (manualTargets.length > 0 && !meta.manual_reminder_sent && targetMs <= nowMs + 5 * 60_000 + 30_000) {
+      await sendManualPublishReminder(env, j, meta, manualTargets);
+      meta.manual_reminder_sent = true;
+      await env.DB.prepare(
+        `UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+      ).bind(JSON.stringify(meta), j.job_id).run();
+    }
+
+    // If BOTH YouTube and TikTok auto-posting are disabled, never trigger API auto-publish workflow
+    if (ytManual && ttManual) {
+      continue;
+    }
+
     // +60s grace buffer prevents Cloudflare cron jitter (e.g. 19:29:59.9) from skipping an exact-minute slot
-    if (Number.isNaN(targetMs) || targetMs > nowMs + 60_000) continue;
+    if (targetMs > nowMs + 60_000) continue;
 
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: j.job_id,
@@ -321,6 +397,7 @@ export async function handleScheduleCommand(env, chatId, trimmed) {
   let meta = {};
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
   meta.scheduled_utc = new Date(utcMs).toISOString();
+  delete meta.manual_reminder_sent;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
   ).bind(JSON.stringify(meta), targetJobId).run();
@@ -378,6 +455,7 @@ export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
   let meta = {};
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
   meta.scheduled_utc = new Date(utcMs).toISOString();
+  delete meta.manual_reminder_sent;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
   ).bind(JSON.stringify(meta), targetJobId).run();
@@ -607,6 +685,45 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     return true;
   }
 
+  if (action === "vault_manual_done") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    delete meta.scheduled_utc;
+    delete meta.manual_reminder_sent;
+    meta.published_manually_at = nowIso();
+    await env.DB.prepare(
+      `UPDATE jobs SET status = 'published', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), jobId).run();
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✅ Отмечено как опубликованное!" });
+    await sendText(token, chatId, `✅ Отлично! Ролик (Job: ${jobId}) отмечен как опубликованный и снят с очереди.`);
+    return true;
+  }
+
+  if (action === "vault_snooze_1h") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    const nextMs = Date.now() + 60 * 60_000;
+    meta.scheduled_utc = new Date(nextMs).toISOString();
+    delete meta.manual_reminder_sent;
+    await env.DB.prepare(
+      `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+    ).bind(JSON.stringify(meta), jobId).run();
+    const whenStr = formatKyivFromIso(meta.scheduled_utc);
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⏳ Отложено на +1 час" });
+    await sendText(token, chatId, `⏳ Напоминание по ролику (Job: ${jobId}) перенесено на ${whenStr}.`);
+    return true;
+  }
+
   if (action === "vault_unschedule") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
@@ -616,6 +733,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     let meta = {};
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
     delete meta.scheduled_utc;
+    delete meta.manual_reminder_sent;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'vaulted', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), jobId).run();

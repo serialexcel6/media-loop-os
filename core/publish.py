@@ -176,22 +176,25 @@ def main() -> int:
                 errors.append(("tg", "Telegram-канал: не задан секрет TG_CHANNEL_ID"))
 
         if only in ("all", "youtube"):
-            if yt_token and master_mp4:
+            if only == "all" and yt_privacy in ("manual", "off"):
+                published_targets.append("📎 YouTube Shorts (вручную): автопостинг отключён — выложи с телефона из Google Диска")
+            elif yt_token and master_mp4:
                 try:
                     yt_title = script.get("youtube_title") or script.get("title") or "Video"
                     yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
                     yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
                     is_ai_video = tier in ("t3", "t4", "t5")
+                    eff_privacy = "unlisted" if yt_privacy in ("manual", "off") else yt_privacy
                     yt_info = upload_youtube_short(
                         access_token=yt_token,
                         video_path=master_mp4,
                         title=yt_title,
                         description=yt_desc,
                         tags=yt_tags,
-                        privacy_status=yt_privacy,
+                        privacy_status=eff_privacy,
                         contains_synthetic_media=is_ai_video,
                     )
-                    published_targets.append(f"✅ YouTube Shorts ({yt_privacy}): {yt_info['url']}")
+                    published_targets.append(f"✅ YouTube Shorts ({eff_privacy}): {yt_info['url']}")
                 except Exception as exc:
                     errors.append(("yt", f"YouTube Shorts: {exc}"))
             else:

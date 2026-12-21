@@ -22,19 +22,28 @@ export async function getYoutubePrivacy(env) {
   try {
     const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'youtube_privacy'`).first();
     const val = String(row?.value || "").trim().toLowerCase();
-    return val === "public" ? "public" : "unlisted";
+    if (val === "public") return "public";
+    if (val === "manual" || val === "off") return "manual";
+    return "unlisted";
   } catch {
     return "unlisted";
   }
 }
 
 export async function setYoutubePrivacy(env, mode) {
-  const clean = String(mode || "").trim().toLowerCase() === "public" ? "public" : "unlisted";
+  const raw = String(mode || "").trim().toLowerCase();
+  const clean = raw === "public" ? "public" : (raw === "manual" || raw === "off" ? "manual" : "unlisted");
   await env.DB.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES ('youtube_privacy', ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
   ).bind(clean).run();
   return clean;
+}
+
+function formatYtModeLabel(mode) {
+  if (mode === "public") return "🌍 Боевой (public — видят все)";
+  if (mode === "manual") return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
+  return "🔒 Тест (unlisted — доступ по ссылке)";
 }
 
 export async function buildLimitsReport(env) {
@@ -175,34 +184,36 @@ export async function buildMorningPage(env) {
 
 export async function handleYtModeCommand(env, chatId, trimmed) {
   const arg = trimmed.replace(/^\/yt_mode\s*/i, "").trim().toLowerCase();
-  if (arg === "public" || arg === "unlisted") {
+  if (arg === "public" || arg === "unlisted" || arg === "manual" || arg === "off") {
     const saved = await setYoutubePrivacy(env, arg);
-    const label = saved === "public" ? "🌍 Боевой (public — видят все)" : "🔒 Тест (unlisted — доступ по ссылке)";
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${label}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${formatYtModeLabel(saved)}`);
     return;
   }
   const cur = await getYoutubePrivacy(env);
-  const curLabel = cur === "public" ? "🌍 Боевой (public — видят все)" : "🔒 Тест (unlisted — доступ по ссылке)";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `🎬 Режим публикации YouTube Shorts\nСейчас: ${curLabel}\n\nВыбери режим:`,
+    text: `🎬 Режим публикации YouTube Shorts\nСейчас: ${formatYtModeLabel(cur)}\n\nВыбери режим:`,
     reply_markup: {
-      inline_keyboard: [[
-        { text: "🔒 Тест (Unlisted)", callback_data: "yt_mode_set:unlisted" },
-        { text: "🌍 Боевой (Public)", callback_data: "yt_mode_set:public" },
-      ]],
+      inline_keyboard: [
+        [
+          { text: "🔒 Тест (Unlisted)", callback_data: "yt_mode_set:unlisted" },
+          { text: "🌍 Боевой (Public)", callback_data: "yt_mode_set:public" },
+        ],
+        [
+          { text: "🛑 Отключить автопостинг (Вручную)", callback_data: "yt_mode_set:manual" },
+        ],
+      ],
     },
   });
 }
 
 export async function handleYtModeCallback(env, chatId, cb, modeArg) {
   const saved = await setYoutubePrivacy(env, modeArg);
-  const label = saved === "public" ? "🌍 Боевой (public — видят все)" : "🔒 Тест (unlisted — доступ по ссылке)";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: `YouTube: ${saved}`,
+    text: `YouTube: ${saved === "manual" ? "вручную" : saved}`,
   });
-  await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${label}`);
+  await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${formatYtModeLabel(saved)}`);
 }
 
 export async function handleLimitsCallback(env, chatId, cb) {

@@ -136,7 +136,7 @@ async function sendSystemHub(env, chatId) {
     t(lang, "sys_title"),
     "",
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
-    `• ${t(lang, "sys_yt")}: <code>${ytMode}</code>`,
+    `• ${t(lang, "sys_yt")}: <code>${ytMode === "manual" ? "вручную (автопостинг выкл)" : ytMode}</code>`,
     `• Режим TikTok: <code>${ttMode === "inbox" ? "черновики" : "вручную"}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
   ].join("\n");
@@ -688,7 +688,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.1.2" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.2.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
