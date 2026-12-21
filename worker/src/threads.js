@@ -1,7 +1,9 @@
 /**
- * MediaLoop OS — Meta Threads API ($0 Insights + Text Publishing)
- * Security: reads token strictly from Cloudflare Worker Secret `env.THREADS_ACCESS_TOKEN`.
- * Only non-secret stats/metadata are cached in Cloudflare D1.
+ * MediaLoop OS — Meta Threads API ($0 Insights + Publishing + OAuth2 Auto-Refresh)
+ * Uses Cloudflare Secrets `THREADS_APP_ID` and `THREADS_APP_SECRET`.
+ * One-time browser OAuth via `/auth/threads/start` saves the 60-day token directly
+ * into private Cloudflare D1 (never through Telegram chat) and auto-refreshes it
+ * every 25 days via `th_refresh_token` on the daily cron.
  */
 
 import { getActiveBrand } from "./brands.js";
@@ -10,9 +12,21 @@ import { upsertAnalytics } from "./analytics.js";
 const TH_API_BASE = "https://graph.threads.net/v1.0";
 
 export async function getThreadsConfig(env, brandSlug) {
-  const token = String(env.THREADS_ACCESS_TOKEN || "").trim();
-  if (!token) return null;
   const slug = String(brandSlug || "").trim();
+  try {
+    if (slug) {
+      const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+        .bind(`th_oauth_${slug}`)
+        .first();
+      if (row?.value) {
+        const parsed = JSON.parse(row.value);
+        if (parsed?.access_token) return parsed;
+      }
+    }
+  } catch {}
+
+  const envToken = String(env.THREADS_ACCESS_TOKEN || "").trim();
+  if (!envToken) return null;
   let meta = {};
   try {
     if (slug) {
@@ -23,7 +37,7 @@ export async function getThreadsConfig(env, brandSlug) {
     }
   } catch {}
   return {
-    access_token: token,
+    access_token: envToken,
     user_id: meta.user_id || "",
     username: meta.username || "",
     from_env: true,
@@ -41,6 +55,49 @@ export async function getThreadsStats(env, brandSlug) {
   } catch {
     return null;
   }
+}
+
+async function saveThreadsOAuth(env, brandSlug, cfg) {
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(`th_oauth_${brandSlug}`, JSON.stringify(cfg)).run();
+}
+
+export async function refreshThreadsTokenIfNeeded(env, brandSlug) {
+  const cfg = await getThreadsConfig(env, brandSlug);
+  if (!cfg?.access_token || cfg.from_env) return cfg;
+
+  const now = Date.now();
+  const lastRefresh = Date.parse(cfg.refreshed_at || cfg.connected_at || 0) || 0;
+  const expiresAt = Date.parse(cfg.expires_at || 0) || 0;
+  const ageDays = (now - lastRefresh) / (24 * 3600 * 1000);
+  const daysLeft = expiresAt > 0 ? (expiresAt - now) / (24 * 3600 * 1000) : 999;
+
+  // Meta requires token to be >= 24h old before refresh; refresh every 25 days (or <=20 days left)
+  if (ageDays < 25 && daysLeft > 20) {
+    return cfg;
+  }
+
+  try {
+    const url =
+      `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token` +
+      `&access_token=${encodeURIComponent(cfg.access_token)}`;
+    const res = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.access_token) {
+      const expiresSec = Number(data.expires_in || 5184000);
+      const updated = {
+        ...cfg,
+        access_token: data.access_token,
+        refreshed_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + expiresSec * 1000).toISOString(),
+      };
+      await saveThreadsOAuth(env, brandSlug, updated);
+      return updated;
+    }
+  } catch {}
+  return cfg;
 }
 
 async function fetchThreadsPostInsights(postId, token) {
@@ -63,7 +120,7 @@ async function fetchThreadsPostInsights(postId, token) {
 
 export async function syncThreadsAnalytics(env, brandSlug) {
   const slug = String(brandSlug || "").trim() || (await getActiveBrand(env));
-  const cfg = await getThreadsConfig(env, slug);
+  const cfg = await refreshThreadsTokenIfNeeded(env, slug);
   if (!cfg?.access_token) {
     return { ok: false, reason: "no_token" };
   }
@@ -78,12 +135,15 @@ export async function syncThreadsAnalytics(env, brandSlug) {
   const userId = String(meData.id);
   const username = String(meData.username || cfg.username || "").replace(/^@+/, "");
 
-  await env.DB.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-  ).bind(`th_meta_${slug}`, JSON.stringify({ user_id: userId, username })).run();
+  if (cfg.from_env) {
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(`th_meta_${slug}`, JSON.stringify({ user_id: userId, username })).run();
+  } else if (username !== cfg.username || userId !== cfg.user_id) {
+    await saveThreadsOAuth(env, slug, { ...cfg, user_id: userId, username });
+  }
 
-  // Account-level followers_count
   let followers = 0;
   try {
     const insRes = await fetch(
@@ -144,9 +204,9 @@ export async function syncThreadsAnalytics(env, brandSlug) {
 }
 
 export async function publishThreadsPost(env, brandSlug, { text = "" }) {
-  const cfg = await getThreadsConfig(env, brandSlug);
+  const cfg = await refreshThreadsTokenIfNeeded(env, brandSlug);
   if (!cfg?.access_token) {
-    return { ok: false, error: "Threads не подключён (Secret THREADS_ACCESS_TOKEN)" };
+    return { ok: false, error: "Threads не подключён (/auth/threads/start)" };
   }
   const cleanText = String(text || "").trim().slice(0, 500);
   if (!cleanText) return { ok: false, error: "пустой текст поста" };
@@ -186,4 +246,118 @@ export async function publishThreadsPost(env, brandSlug, { text = "" }) {
     return { ok: false, error: String(pData?.error?.message || `publish HTTP ${pRes.status}`) };
   }
   return { ok: true, post_id: pData.id };
+}
+
+export async function handleThreadsOAuthStart(request, env) {
+  const appId = String(env.THREADS_APP_ID || "").trim();
+  if (!appId) {
+    return new Response(
+      "<h3>THREADS_APP_ID not set</h3><p>Add <code>THREADS_APP_ID</code> and <code>THREADS_APP_SECRET</code> in Cloudflare Worker Variables and Secrets.</p>",
+      { status: 500, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
+  }
+  const origin = new URL(request.url).origin;
+  const redirectUri = `${origin}/auth/threads/callback`;
+  const scope = "threads_basic,threads_manage_insights,threads_content_publish";
+  const authUrl =
+    `https://threads.net/oauth/authorize?client_id=${encodeURIComponent(appId)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&scope=${encodeURIComponent(scope)}` +
+    `&response_type=code`;
+  return Response.redirect(authUrl, 302);
+}
+
+export async function handleThreadsOAuthCallback(request, env) {
+  const url = new URL(request.url);
+  const err = url.searchParams.get("error_description") || url.searchParams.get("error");
+  if (err) {
+    return new Response(`<h3>Threads OAuth error</h3><p>${err}</p>`, {
+      status: 400,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  const code = String(url.searchParams.get("code") || "").replace(/#_$/, "").trim();
+  const appId = String(env.THREADS_APP_ID || "").trim();
+  const appSecret = String(env.THREADS_APP_SECRET || "").trim();
+  if (!code || !appId || !appSecret) {
+    return new Response(
+      "<h3>Missing code or credentials</h3><p>Check <code>THREADS_APP_ID</code> and <code>THREADS_APP_SECRET</code> in Cloudflare Secrets.</p>",
+      { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
+  }
+
+  const redirectUri = `${url.origin}/auth/threads/callback`;
+  const form = new URLSearchParams({
+    client_id: appId,
+    client_secret: appSecret,
+    grant_type: "authorization_code",
+    redirect_uri: redirectUri,
+    code,
+  });
+
+  const tokRes = await fetch("https://graph.threads.net/oauth/access_token", {
+    method: "POST",
+    body: form,
+  });
+  const tokData = await tokRes.json().catch(() => ({}));
+  if (!tokRes.ok || !tokData?.access_token) {
+    return new Response(
+      `<h3>Token exchange failed</h3><pre>${JSON.stringify(tokData, null, 2)}</pre>`,
+      { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
+  }
+
+  // Upgrade to 60-day long-lived token
+  let finalToken = tokData.access_token;
+  let expiresSec = 3600;
+  try {
+    const llUrl =
+      `https://graph.threads.net/access_token?grant_type=th_exchange_token` +
+      `&client_secret=${encodeURIComponent(appSecret)}` +
+      `&access_token=${encodeURIComponent(tokData.access_token)}`;
+    const llRes = await fetch(llUrl);
+    const llData = await llRes.json().catch(() => ({}));
+    if (llRes.ok && llData?.access_token) {
+      finalToken = llData.access_token;
+      expiresSec = Number(llData.expires_in || 5184000);
+    }
+  } catch {}
+
+  const active = await getActiveBrand(env);
+  const nowIso = new Date().toISOString();
+  await saveThreadsOAuth(env, active, {
+    access_token: finalToken,
+    user_id: String(tokData.user_id || ""),
+    username: "",
+    connected_at: nowIso,
+    refreshed_at: nowIso,
+    expires_at: new Date(Date.now() + expiresSec * 1000).toISOString(),
+  });
+
+  const sync = await syncThreadsAnalytics(env, active).catch(() => ({ ok: false }));
+  const handle = sync?.username ? `@${sync.username}` : active;
+  const subs = Number(sync?.followers || 0).toLocaleString("ru-RU");
+  const posts = Number(sync?.posts_synced || 0);
+
+  const html = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Threads подключён — MediaLoop OS</title>
+<style>
+  body{font-family:-apple-system,system-ui,sans-serif;background:#0e0f14;color:#f3f4f6;padding:28px;max-width:480px;margin:0 auto;}
+  .card{background:#181b24;border:1px solid #2d3345;border-radius:16px;padding:20px;margin-top:16px;}
+  p{color:#cbd5e1;font-size:15px;line-height:1.5;margin:8px 0;}
+</style></head><body>
+<h2>✅ Threads подключён!</h2>
+<div class="card">
+  <p>🧵 Аккаунт: <b>${handle}</b></p>
+  <p>👥 Подписчиков: <b>${subs}</b></p>
+  <p>📝 Считано постов: <b>${posts}</b></p>
+  <p>🔄 Авто-продление токена каждые 25 дней включено.</p>
+</div>
+<p style="margin-top:18px;font-size:13px;color:#94a3b8;">Можешь закрыть эту вкладку и открыть <b>📈 Моя аналитика → 🧵 TH</b> в боте.</p>
+</body></html>`;
+  return new Response(html, {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+  });
 }

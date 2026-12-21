@@ -63,7 +63,7 @@ import {
 } from "./competitors.js";
 import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
 import { syncInstagramAnalytics } from "./instagram.js";
-import { syncThreadsAnalytics } from "./threads.js";
+import { handleThreadsOAuthCallback, handleThreadsOAuthStart, syncThreadsAnalytics } from "./threads.js";
 import { syncXAnalytics } from "./x.js";
 import {
   getTopAnalyticsVideos,
@@ -757,6 +757,12 @@ export default {
     }
     if (request.method === "GET" && url.pathname === "/auth/tiktok/callback") {
       return handleTikTokOAuthCallback(request, env);
+    }
+    if (request.method === "GET" && url.pathname === "/auth/threads/start") {
+      return handleThreadsOAuthStart(request, env);
+    }
+    if (request.method === "GET" && url.pathname === "/auth/threads/callback") {
+      return handleThreadsOAuthCallback(request, env);
     }
 
     // Internal authenticated TikTok & Analytics endpoints for GitHub Actions
