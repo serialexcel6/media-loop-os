@@ -443,9 +443,9 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
   } else if (platform === "instagram") {
     const active = await getActiveBrand(env);
     const igCfg = await getInstagramConfig(env, active);
-    extraLine = igCfg?.username
-      ? `\nАккаунт: @${igCfg.username}`
-      : "\nАккаунт: не подключён (/set_ig_token)";
+    extraLine = igCfg?.access_token
+      ? `\nАккаунт: ${igCfg.username ? `@${igCfg.username}` : "подключён через Secret"}`
+      : "\nАккаунт: не подключён (Secret INSTAGRAM_ACCESS_TOKEN)";
   }
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {

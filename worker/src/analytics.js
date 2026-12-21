@@ -743,9 +743,12 @@ export async function buildAnalyticsDashboard(env, brandSlug) {
     : "⚪ Telegram не подключён (/set_tg_channel)";
   const igCfg = await getInstagramConfig(env, profile.slug);
   const igStats = await getInstagramStats(env, profile.slug);
-  const igBadge = igCfg?.username
-    ? `✅ Instagram: @${escapeHtml(igCfg.username)} (👥 ${Number(igStats?.followers || 0).toLocaleString("ru-RU")})`
-    : "⚪ Instagram не подключён (/set_ig_token)";
+  const igUser = igStats?.username || igCfg?.username || "";
+  const igBadge = igCfg?.access_token
+    ? (igUser
+        ? `✅ Instagram: @${escapeHtml(igUser)} (👥 ${Number(igStats?.followers || 0).toLocaleString("ru-RU")})`
+        : "✅ Instagram: Secret подключён (нажми 🔄 Синхр.)")
+    : "⚪ Instagram не подключён (Secret INSTAGRAM_ACCESS_TOKEN)";
 
   if (!rows.length) {
     return [
@@ -876,6 +879,8 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
   }
   if (igSync?.ok) {
     extraNotes.push(`📸 Instagram: 👥 ${Number(igSync.followers || 0).toLocaleString("ru-RU")}, публ.: ${Number(igSync.posts_synced || 0)}`);
+  } else if (igSync?.reason && igSync.reason !== "no_token") {
+    extraNotes.push(`⚠️ Instagram: ${igSync.reason}`);
   }
   const extraText = extraNotes.length ? `\n${extraNotes.join("\n")}` : "";
   if (!dispatch.ok) {
