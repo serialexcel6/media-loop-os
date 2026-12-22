@@ -172,14 +172,19 @@ export async function scanTelegramCompetitors(env, brandSlug) {
 
   let scanned = 0;
   let savedOutliers = 0;
-  for (const c of comps.slice(0, 8)) {
+  const tgPreview = [];
+  const failedHandles = [];
+  for (const c of comps.slice(0, 10)) {
     const username = String(c.handle || "").replace(/^@+/, "").trim();
     if (!username) continue;
     try {
       const res = await fetch(`https://t.me/s/${encodeURIComponent(username)}`, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; MediaLoopOS/5.6)" },
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; MediaLoopOS/5.7)" },
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        failedHandles.push(c.handle);
+        continue;
+      }
       const html = await res.text();
       const blocks = html.split('<div class="tgme_widget_message_wrap');
       const posts = [];
@@ -204,7 +209,10 @@ export async function scanTelegramCompetitors(env, brandSlug) {
           published_at: timeMatch ? timeMatch[1].trim() : new Date().toISOString(),
         });
       }
-      if (!posts.length) continue;
+      if (!posts.length) {
+        failedHandles.push(c.handle);
+        continue;
+      }
       scanned += 1;
       const med = medianOfNums(posts.map((p) => p.views));
       await addCompetitor(env, brandSlug, c.handle, { platform: "telegram", median_views: med });
@@ -226,10 +234,29 @@ export async function scanTelegramCompetitors(env, brandSlug) {
              updated_at = datetime('now')`
         ).bind(brandSlug, c.handle, p.video_id, p.title, p.url, p.published_at, p.views, med, score).run();
         savedOutliers += 1;
+        tgPreview.push({
+          platform: "telegram",
+          handle: c.handle,
+          title: p.title,
+          url: p.url,
+          hook: `${score.toFixed(1)}× от медианы (${fmtNum(p.views)} просм.)`,
+          adaptation: "",
+          score,
+        });
       }
-    } catch {}
+    } catch {
+      failedHandles.push(c.handle);
+    }
   }
-  return { ok: true, scanned, outliers: savedOutliers };
+  tgPreview.sort((a, b) => (b.score || 0) - (a.score || 0));
+  return {
+    ok: true,
+    total_channels: comps.length,
+    scanned,
+    outliers: savedOutliers,
+    preview: tgPreview.slice(0, 3),
+    failed_handles: failedHandles,
+  };
 }
 
 export async function scanThreadsTrendsAndCompetitors(env, brandSlug) {
@@ -292,21 +319,92 @@ Return ONLY valid JSON (no markdown fences):
   let sourcesCount = 0;
   const attemptErrors = [];
 
-  // Path A ($0 Free Tier): Tavily Web Search (1,000 free/mo) -> Free Gemini JSON structuring (no google_search tool needed)
+  // Fetch recently seen radar URLs/titles (14d) so repeated scans NEVER replay identical topics
+  const seenUrls = new Set();
+  const seenTitles = [];
+  try {
+    const prevRows = await env.DB.prepare(
+      `SELECT url, title FROM competitor_outliers WHERE brand_slug = ? AND updated_at >= datetime('now', '-14 days') ORDER BY updated_at DESC LIMIT 40`
+    ).bind(brandSlug).all();
+    for (const r of prevRows?.results || []) {
+      if (r.url) seenUrls.add(String(r.url).trim());
+      if (r.title) seenTitles.push(String(r.title).trim().slice(0, 70));
+    }
+  } catch {}
+
+  // Rotate search angle across brand pillars on each scan for genuinely fresh results
+  let angleIdx = 0;
+  try {
+    const idxRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`radar_angle_idx_${brandSlug}`).first();
+    angleIdx = (Number(idxRow?.value) || 0) + 1;
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(`radar_angle_idx_${brandSlug}`, String(angleIdx)).run();
+  } catch {}
+
+  const pillarArr = Array.isArray(profile?.content_pillars) && profile.content_pillars.length
+    ? profile.content_pillars.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  const baseAngles = [
+    ...pillarArr,
+    `${nicheCore} viral reel hook`,
+    `${nicheCore} unpopular opinion discussion`,
+    `${nicheCore} real life story red flags`,
+  ];
+  const activeAngle = baseAngles[angleIdx % Math.max(1, baseAngles.length)] || nicheCore;
+
+  function inferPlatformFromUrl(u, fallbackPlat) {
+    const low = String(u || "").toLowerCase();
+    if (low.includes("tiktok.com")) return "tiktok";
+    if (low.includes("instagram.com")) return "instagram";
+    if (low.includes("threads.net") || low.includes("threads.com")) return "threads";
+    if (low.includes("x.com") || low.includes("twitter.com")) return "x";
+    if (low.includes("youtube.com") || low.includes("youtu.be")) return "youtube";
+    return allowedPlats.has(fallbackPlat) ? fallbackPlat : "threads";
+  }
+
+  // Path A ($0 Free Tier): Tavily Social-Domain Search (1,000 free/mo) -> Free Gemini JSON structuring
   if (env.TAVILY_API_KEY) {
-    const tavilyQuery = `${nicheCore} ${pillars ? pillars.split(",")[0] : ""} viral trending TikTok Instagram Reels Threads X ${today.slice(0, 7)}`;
-    const tRes = await tavilySearch(env, tavilyQuery, { maxResults: 8, days: 30 });
-    if (tRes.ok && tRes.results.length > 0) {
+    const socialDomains = ["tiktok.com", "instagram.com", "threads.net", "threads.com", "x.com", "reddit.com"];
+    const tavilyQuery = `${activeAngle} ${lang} viral OR trending OR discussion ${today.slice(0, 7)}`;
+    let tRes = await tavilySearch(env, tavilyQuery, { maxResults: 10, days: 30, includeDomains: socialDomains });
+    let freshResults = (tRes.results || []).filter((r) => !seenUrls.has(r.url));
+
+    // If social-only returned < 3 unseen posts, broaden with English social query (still social domains first)
+    if (freshResults.length < 3) {
+      const altQuery = `${activeAngle} viral hook psychology relationships ${today.slice(0, 4)}`;
+      const tRes2 = await tavilySearch(env, altQuery, { maxResults: 10, days: 45, includeDomains: socialDomains });
+      const seenNow = new Set(freshResults.map((r) => r.url));
+      for (const r of tRes2.results || []) {
+        if (!seenUrls.has(r.url) && !seenNow.has(r.url)) {
+          freshResults.push(r);
+          seenNow.add(r.url);
+        }
+      }
+      if (!freshResults.length && (tRes.results?.length || tRes2.results?.length)) {
+        freshResults = [...(tRes.results || []), ...(tRes2.results || [])].slice(0, 8);
+      }
+    }
+
+    if (freshResults.length > 0) {
+      tRes = { ok: true, results: freshResults.slice(0, 10) };
       sourcesCount = tRes.results.length;
       const webList = tRes.results
         .map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\nSnippet: ${r.content}`)
         .join("\n\n");
-      const tavilyPrompt = `Analyze these REAL live web search results (${today}) for the niche "${nicheCore}" (${lang}):
+      const avoidBlock = seenTitles.length
+        ? `\nDO NOT repeat or paraphrase any of these already-shown topics:\n- ${seenTitles.slice(0, 12).join("\n- ")}\n`
+        : "";
+      const tavilyPrompt = `Analyze these REAL live social-media search results (${today}) for the angle "${activeAngle}" (niche: "${nicheCore}", target language: ${lang}):
 
 ${webList}
-
-Select the 4 strongest real topics/trends and assign them across tiktok, instagram, threads, x (1 each if possible).
-STRICT RULE: Use ONLY facts from the search results above. Include "source_index" (1..${tRes.results.length}) matching the exact source.
+${avoidBlock}
+Pick the 4 freshest, most distinct real social posts/discussions with strong emotional/viral hooks.
+STRICT RULES:
+- Use ONLY facts from the search results above.
+- Include "source_index" (1..${tRes.results.length}) matching the exact source URL.
+- Set "platform" honestly matching the source URL domain (tiktok / instagram / threads / x).
 Return ONLY valid JSON:
 {
   "items": [
@@ -314,9 +412,9 @@ Return ONLY valid JSON:
       "source_index": 1,
       "platform": "tiktok" | "instagram" | "threads" | "x",
       "handle": "@author_or_source",
-      "title": "Real topic/title in ${lang} (6-11 words)",
-      "hook_pattern": "Why this hook/technique worked (short Russian phrase)",
-      "adaptation_angle": "How to adapt for our brand (short Russian phrase)"
+      "title": "Fresh concrete topic/title in ${lang} (6-11 words)",
+      "hook_pattern": "Why this hook worked (short Russian phrase)",
+      "adaptation_angle": "Concrete angle for our brand (short Russian phrase)"
     }
   ]
 }`;
@@ -354,10 +452,17 @@ Return ONLY valid JSON:
               adaptation_angle: "",
             }));
           }
+          const usedSrcIdx = new Set();
           groundedItems = parsedItems.slice(0, 4).map((it, i) => {
-            const sIdx = Math.max(0, Math.min(tRes.results.length - 1, (Number(it.source_index) || (i + 1)) - 1));
+            let sIdx = Math.max(0, Math.min(tRes.results.length - 1, (Number(it.source_index) || (i + 1)) - 1));
+            if (usedSrcIdx.has(sIdx)) {
+              const nextFree = tRes.results.findIndex((_, idx2) => !usedSrcIdx.has(idx2));
+              if (nextFree !== -1) sIdx = nextFree;
+            }
+            usedSrcIdx.add(sIdx);
             const src = tRes.results[sIdx] || tRes.results[0];
-            const plat = String(it.platform || "threads").toLowerCase();
+            const rawPlat = String(it.platform || "threads").toLowerCase();
+            const plat = inferPlatformFromUrl(src.url, rawPlat);
             return {
               platform: allowedPlats.has(plat) ? plat : "threads",
               handle: normalizeHandle(it?.handle || `@${plat}_radar`) || `@${plat}_radar`,
@@ -817,37 +922,70 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
   }
 
   if (action === "comp_social_scan") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🌐 Сканирую все соцсети..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🌐 Ищу свежие прорывы..." });
     const [tgRes, radarRes] = await Promise.all([
-      scanTelegramCompetitors(env, active).catch(() => ({ scanned: 0, outliers: 0 })),
-      scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {} })),
+      scanTelegramCompetitors(env, active).catch(() => ({ total_channels: 0, scanned: 0, outliers: 0, preview: [], failed_handles: [] })),
+      scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {}, preview: [] })),
     ]);
     const bp = radarRes.by_platform || {};
+    const tgTotal = tgRes.total_channels || tgRes.scanned || 0;
+    const tgNote = tgTotal === 0 ? " (добавь через /add_comp https://t.me/канал)" : "";
     const lines = [
       radarRes.outliers > 0 || (tgRes.outliers || 0) > 0
-        ? `✅ <b>Радар прорывов завершён</b> (живой поиск · источников: ${radarRes.sources_count || 0}):`
+        ? `✅ <b>Радар прорывов завершён</b> (живых источников: ${radarRes.sources_count || 0}):`
         : "⚠️ <b>Радар вернул 0 прорывов:</b>",
-      `• 💬 Telegram: каналов ${tgRes.scanned || 0}, прорывов ${tgRes.outliers || 0}${tgRes.scanned ? "" : " (добавь через /add_comp https://t.me/канал)"}`,
+      `• 💬 Telegram: рабочих ${tgRes.scanned || 0}/${tgTotal}, прорывов ${tgRes.outliers || 0}${tgNote}`,
       `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
       `• 🧵 Threads: ${bp.threads || 0} · 𝕏 X: ${bp.x || 0}`,
     ];
+    if (Array.isArray(tgRes.failed_handles) && tgRes.failed_handles.length) {
+      lines.push(`⚠️ Без t.me/s превью: <code>${escapeHtml(tgRes.failed_handles.slice(0, 6).join(", "))}</code>`);
+    }
     if (radarRes.error) {
       lines.push(`⚠️ Детали: <code>${escapeHtml(radarRes.error)}</code>`);
     }
-    if (Array.isArray(radarRes.preview) && radarRes.preview.length) {
-      lines.push("", "🔥 <b>Найденные темы и приёмы:</b>");
-      for (const p of radarRes.preview.slice(0, 6)) {
+
+    const combinedPreview = [
+      ...(Array.isArray(tgRes.preview) ? tgRes.preview : []),
+      ...(Array.isArray(radarRes.preview) ? radarRes.preview : []),
+    ].slice(0, 6);
+
+    if (combinedPreview.length) {
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+      ).bind(`radar_preview:${active}`, JSON.stringify(combinedPreview)).run().catch(() => {});
+
+      lines.push("", "🔥 <b>Свежие темы и прорывы:</b>");
+      combinedPreview.forEach((p, idx) => {
         const ico = COMP_PLAT_ICONS[p.platform] || "🌐";
         const h = p.hook ? ` — <i>${escapeHtml(p.hook)}</i>` : "";
-        lines.push(`• ${ico} ${shortWordsLink(p.title, p.url, 5, 36)}${h}`);
-      }
+        lines.push(`${idx + 1}. ${ico} ${shortWordsLink(p.title, p.url, 5, 36)}${h}`);
+      });
     }
-    if (radarRes.outliers > 0 || (tgRes.outliers || 0) > 0) lines.push("", "<i>Сохранено в базу прорывов для Playbook и Календаря.</i>");
+    if (combinedPreview.length) {
+      lines.push("", "<i>Жми «⚡ Питч #N», чтобы сразу превратить тему в готовый сценарий/пост.</i>");
+    }
+
+    const kb = [];
+    for (let i = 0; i < combinedPreview.length; i += 2) {
+      const row = [{ text: `⚡ Питч #${i + 1}`, callback_data: `radar_pitch:${i + 1}` }];
+      if (combinedPreview[i + 1]) {
+        row.push({ text: `⚡ Питч #${i + 2}`, callback_data: `radar_pitch:${i + 2}` });
+      }
+      kb.push(row);
+    }
+    kb.push([
+      { text: "🔄 Ещё темы", callback_data: "comp_social_scan:fresh" },
+      { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
+    ]);
+
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
       parse_mode: "HTML",
       disable_web_page_preview: true,
       text: lines.join("\n"),
+      reply_markup: { inline_keyboard: kb },
     });
     return true;
   }

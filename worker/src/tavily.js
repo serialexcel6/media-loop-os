@@ -16,6 +16,21 @@ export async function tavilySearch(env, query, opts = {}) {
 
   const maxResults = Math.max(1, Math.min(10, Number(opts.maxResults) || 6));
   const days = Math.max(1, Math.min(365, Number(opts.days) || 30));
+  const payload = {
+    query: cleanQuery,
+    search_depth: "basic",
+    max_results: maxResults,
+    topic: "general",
+    days,
+    include_answer: false,
+  };
+  if (Array.isArray(opts.includeDomains) && opts.includeDomains.length) {
+    payload.include_domains = opts.includeDomains;
+  }
+  if (Array.isArray(opts.excludeDomains) && opts.excludeDomains.length) {
+    payload.exclude_domains = opts.excludeDomains;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Number(opts.timeoutMs) || 9500);
 
@@ -27,14 +42,7 @@ export async function tavilySearch(env, query, opts = {}) {
         Authorization: `Bearer ${apiKey}`,
       },
       signal: controller.signal,
-      body: JSON.stringify({
-        query: cleanQuery,
-        search_depth: "basic",
-        max_results: maxResults,
-        topic: "general",
-        days,
-        include_answer: false,
-      }),
+      body: JSON.stringify(payload),
     });
     clearTimeout(timer);
     if (!resp.ok) {

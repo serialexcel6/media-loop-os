@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-**Version:** `v5.7.4` (2026-12-22)
+**Version:** `v5.7.5` (2026-12-22)
 **Active Focus:** T5 Human Cinema & Recurring Cast integration, dynamic scene-adapted wardrobe, Veo 3.1 Simple Physics prompts, compact iPhone Flow Kit, and T5 music hierarchy.
 
 ## Changes in `v5.0.9`
@@ -82,3 +82,7 @@
 - `tests/worker.test.mjs`, `tests/test_core.py`, `scripts/verify.sh`: Added zero-dependency Node + Python automated test suite covering all Worker JS & Core PY syntax checks, Europe/Kyiv DST, Tavily search, Threads UTF-8/XSS/OAuth guards, HTTP retries, publish safety invariants, D1 schema checks, and a strict brand-agnosticism guard.
 - `worker/schema.sql`: Added `idx_analytics_videos_brand_plat` and `idx_jobs_brand_status` D1 indexes and updated schema header to 12 tables (Stage 5.7).
 - `worker/src/index.js`: Bumped `OS_VERSION` to `5.7.4`.
+
+## Stage 5.7.5 — Actionable Social-Domain Radar, Fresh Rotation & 1-Tap Pitch Buttons (2026-12-22)
+- `worker/src/tavily.js` & `worker/src/competitors.js`: Restricted Radar Tavily search to real social domains (`tiktok.com`, `instagram.com`, `threads.net`, `threads.com`, `x.com`, `reddit.com`), added 14-day URL/title deduplication + rotating pillar search angles so repeated scans return fresh topics, inferred honest platform icons from actual URLs, exposed Telegram breakthroughs + failed `t.me/s/` handles directly in the report, and added 1-tap `⚡ Питч #N`, `🔄 Ещё темы`, and `🕵️ Конкуренты` inline buttons.
+- `worker/src/index.js`: Added `radar_pitch` callback handler routing Radar items straight into `/new` pitch generation; bumped `OS_VERSION` to `5.7.5`.

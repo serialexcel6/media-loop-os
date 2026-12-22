@@ -99,7 +99,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.7.4";
+const OS_VERSION = "5.7.5";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -654,6 +654,25 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       ? `${target.council_angle}${target.council_hook ? ` (Хук: ${target.council_hook})` : ""}`
       : `Адаптация прорывного ролика (${target.breakout_ratio || ""}x): ${target.title || ""}`;
     await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `⚡ Готовлю питч по прорыву #${idx}...` });
+    await handleNewCommand(env, ctx, chatId, `/new ${topicText}`);
+    return;
+  }
+
+  if (action === "radar_pitch") {
+    const active = await getActiveBrand(env);
+    const idx = Math.max(1, Number.parseInt(String(jobId || "1"), 10) || 1);
+    const radRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`radar_preview:${active}`).first().catch(() => null);
+    let items = [];
+    try { if (radRow?.value) items = JSON.parse(radRow.value); } catch {}
+    const target = Array.isArray(items) ? items[idx - 1] : null;
+    if (!target) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "Тема не найдена — запусти Радар" });
+      return;
+    }
+    const hookNote = target.hook ? ` (Хук: ${target.hook})` : "";
+    const adaptNote = target.adaptation ? ` | Угол: ${target.adaptation}` : "";
+    const topicText = `${target.title || ""}${hookNote}${adaptNote}`.trim();
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `⚡ Готовлю питч по теме #${idx}...` });
     await handleNewCommand(env, ctx, chatId, `/new ${topicText}`);
     return;
   }
