@@ -1,39 +1,32 @@
 # MediaLoop OS — Architecture & Operating Charter
 
 ## 1. Mission
-Build a reusable, topic-agnostic autonomous media operating system capable of running multi-platform faceless channels (YouTube, TikTok, Telegram, Instagram, X) as a closed feedback loop (**LOOP**) with minimal daily owner involvement from an iPhone and **$0 mandatory extra monthly subscriptions**.
+Build a reusable, brand-agnostic autonomous media operating system capable of running multi-platform channels (YouTube, TikTok, Instagram, Telegram, Threads, X) as a closed feedback loop (**LOOP**) managed from an iPhone with **$0 mandatory extra monthly subscriptions**.
 
 **Core Principle:** *AI moves the information. The owner moves the brand and the budget.*
 
-## 2. System Architecture (Serverless, 0-USD Equivalent of ReStructure AI Loop)
+## 2. Production Architecture (v5.9.2 Serverless `$0` Stack)
 
-| Layer | Role | Approved Stack |
+| Layer | Role | Active Stack |
 | :--- | :--- | :--- |
-| **01 · Signals** | Trends, audience questions, competitor research | Gemini API (Google Search Grounding) + YouTube Trends + Reddit/Google Trends |
-| **02 · System of Record** | Operational state, tasks, experiments, audit | Cloudflare D1 (minimal schema: 6–8 tables) + GitHub (code & Knowledge Layer) + Google Drive (media & backups) |
-| **03 · The Brain** | Strategy, scripting, QA, loop analysis | Gemini (interactive strategy in chat + autonomous Gemini API Free Tier in backend) |
-| **04 · Knowledge Layer** | `Rules Once` per brand (cloneable) | `brands/<slug>/` — 8 compact Markdown/YAML files + NotebookLM per brand |
-| **05 · Render Server** | Voiceover, word-level subtitles, video assembly | GitHub Actions (2,000 free min/mo, $0 cap) + Google Cloud TTS (free tier 1–4M chars/mo) + TBD Render Engine (Stage 0 benchmark: HyperFrames vs Revideo vs FFmpeg) |
-| **06 · Distribution & Analytics** | Publishing + metrics loop without D1 Time Travel conflict | Official APIs (Phase 1: Telegram + YouTube Shorts; Phase 2: Instagram, X, TikTok 2-tap handoff until API audit) + Cloudflare KV (24h TTL raw cache) + Google Sheets dashboard |
-| **07 · Human Handoff** | Mobile approvals, Morning Page (07:00), alerts | Telegram Bot via Cloudflare Worker (`Approve / Skip` + MP4 preview) |
+| **01 · Signals & Radar** | Live trend discovery, competitor outliers, micro-channel breakouts | Gemini Free Tier (`thinkingBudget: 0`) + Tavily Search API (1,000/mo `$0`, tracked in D1) + YouTube Data API v3 |
+| **02 · System of Record** | Operational state, calendar, analytics, backups | Cloudflare D1 (`media-loop-os-db`, 12 tables, weekly/manual Drive backups) + GitHub (`core/`, `worker/`) + private Google Drive (`MediaLoop-OS/`) |
+| **03 · The Brain & Council** | Scripting, 5-agent Council debate, pre-render & preview QA | Gemini (`gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite`) + programmatic Ukrainian purity & `.ass` subtitle guards |
+| **04 · Knowledge Layer** | `Rules Once` per brand (private & cloneable) | `MediaLoop-OS/PROJECTS/<slug>/01-BRAND/` (`Brand Passport`, `Design Guide`, custom fonts, T5 cast refs) synced to D1 via `/sync_brands`; public repo holds only `brands/_template/` |
+| **05 · Render Server** | Voiceover, word-level subtitles, video/card assembly | GitHub Actions (`ubuntu-latest`, Python 3.12 stdlib) + Gemini 3.8 TTS (7-voice adaptive cast) + `faster-whisper` / Gemini Audio / FFmpeg `silencedetect` + FFmpeg + Pillow + Cloudflare Workers AI FLUX + Google Flow (T5) |
+| **06 · Distribution & Analytics** | Multi-platform publishing + closed self-learning loop | Telegram Bot API, Threads API (OAuth auto-refresh), YouTube Data/Analytics v2, TikTok Display & Content Posting API (Inbox drafts + Studio `.zip`/`.csv`), Instagram Graph API Insights, X API v2 |
+| **07 · Human Handoff** | Mobile approvals, unified Calendar 2.0, 07:00 Morning Page | Telegram Bot on Cloudflare Worker (`media-loop-os-hub`, zero npm deps, 4/5 Free Tier crons) |
 
 ## 3. Language Policy
-- **Engine (`core/`), code, schemas, prompts, and repo docs:** English only.
-- **Channel content:** Controlled strictly by `language` and `voice` settings inside `brands/<slug>/`. UTF-8 fonts supporting both Cyrillic and Latin are mandatory in all render templates.
+- **Engine (`core/`, `worker/`), schemas, and repo docs:** English code; Telegram owner UI supports `en`/`uk`/`ru`.
+- **Channel content:** Controlled strictly by each brand's `Brand Passport` (with automated Ukrainian literary purity guard `core/uk_purity.py` for `uk` brands).
 
 ## 4. What Interrupts The Loop (8 Mandatory Guardrails)
-The autonomous loop MUST pause and send an immediate alert to Telegram whenever any of these 8 conditions occur:
 1. **Risky / unverified factual claim** flagged by editorial QA.
-2. **Quota / free-tier threshold reached** (e.g., 80% of Google Cloud TTS free tier, GitHub Actions minutes, or Gemini API limits).
-3. **Unlicensed audio / visual asset** detected or missing provenance metadata.
-4. **Viral spike** on a published post (manual engagement / follow-up opportunity).
-5. **High-risk or escalated comment / DM** requiring owner judgment.
-6. **Platform policy / copyright strike / API auth failure** (OAuth revoked or 401/403).
-7. **Render or QA validation failure** (audio clipping, subtitle overflow, missing frames, broken MP4).
-8. **Any publish action without explicit owner approval** (`Approve` tap in Telegram is mandatory unless explicitly toggled to auto for a specific format).
-
-## 5. Engineering Discipline
-- **No Premature Complexity:** Prove 1 end-to-end vertical slice before adding more platforms or agents.
-- **No Bloated Logs:** Keep `STATE.md` under 50 lines (overwrite on each milestone; never turn it into an append-only diary).
-- **Evidence First:** Choose render engines, TTS voices, and publishing tools by running real benchmarks, not assumptions.
-- **Zero Surprise Billing:** Every Google Cloud / API integration must enforce hard local quota caps below free-tier limits.
+2. **Quota / free-tier threshold reached** (e.g., 85% Tavily monthly cap or 7-day OAuth token expiry alert).
+3. **Unlicensed or vocal audio asset** detected (automatic instrumental filter).
+4. **Viral spike** on a published post (>48h old surge alert in Telegram).
+5. **High-risk or escalated comment** requiring owner judgment.
+6. **Platform policy / API auth failure** (rate-limited cron failure alerts).
+7. **Render or QA validation failure** (`volumedetect`, `blackdetect`, `.ass` subtitle audit, duration mismatch).
+8. **Any publish action without explicit owner approval** (fail-closed manual modes + atomic D1 claim locks).

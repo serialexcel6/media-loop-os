@@ -61,4 +61,8 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(idxSrc.includes("SELECT job_id, topic, status, script_json, created_at FROM jobs"));
   const calSrc = fs.readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
   assert.ok(calSrc.includes("threads/text_am"));
+  assert.ok(calSrc.includes("cal_view:grid_${d}"));
+  assert.ok(pitchSrc.includes('action === "edit_menu"'));
+  const ttSrc = fs.readFileSync(new URL("../src/tiktok.js", import.meta.url), "utf8");
+  assert.ok(!ttSrc.includes("serial-excel-6e.workers.dev"));
 });

@@ -9,6 +9,7 @@ import urllib.request
 from typing import Any
 
 from core.brand_loader import BrandKnowledge
+from core.http_retry import urlopen_with_retry
 from core.uk_purity import audit_script_ukrainian, is_ukrainian_lang, ukrainian_purity_prompt_block
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -20,12 +21,19 @@ PREFERRED_TEXT_MODELS = (
 )
 
 
-def _http_json(url: str, payload: dict[str, Any] | None = None, timeout: int = 90) -> dict[str, Any]:
+def _http_json(
+    url: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 90,
+    api_key: str = "",
+) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
+    headers: dict[str, str] = {"Content-Type": "application/json"} if data is not None else {}
+    if api_key:
+        headers["x-goog-api-key"] = api_key
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urlopen_with_retry(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -35,7 +43,7 @@ def _http_json(url: str, payload: dict[str, Any] | None = None, timeout: int = 9
 def discover_text_models(api_key: str) -> list[str]:
     candidates = list(PREFERRED_TEXT_MODELS)
     try:
-        data = _http_json(f"{API_BASE}/models?key={api_key}", timeout=30)
+        data = _http_json(f"{API_BASE}/models", timeout=30, api_key=api_key)
         for model in data.get("models", []):
             name = model.get("name", "").replace("models/", "")
             methods = model.get("supportedGenerationMethods", [])
@@ -72,10 +80,10 @@ def research_trends_and_music(api_key: str, model_name: str, topic: str, languag
         "tools": [{"google_search": {}}],
         "generationConfig": {"temperature": 0.3},
     }
-    url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
+    url = f"{API_BASE}/models/{model_name}:generateContent"
     try:
         print(f"[brain] Running live Google Search research ({model_name})...", flush=True)
-        resp = _http_json(url, payload=payload, timeout=60)
+        resp = _http_json(url, payload=payload, timeout=60, api_key=api_key)
         parts = resp["candidates"][0]["content"]["parts"]
         brief = "".join(p.get("text", "") for p in parts).strip()
         if brief:
@@ -450,11 +458,11 @@ def generate_script(
 
     last_error: Exception | None = None
     for model_name in models:
-        url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
+        url = f"{API_BASE}/models/{model_name}:generateContent"
         for attempt in range(2):
             try:
                 print(f"[brain] Generating full package with {model_name}...", flush=True)
-                resp = _http_json(url, payload=payload, timeout=90)
+                resp = _http_json(url, payload=payload, timeout=90, api_key=api_key)
                 parts = resp["candidates"][0]["content"]["parts"]
                 raw_text = "".join(p.get("text", "") for p in parts).strip()
                 script = _parse_json_response(raw_text)
@@ -483,6 +491,7 @@ def generate_script(
                                     "generationConfig": {"temperature": 0.35, "responseMimeType": "application/json"},
                                 },
                                 timeout=60,
+                            api_key=api_key,
                             )
                             t_raw = "".join(p.get("text", "") for p in t_resp["candidates"][0]["content"]["parts"]).strip()
                             t_script = _parse_json_response(t_raw)
@@ -517,6 +526,7 @@ def generate_script(
                                 },
                             },
                             timeout=100,
+                        api_key=api_key,
                         )
                         dir_raw = "".join(
                             p.get("text", "") for p in dir_resp["candidates"][0]["content"]["parts"]
@@ -590,6 +600,7 @@ def generate_script(
                                     "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
                                 },
                                 timeout=70,
+                                api_key=api_key,
                             )
                             p_raw = "".join(p.get("text", "") for p in p_resp["candidates"][0]["content"]["parts"]).strip()
                             p_script = _parse_json_response(p_raw)

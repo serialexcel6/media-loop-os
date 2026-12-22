@@ -265,11 +265,48 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
   };
   const tierLockBlock = normTier && tierHints[normTier] ? tierHints[normTier] : "";
   const todaySlot = getTodayConveyorHint();
-  const calPlan = await getUpcomingCalendarGaps(env, profile.slug, clamped, 14).catch(() => ({
-    horizonDays: 14,
-    occupiedInHorizon: 0,
-    gaps: [],
-  }));
+  let calPlan = { horizonDays: 7, occupiedInHorizon: 0, gaps: [] };
+  try {
+    const nowIso = new Date().toISOString();
+    const weekEndIso = new Date(Date.now() + 7 * 86400_000).toISOString();
+    const slotRes = await env.DB.prepare(
+      `SELECT scheduled_utc, platform, format, status FROM calendar_slots
+       WHERE brand_slug = ? AND status != 'skipped' AND scheduled_utc >= ? AND scheduled_utc <= ?
+       ORDER BY scheduled_utc ASC LIMIT 40`
+    ).bind(profile.slug, nowIso, weekEndIso).all();
+    const allSlots = slotRes?.results || [];
+    if (allSlots.length > 0) {
+      const filledDays = new Set(
+        allSlots.filter((s) => s.status === "ready" || s.status === "published").map((s) => String(s.scheduled_utc).slice(0, 10))
+      );
+      const emptyPrimary = allSlots.filter(
+        (s) => s.status === "empty" && ["shorts", "video", "reels", "carousel", "stories"].includes(String(s.format || ""))
+      );
+      calPlan = {
+        horizonDays: 7,
+        occupiedInHorizon: filledDays.size,
+        gaps: emptyPrimary.slice(0, clamped).map((s) => {
+          const fmt = String(s.format || "shorts");
+          const recTier = fmt === "carousel" ? "t2" : (fmt === "stories" ? "t1" : "t4");
+          const dt = String(s.scheduled_utc || "").slice(5, 16).replace("T", " ");
+          return {
+            label: `${dt} UTC`,
+            tzLabel: "Киев",
+            expectedFormat: fmt,
+            recommendedTier: recTier,
+            targetPlatforms: `${s.platform}/${fmt}`,
+          };
+        }),
+      };
+    }
+  } catch {}
+  if (!calPlan.gaps.length) {
+    calPlan = await getUpcomingCalendarGaps(env, profile.slug, clamped, 14).catch(() => ({
+      horizonDays: 14,
+      occupiedInHorizon: 0,
+      gaps: [],
+    }));
+  }
   const calendarGapsBlock = calPlan.gaps.length
     ? [
         `CALENDAR GAP PLAN (Next ${calPlan.horizonDays} days: ${calPlan.occupiedInHorizon}/${calPlan.horizonDays} days scheduled):`,

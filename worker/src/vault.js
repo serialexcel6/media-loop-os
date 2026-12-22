@@ -513,7 +513,12 @@ export async function runScheduledPublications(env) {
 
     // 5-minute pre-publish reminder whenever manual mode is active on YouTube and/or TikTok
     if (manualTargets.length > 0 && !meta.manual_reminder_sent && targetMs <= nowMs + 5 * 60_000 + 30_000) {
-      await sendManualPublishReminder(env, j, meta, manualTargets);
+      const trackedInCal = await env.DB.prepare(
+        `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND status IN ('ready', 'publishing', 'published') LIMIT 1`
+      ).bind(j.job_id).first().catch(() => null);
+      if (!trackedInCal) {
+        await sendManualPublishReminder(env, j, meta, manualTargets);
+      }
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
         `UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
@@ -1193,7 +1198,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     if (todaySlots.length) rows.push(todaySlots);
     rows.push(tomorrowSlots);
     rows.push([
-      { text: "📅 Календарь 14 дн.", callback_data: "queue_view:14d" },
+      { text: "📅 Календарь", callback_data: "cal_view:week" },
       { text: "✏️ Ввести вручную", callback_data: `vault_sched_manual:${jobId}` },
     ]);
 

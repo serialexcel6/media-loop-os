@@ -1252,7 +1252,7 @@ export async function handleLogTikTokCommand(env, chatId, trimmed) {
   });
 }
 
-export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
+export async function handleAnalyticsCallback(env, ctx, chatId, cb, action, arg) {
   const token = env.TELEGRAM_BOT_TOKEN;
   if (action === "analytics_sync") {
     await tgApi(token, "answerCallbackQuery", {
@@ -1303,12 +1303,20 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
     const active = await getActiveBrand(env);
     if (arg === "refresh") {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧠 Обучаю Playbook по 6 площадкам..." });
-      const res = await runWeeklyPlaybookUpdate(env, active);
-      if (!res.ok) {
-        await sendText(token, chatId, `⚠️ Не удалось обновить Playbook: ${res.error}`);
-        return true;
-      }
-      await sendPlaybookCard(env, chatId, active, res.playbook);
+      const work = async () => {
+        try {
+          const res = await runWeeklyPlaybookUpdate(env, active);
+          if (!res.ok) {
+            await sendText(token, chatId, `⚠️ Не удалось обновить Playbook: ${res.error}`);
+            return;
+          }
+          await sendPlaybookCard(env, chatId, active, res.playbook);
+        } catch (err) {
+          await sendText(token, chatId, `⚠️ Ошибка обновления Playbook: ${String(err).slice(0, 160)}`);
+        }
+      };
+      if (ctx?.waitUntil) ctx.waitUntil(work());
+      else await work();
       return true;
     }
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });

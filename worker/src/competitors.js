@@ -1029,25 +1029,29 @@ export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, ar
       callback_query_id: cb.id,
       text: action === "comp_scan" ? "🔍 Сканирую конкурентов..." : "🔭 Ищу конкурентов...",
     });
-    if (action === "comp_scan") {
-      await Promise.all([
-        scanTelegramCompetitors(env, active).catch(() => null),
-        scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
-      ]);
-    }
-    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
-      brand: active,
-      topic: mode,
-      voice: env.DEFAULT_VOICE || "Algenib",
-      job_id: makeJobId(),
-      mode,
-      tier: "t4",
-    });
-    if (!dispatch.ok) {
-      await sendText(token, chatId, `⚠️ Dispatch failed: ${dispatch.error}`);
-      return true;
-    }
-    await sendText(token, chatId, `🔄 ${t(lang, msgKey)}`);
+    const work = async () => {
+      if (action === "comp_scan") {
+        await Promise.all([
+          scanTelegramCompetitors(env, active).catch(() => null),
+          scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
+        ]);
+      }
+      const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+        brand: active,
+        topic: mode,
+        voice: env.DEFAULT_VOICE || "Algenib",
+        job_id: makeJobId(),
+        mode,
+        tier: "t4",
+      });
+      if (!dispatch.ok) {
+        await sendText(token, chatId, `⚠️ Dispatch failed: ${dispatch.error}`);
+        return;
+      }
+      await sendText(token, chatId, `🔄 ${t(lang, msgKey)}`);
+    };
+    if (ctx?.waitUntil) ctx.waitUntil(work());
+    else await work();
     return true;
   }
 

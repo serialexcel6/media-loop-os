@@ -868,7 +868,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                 [{"text": "📡 Подобрать 3 темы по консенсусу", "callback_data": "discover_signals:3"}],
                 [
                     {"text": "🧹 Очистить черновики", "callback_data": "sys_open:clean_pitches"},
-                    {"text": "📅 Календарь 14 дн.", "callback_data": "queue_view:14d"},
+                    {"text": "📅 Календарь", "callback_data": "cal_view:week"},
                 ],
                 [
                     {"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"},
@@ -917,7 +917,7 @@ def run_single_agent(brand_slug: str, agent_key: str) -> int:
             "buttons": [
                 [
                     {"text": "🧹 Очистить черновики", "callback_data": "sys_open:clean_pitches"},
-                    {"text": "📅 Календарь 14 дн.", "callback_data": "queue_view:14d"},
+                    {"text": "📅 Календарь", "callback_data": "cal_view:week"},
                 ],
                 [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
             ],
@@ -955,7 +955,7 @@ def run_single_agent(brand_slug: str, agent_key: str) -> int:
             "role": f"You are {name}, Packaging & Visual Producer. Look at duration buckets (`avg_views_by_duration_bucket`), retention metrics, and brand tone. Give concrete packaging upgrades: 0-2s visual stop-frame, pacing/cut rhythm, audio/pause style, and which formats (T2 Carousel vs T4/T5 Video vs X thread vs 16:9) to prioritize this week.",
             "buttons": [
                 [
-                    {"text": "📅 Календарь 14 дн.", "callback_data": "queue_view:14d"},
+                    {"text": "📅 Календарь", "callback_data": "cal_view:week"},
                     {"text": "📡 Подобрать темы", "callback_data": "discover_signals:3"},
                 ],
                 [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],

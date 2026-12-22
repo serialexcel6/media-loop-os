@@ -378,6 +378,52 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     return true;
   }
 
+  if (action === "edit_menu" || action === "edit_back") {
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: action === "edit_menu" ? "🎛 Правки и звук" : "◀️ Основное меню",
+    });
+    const kb =
+      action === "edit_menu"
+        ? [
+            [
+              { text: "🎵 Сменить трек", callback_data: `remix_music:${jobId}` },
+              { text: "🔉 −2%", callback_data: `vol_down:${jobId}` },
+              { text: "🔊 +2%", callback_data: `vol_up:${jobId}` },
+            ],
+            [
+              { text: "🛠 Пересобрать", callback_data: `repair:${jobId}` },
+              { text: "✏️ Команды", callback_data: `repair_help:${jobId}` },
+            ],
+            [
+              { text: "🔄 Перегенерировать", callback_data: `regen:${jobId}` },
+              { text: "◀️ Назад", callback_data: `edit_back:${jobId}` },
+            ],
+          ]
+        : [
+            [
+              { text: "✅ Опубликовать", callback_data: `approve:${jobId}` },
+              { text: "📅 В календарь", callback_data: `vault_sched_menu:${jobId}` },
+            ],
+            [
+              { text: "🏛 Разбор агентов", callback_data: `ai_review:${jobId}` },
+              { text: "📦 В хранилище", callback_data: `vault:${jobId}` },
+            ],
+            [
+              { text: "🎛 Правки / Звук", callback_data: `edit_menu:${jobId}` },
+              { text: "❌ Пропустить", callback_data: `skip:${jobId}` },
+            ],
+          ];
+    if (cb?.message?.message_id) {
+      await tgApi(token, "editMessageReplyMarkup", {
+        chat_id: chatId,
+        message_id: cb.message.message_id,
+        reply_markup: { inline_keyboard: kb },
+      });
+    }
+    return true;
+  }
+
   if (action === "repair_help") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Команды правки" });
     await sendText(

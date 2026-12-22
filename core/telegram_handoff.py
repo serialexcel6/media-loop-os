@@ -224,30 +224,19 @@ def send_video_for_approval(
     if len(caption) > 1000:
         caption = caption[:997] + "..."
 
-    kb_rows = [
+    reply_markup = {
+        "inline_keyboard": [
             [
                 {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
                 {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
-            ],
-    ]
-    reply_markup = {
-        "inline_keyboard": kb_rows + [
-            [
-                {"text": "🎵 Музыка", "callback_data": f"remix_music:{job_id}"},
-                {"text": "🔉 −2%", "callback_data": f"vol_down:{job_id}"},
-                {"text": "🔊 +2%", "callback_data": f"vol_up:{job_id}"},
-            ],
-            [
                 {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
-                {"text": "✏️ Правка", "callback_data": f"repair_help:{job_id}"},
-                {"text": "🛠 Монтаж", "callback_data": f"repair:{job_id}"},
             ],
             [
-                {"text": "🔄 Перегенерировать", "callback_data": f"regen:{job_id}"},
-                {"text": "❌ Skip", "callback_data": f"skip:{job_id}"},
+                {"text": "🎛 Правки / Звук", "callback_data": f"edit_menu:{job_id}"},
+                {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
             ],
         ]
     }

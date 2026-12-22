@@ -20,6 +20,7 @@ import re
 from typing import Any
 import urllib.request
 
+from core.http_retry import urlopen_with_retry
 from core.uk_purity import audit_script_ukrainian, is_ukrainian_lang, ukrainian_purity_prompt_block
 
 
@@ -40,7 +41,7 @@ def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
             headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "User-Agent": "MediaLoopOS/5.0"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urlopen_with_retry(req, timeout=45) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             raw = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")
             raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
@@ -297,14 +298,14 @@ def _call_single_reviewer(
             "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
         }
         req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST",
         )
         for _att in range(2):
             try:
-                with urllib.request.urlopen(req, timeout=95) as resp:
+                with urlopen_with_retry(req, timeout=95) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
                 txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
@@ -858,13 +859,13 @@ def _synthesize_repair_plan(
             "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
         }
         req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urlopen_with_retry(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
             txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)

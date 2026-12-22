@@ -46,7 +46,17 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v5.9.1" in line for line in lines))
+        self.assertTrue(any("v5.9.2" in line for line in lines))
+
+    def test_v592_ux_and_security_invariants(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        tg_src = (repo_root / "core" / "telegram_handoff.py").read_text(encoding="utf-8")
+        self.assertIn("edit_menu:{job_id}", tg_src)
+        br_src = (repo_root / "core" / "brain.py").read_text(encoding="utf-8")
+        self.assertNotIn("?key={api_key}", br_src)
+        self.assertIn("x-goog-api-key", br_src)
+        st_src = (repo_root / "core" / "strategist.py").read_text(encoding="utf-8")
+        self.assertNotIn("queue_view:14d", st_src)
 
 
 if __name__ == "__main__":

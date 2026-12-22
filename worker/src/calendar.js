@@ -1297,34 +1297,56 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   let text = "";
   const kb = [];
 
-  if (tab === "grid") {
+  if (tab === "grid" || String(tab).startsWith("grid_")) {
     const tpl = await getCalendarTemplate(env, brandSlug);
-    const lines = [
-      `⚙️ <b>Недельная сетка календаря</b> (<code>${escapeHtml(brandSlug)}</code>)`,
-      `<i>Нажми на любой слот, чтобы включить или выключить его в авто-расписании:</i>`,
-      "",
-    ];
-    for (let d = 1; d <= 7; d++) {
-      const dayItems = tpl.filter((x) => x.dow === d);
-      if (!dayItems.length) continue;
-      const summary = dayItems
-        .map((x) => `${x.enabled ? "✅" : "⬜"} ${x.time} ${formatSlotTag(x.platform, x.format)}`)
-        .join(" | ");
-      lines.push(`<b>${DOW_LABELS[d]}:</b> ${summary}`);
-    }
-    text = lines.join("\n");
-    kb.push([{ text: "🧠 Авто-время (из аналитики)", callback_data: "cal_autotime:preview" }]);
-    for (let i = 0; i < tpl.length; i += 2) {
-      const row = [];
-      for (const item of tpl.slice(i, i + 2)) {
-        const p = PLATFORMS[item.platform] || { short: item.platform };
-        const f = FORMAT_LABELS[item.format] || item.format;
-        row.push({
-          text: `${item.enabled ? "✅" : "⬜"} ${DOW_LABELS[item.dow]} ${item.time} ${p.short} ${f}`,
-          callback_data: `cal_tpl_toggle:${item.id}`,
-        });
+    const selDow = String(tab).startsWith("grid_") ? Number(String(tab).slice(5)) : 0;
+    if (selDow >= 1 && selDow <= 7) {
+      const dayItems = tpl.filter((x) => x.dow === selDow).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      const lines = [
+        `⚙️ <b>Сетка — ${DOW_LABELS[selDow]}</b> (<code>${escapeHtml(brandSlug)}</code>)`,
+        `<i>Нажми на слот, чтобы включить или выключить его:</i>`,
+        "",
+        ...dayItems.map((x) => `${x.enabled ? "✅" : "⬜"} <b>${x.time}</b> · ${formatSlotTag(x.platform, x.format)}`),
+      ];
+      text = lines.join("\n");
+      for (let i = 0; i < dayItems.length; i += 2) {
+        const row = [];
+        for (const item of dayItems.slice(i, i + 2)) {
+          const p = PLATFORMS[item.platform] || { short: item.platform };
+          const f = FORMAT_LABELS[item.format] || item.format;
+          row.push({
+            text: `${item.enabled ? "✅" : "⬜"} ${item.time} ${p.short} ${f}`,
+            callback_data: `cal_tpl_toggle:${item.id}|${selDow}`,
+          });
+        }
+        kb.push(row);
       }
-      kb.push(row);
+      kb.push([{ text: "◀️ Все дни недели", callback_data: "cal_view:grid" }]);
+    } else {
+      const lines = [
+        `⚙️ <b>Недельная сетка календаря</b> (<code>${escapeHtml(brandSlug)}</code>)`,
+        `<i>Выбери день недели ниже, чтобы редактировать его слоты:</i>`,
+        "",
+      ];
+      for (let d = 1; d <= 7; d++) {
+        const dayItems = tpl.filter((x) => x.dow === d);
+        if (!dayItems.length) continue;
+        const enabledCnt = dayItems.filter((x) => x.enabled).length;
+        const summary = dayItems
+          .filter((x) => x.enabled)
+          .sort((a, b) => String(a.time).localeCompare(String(b.time)))
+          .map((x) => `${x.time} ${PLATFORMS[x.platform]?.short || x.platform}`)
+          .join(" · ");
+        lines.push(`<b>${DOW_LABELS[d]} (${enabledCnt}/${dayItems.length}):</b> ${summary || "<i>выкл.</i>"}`);
+      }
+      text = lines.join("\n");
+      kb.push([{ text: "🧠 Авто-время (из аналитики)", callback_data: "cal_autotime:preview" }]);
+      const dayBtn = (d) => {
+        const on = tpl.filter((x) => x.dow === d && x.enabled).length;
+        return { text: `${DOW_LABELS[d]} (${on})`, callback_data: `cal_view:grid_${d}` };
+      };
+      kb.push([dayBtn(1), dayBtn(2), dayBtn(3), dayBtn(4)]);
+      kb.push([dayBtn(5), dayBtn(6), dayBtn(7)]);
     }
   } else {
     const rows = await env.DB.prepare(
@@ -1408,7 +1430,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   ]);
   kb.push([
     { text: "➕ Слот", callback_data: "cal_add:start" },
-    { text: tab === "grid" ? "• ⚙️ Сетка •" : "⚙️ Сетка", callback_data: "cal_view:grid" },
+    { text: (tab === "grid" || String(tab).startsWith("grid_")) ? "• ⚙️ Сетка •" : "⚙️ Сетка", callback_data: "cal_view:grid" },
   ]);
 
   const payload = {
@@ -1901,8 +1923,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_tpl_toggle") {
+    const [tplId, backDow] = String(arg || "").split("|");
     const tpl = await getCalendarTemplate(env, brandSlug);
-    const target = tpl.find((x) => x.id === arg);
+    const target = tpl.find((x) => x.id === tplId);
     if (target) {
       target.enabled = !target.enabled;
       await saveCalendarTemplate(env, brandSlug, tpl);
@@ -1911,7 +1934,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       callback_query_id: cb.id,
       text: target?.enabled ? "✅ Слот включён в сетку" : "⬜ Слот выключен",
     });
-    await sendCalendarView(env, chatId, "grid", msgId);
+    await sendCalendarView(env, chatId, backDow ? `grid_${backDow}` : "grid", msgId);
     return true;
   }
 
@@ -2028,21 +2051,28 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       return true;
     }
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✨ Адаптирую подпись..." });
-    let meta = {};
-    let sc = {};
-    try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    try { sc = JSON.parse(j.script_json || "{}"); } catch {}
-    const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
-    const gen = await generateSlotContent(env, brandSlug, s, j);
-    const title = String(sc.title || j.topic || gen.title || jobId).trim();
-    const bodyText = gen.ok && gen.body_text ? gen.body_text : (s.platform === "youtube" ? `${title} #shorts` : String(sc.tiktok_seo_caption || title));
-    const extraText = gen.ok ? gen.extra_text : String(sc.youtube_description || "");
-
-    await env.DB.prepare(
-      `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
-       WHERE slot_id = ?`
-    ).bind(jobId, title, bodyText, extraText, driveUrl, slotId).run();
-    await sendSlotCard(env, chatId, slotId, msgId);
+    const work = async () => {
+      try {
+        let meta = {};
+        let sc = {};
+        try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+        try { sc = JSON.parse(j.script_json || "{}"); } catch {}
+        const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+        const gen = await generateSlotContent(env, brandSlug, s, j);
+        const title = String(sc.title || j.topic || gen.title || jobId).trim();
+        const bodyText = gen.ok && gen.body_text ? gen.body_text : (s.platform === "youtube" ? `${title} #shorts` : String(sc.tiktok_seo_caption || title));
+        const extraText = gen.ok ? gen.extra_text : String(sc.youtube_description || "");
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
+           WHERE slot_id = ?`
+        ).bind(jobId, title, bodyText, extraText, driveUrl, slotId).run();
+        await sendSlotCard(env, chatId, slotId, msgId);
+      } catch (err) {
+        await sendText(token, chatId, `⚠️ Ошибка привязки слота: ${String(err).slice(0, 160)}`);
+      }
+    };
+    if (ctx?.waitUntil) ctx.waitUntil(work());
+    else await work();
     return true;
   }
 

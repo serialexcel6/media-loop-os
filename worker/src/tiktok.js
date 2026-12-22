@@ -111,7 +111,7 @@ export function getWorkerBaseUrl(env, requestUrl = "") {
       return new URL(requestUrl).origin;
     } catch {}
   }
-  return "https://media-loop-os-hub.serial-excel-6e.workers.dev";
+  return "https://media-loop-os-hub.workers.dev";
 }
 
 

@@ -101,7 +101,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.9.1";
+const OS_VERSION = "5.9.2";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -578,7 +578,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
   }
 
   if (trimmed === "/queue" || trimmed.startsWith("/queue@")) {
-    await sendQueueCalendar(env, chatId);
+    await sendCalendarView(env, chatId, "week");
     return;
   }
 
@@ -792,7 +792,7 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
-  if (await handleAnalyticsCallback(env, chatId, callbackQuery, action, jobId)) {
+  if (await handleAnalyticsCallback(env, ctx, chatId, callbackQuery, action, jobId)) {
     return;
   }
 
@@ -842,6 +842,11 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   }
 
   if (await handleCalendarCallback(env, ctx, chatId, callbackQuery, action, jobId)) {
+    return;
+  }
+  if (action === "queue_view") {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "📅 Календарь" });
+    await sendCalendarView(env, chatId, "week");
     return;
   }
   if (await handleQueueCallback(env, chatId, callbackQuery, action, jobId)) {
