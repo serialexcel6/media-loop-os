@@ -4,6 +4,7 @@ import {
   runCalendarReminders,
   runMorningTrendScout,
   runWeeklyAdaptiveTiming,
+  runWeeklyPlaybookUpdate,
   sendCalendarView,
 } from "./calendar.js";
 /**
@@ -1043,6 +1044,7 @@ export default {
     // Monday morning (UTC day 1): autonomous weekly Adaptive Timing check with guardrails
     if (new Date().getUTCDay() === 1) {
       await runWeeklyAdaptiveTiming(env, active).catch(() => null);
+      await runWeeklyPlaybookUpdate(env, active).catch(() => null);
     }
     const trendScout = await runMorningTrendScout(env, active).catch(() => null);
     const summary = await buildMorningPage(env, trendScout);

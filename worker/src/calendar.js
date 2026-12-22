@@ -472,17 +472,19 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
   await ensureCalendarTables(env);
   const rows = await env.DB.prepare(
     `SELECT platform, published_at, views FROM analytics_videos
-     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 30`
+     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 10`
   ).bind(brandSlug).all().catch(() => ({ results: [] }));
 
-  const buckets = { youtube: {}, tiktok: {} };
+  const buckets = { youtube: {}, tiktok: {}, instagram: {}, telegram: {}, threads: {} };
   for (const r of rows?.results || []) {
     const plat = String(r.platform || "").toLowerCase();
     if (!buckets[plat]) continue;
+    const minViews = plat === "youtube" || plat === "tiktok" ? 30 : 10;
+    if (Number(r.views || 0) < minViews) continue;
     const dt = new Date(r.published_at);
     if (Number.isNaN(dt.getTime())) continue;
     const hh = Number(getKyivParts(dt).hhmm.slice(0, 2));
-    if (hh < 10 || hh > 22) continue;
+    if (hh < 9 || hh > 22) continue;
     if (!buckets[plat][hh]) buckets[plat][hh] = [];
     buckets[plat][hh].push(Number(r.views || 0));
   }
@@ -490,15 +492,20 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
   const tpl = await getCalendarTemplate(env, brandSlug);
   const changes = [];
 
-  function tryShift(plat, fmt, minuteStr) {
+  function tryShift(plat, fmt, minuteStr, opts = {}) {
+    const { minSamples = 3, minHour = 10, maxHour = 22, idSuffix = "", labelSuffix = "" } = opts;
     const platMap = buckets[plat] || {};
     const eligible = Object.entries(platMap)
       .map(([h, arr]) => ({ hour: Number(h), n: arr.length, median: medianOf(arr) }))
-      .filter((x) => x.n >= 5 && x.hour >= 10 && x.hour <= 22)
+      .filter((x) => x.n >= minSamples && x.hour >= minHour && x.hour <= maxHour)
       .sort((a, b) => b.median - a.median);
     if (!eligible.length) return null;
     const best = eligible[0];
-    const curSlot = tpl.find((x) => x.platform === plat && x.format === fmt && x.enabled);
+    const matchFn = (x) =>
+      x.platform === plat &&
+      x.format === fmt &&
+      (!idSuffix || String(x.id || "").endsWith(idSuffix));
+    const curSlot = tpl.find((x) => matchFn(x) && x.enabled);
     if (!curSlot) return null;
     const curHour = Number(String(curSlot.time || "19:00").slice(0, 2));
     if (best.hour === curHour) return null;
@@ -506,20 +513,24 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
     if (curMed > 0 && best.median < curMed * 1.15) return null;
     const newTime = `${String(best.hour).padStart(2, "0")}:${minuteStr}`;
     for (const item of tpl) {
-      if (item.platform === plat && item.format === fmt) item.time = newTime;
+      if (matchFn(item)) item.time = newTime;
     }
-    changes.push(`${PLATFORMS[plat].short} ${curSlot.time}→${newTime}`);
+    changes.push(`${PLATFORMS[plat].short}${labelSuffix} ${curSlot.time}→${newTime}`);
     return best.hour;
   }
 
-  const newYtHour = tryShift("youtube", "shorts", "30");
-  tryShift("tiktok", "video", "30");
-  if (newYtHour !== null) {
+  const newYtHour = tryShift("youtube", "shorts", "30", { minSamples: 5, minHour: 10, maxHour: 22 });
+  tryShift("tiktok", "video", "30", { minSamples: 5, minHour: 10, maxHour: 22 });
+  const newIgHour = tryShift("instagram", "reels", "45", { minSamples: 3, minHour: 10, maxHour: 22 });
+  if (newIgHour === null && newYtHour !== null) {
     const igTime = `${String(newYtHour).padStart(2, "0")}:45`;
     for (const item of tpl) {
       if (item.platform === "instagram" && item.format === "reels") item.time = igTime;
     }
   }
+  tryShift("telegram", "post", "00", { minSamples: 3, minHour: 10, maxHour: 22 });
+  tryShift("threads", "text", "30", { minSamples: 3, minHour: 9, maxHour: 15, idSuffix: "_th_am", labelSuffix: " дн." });
+  tryShift("threads", "text", "30", { minSamples: 3, minHour: 16, maxHour: 22, idSuffix: "_th_pm", labelSuffix: " веч." });
 
   if (changes.length > 0) {
     await saveCalendarTemplate(env, brandSlug, tpl);
@@ -540,10 +551,10 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
 export async function computeOptimalPublishTimes(env, brandSlug) {
   const rows = await env.DB.prepare(
     `SELECT platform, published_at, views FROM analytics_videos
-     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 30`
+     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 10`
   ).bind(brandSlug).all().catch(() => ({ results: [] }));
 
-  const buckets = { youtube: {}, tiktok: {} };
+  const buckets = { youtube: {}, tiktok: {}, instagram: {}, telegram: {}, threads: {} };
   for (const r of rows?.results || []) {
     const plat = String(r.platform || "").toLowerCase();
     if (!buckets[plat]) continue;
@@ -554,7 +565,7 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
     buckets[plat][hh].push(Number(r.views || 0));
   }
 
-  function rankPlatform(platMap, fallbackHour) {
+  function rankPlatform(platMap, fallbackHour, minuteStr = "30", minHour = 9, maxHour = 22) {
     const stats = Object.entries(platMap)
       .map(([hStr, arr]) => {
         const hour = Number(hStr);
@@ -563,6 +574,7 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
         const score = med * 0.7 + Math.min(maxV, med * 4) * 0.3;
         return { hour, n: arr.length, median: med, max: maxV, score };
       })
+      .filter((x) => x.hour >= minHour && x.hour <= maxHour)
       .sort((a, b) => b.score - a.score);
 
     const reliable = stats.filter((x) => x.n >= 3);
@@ -571,30 +583,37 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
     const altMorning = reliable.find((x) => x.hour >= 9 && x.hour <= 14 && x.hour !== bestHour) || null;
     return {
       bestHour,
-      bestTime: `${String(bestHour).padStart(2, "0")}:30`,
+      bestTime: `${String(bestHour).padStart(2, "0")}:${minuteStr}`,
       altMorningTime: altMorning ? `${String(altMorning.hour).padStart(2, "0")}:00` : "11:00",
       topBuckets: (reliable.length ? reliable : stats).slice(0, 3),
       sampleSize: Object.values(platMap).reduce((acc, a) => acc + a.length, 0),
     };
   }
 
-  const yt = rankPlatform(buckets.youtube, 19);
-  const tt = rankPlatform(buckets.tiktok, 18);
-  // Keep Instagram Reels aligned with the proven evening prime-time (15 min after YT Shorts)
-  const igReelsTime = `${String(yt.bestHour).padStart(2, "0")}:45`;
+  const yt = rankPlatform(buckets.youtube, 19, "30");
+  const tt = rankPlatform(buckets.tiktok, 18, "30");
+  const ig = rankPlatform(buckets.instagram, yt.bestHour, "45");
+  const tg = rankPlatform(buckets.telegram, 19, "00");
+  const thAm = rankPlatform(buckets.threads, 11, "30", 9, 15);
+  const thPm = rankPlatform(buckets.threads, 20, "30", 16, 22);
   return {
     youtube: yt,
     tiktok: tt,
+    instagram: ig,
+    telegram: tg,
+    threads_am: thAm,
+    threads_pm: thPm,
     recommended: {
       "youtube/shorts": yt.bestTime,
       "tiktok/video": tt.bestTime,
       "tiktok/carousel": tt.altMorningTime,
-      "instagram/reels": igReelsTime,
+      "instagram/reels": ig.bestTime,
       "instagram/carousel": "13:30",
-      "instagram/stories": `${String(Math.min(22, yt.bestHour + 1)).padStart(2, "0")}:15`,
+      "instagram/stories": `${String(Math.min(22, ig.bestHour + 1)).padStart(2, "0")}:15`,
       "x/text": "21:00",
-      "telegram/post": "19:00",
-      "threads/text": "20:30",
+      "telegram/post": tg.bestTime,
+      "threads/text": thPm.bestTime,
+      "threads/text_am": thAm.bestTime,
     },
   };
 }
@@ -766,8 +785,110 @@ Return ONLY valid JSON:
   };
 }
 
+export async function getBrandPlaybook(env, brandSlug) {
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`)
+      .bind(`brand_playbook_${brandSlug}`)
+      .first();
+    return row?.value ? JSON.parse(row.value) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function runWeeklyPlaybookUpdate(env, brandSlug) {
+  const profile = await getBrandProfile(env, brandSlug);
+  const brandName = profile?.display_name || brandSlug;
+  const lang = profile?.language || "uk";
+
+  const [topRows, weakRows, outRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT platform, title, views, likes, comments, saves, full_watch_rate
+       FROM analytics_videos WHERE brand_slug = ? AND views > 0
+       ORDER BY views DESC LIMIT 12`
+    ).bind(brandSlug).all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      `SELECT platform, title, views, likes
+       FROM analytics_videos WHERE brand_slug = ? AND views >= 0
+       ORDER BY views ASC LIMIT 6`
+    ).bind(brandSlug).all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      `SELECT platform, handle, title, views, outlier_score
+       FROM competitor_outliers WHERE brand_slug = ?
+       ORDER BY outlier_score DESC, views DESC LIMIT 8`
+    ).bind(brandSlug).all().catch(() => ({ results: [] })),
+  ]);
+
+  const winners = (topRows?.results || [])
+    .map((r) => `- [${r.platform}] "${String(r.title || "").slice(0, 80)}" (views=${r.views}, likes=${r.likes}, saves=${r.saves}, fw=${Math.round(r.full_watch_rate || 0)}%)`)
+    .join("\n");
+  const weak = (weakRows?.results || [])
+    .map((r) => `- [${r.platform}] "${String(r.title || "").slice(0, 75)}" (views=${r.views})`)
+    .join("\n");
+  const outliers = (outRows?.results || [])
+    .map((r) => `- [${r.platform} @${r.handle}] "${String(r.title || "").slice(0, 80)}" (views=${r.views}, ${Number(r.outlier_score || 0).toFixed(1)}x)`)
+    .join("\n");
+
+  if (!winners && !outliers) {
+    return { ok: false, error: "Недостаточно данных аналитики для обучения Playbook" };
+  }
+
+  const prompt = `You are the chief growth & retention strategist for brand "${brandName}" (content language: ${lang}).
+Synthesize a concise, actionable SELF-LEARNING PLAYBOOK from real cross-platform performance data (YouTube, TikTok, Instagram, Telegram, Threads) and competitor breakouts.
+
+TOP OWN CONTENT:
+${winners || "(none yet)"}
+
+WEAK OWN CONTENT:
+${weak || "(none yet)"}
+
+COMPETITOR BREAKOUTS:
+${outliers || "(none yet)"}
+
+Return ONLY valid JSON:
+{
+  "winning_hooks": ["3-4 concrete hook formulas that win across platforms (in Russian, <=90 chars each)"],
+  "winning_topics": ["3-4 proven topic clusters to double down on (in Russian, <=90 chars each)"],
+  "avoid_patterns": ["2-3 specific weak patterns/angles to avoid (in Russian, <=90 chars each)"],
+  "cross_platform_bridges": ["2-3 specific ideas on turning text/Threads/TG winners into Shorts/Reels or vice versa (in Russian, <=100 chars each)"],
+  "summary_ru": "2 concise Russian sentences summarizing the core strategic shift for next week"
+}`;
+
+  const res = await callGeminiJson(env, prompt, 1100);
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || "Gemini error" };
+  }
+
+  const pb = {
+    winning_hooks: Array.isArray(res.data.winning_hooks) ? res.data.winning_hooks.slice(0, 4) : [],
+    winning_topics: Array.isArray(res.data.winning_topics) ? res.data.winning_topics.slice(0, 4) : [],
+    avoid_patterns: Array.isArray(res.data.avoid_patterns) ? res.data.avoid_patterns.slice(0, 3) : [],
+    cross_platform_bridges: Array.isArray(res.data.cross_platform_bridges) ? res.data.cross_platform_bridges.slice(0, 3) : [],
+    summary_ru: String(res.data.summary_ru || "").trim(),
+    updated_at: new Date().toISOString(),
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(`brand_playbook_${brandSlug}`, JSON.stringify(pb)).run();
+
+  return { ok: true, playbook: pb };
+}
+
 async function getLiveIntelligenceContext(env, brandSlug) {
   const parts = [];
+  const pb = await getBrandPlaybook(env, brandSlug);
+  if (pb) {
+    const pbLines = [];
+    if (pb.winning_hooks?.length) pbLines.push(`Winning hooks: ${pb.winning_hooks.join(" | ")}`);
+    if (pb.winning_topics?.length) pbLines.push(`Winning topics: ${pb.winning_topics.join(" | ")}`);
+    if (pb.avoid_patterns?.length) pbLines.push(`Avoid: ${pb.avoid_patterns.join(" | ")}`);
+    if (pb.cross_platform_bridges?.length) pbLines.push(`Cross-platform bridges: ${pb.cross_platform_bridges.join(" | ")}`);
+    if (pbLines.length) {
+      parts.push(`LEARNED BRAND PLAYBOOK (updated ${String(pb.updated_at || "").slice(0, 10)}):\n${pbLines.join("\n")}`);
+    }
+  }
   try {
     const topRows = await env.DB.prepare(
       `SELECT platform, title, views, likes, saves, full_watch_rate

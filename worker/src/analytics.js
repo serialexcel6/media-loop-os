@@ -10,6 +10,7 @@ import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getTikTokAccount, handleTikTokSetupCommand } from "./tiktok.js";
 import { getInstagramConfig, getInstagramStats, syncInstagramAnalytics } from "./instagram.js";
 import { getThreadsConfig, getThreadsStats, syncThreadsAnalytics } from "./threads.js";
+import { getBrandPlaybook, runWeeklyPlaybookUpdate } from "./calendar.js";
 import { getXConfig, getXStats, syncXAnalytics } from "./x.js";
 
 const CONVEYOR_SLOTS = {
@@ -1198,6 +1199,23 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
     await handleSingleAgentCommand(env, chatId, arg);
     return true;
   }
+  if (action === "council_playbook") {
+    const active = await getActiveBrand(env);
+    if (arg === "refresh") {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧠 Обучаю Playbook по 5 площадкам..." });
+      const res = await runWeeklyPlaybookUpdate(env, active);
+      if (!res.ok) {
+        await sendText(token, chatId, `⚠️ Не удалось обновить Playbook: ${res.error}`);
+        return true;
+      }
+      await sendPlaybookCard(env, chatId, active, res.playbook);
+      return true;
+    }
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    const pb = await getBrandPlaybook(env, active);
+    await sendPlaybookCard(env, chatId, active, pb);
+    return true;
+  }
   return false;
 }
 
@@ -1220,6 +1238,7 @@ export async function sendCouncilHub(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [{ text: "🏛 Общий Совет (все 5 агентов)", callback_data: "council_run:all" }],
+        [{ text: "🧠 Playbook бренда (обучение)", callback_data: "council_playbook:view" }],
         [
           { text: "🧠 Стратег", callback_data: "council_agent:strategist" },
           { text: "🔎 Коля • Аудит", callback_data: "council_agent:auditor" },
@@ -1287,4 +1306,48 @@ export async function handleStrategyCommand(env, chatId) {
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить Совет ИИ: ${dispatch.error}`);
   }
+}
+
+export async function sendPlaybookCard(env, chatId, brandSlug, pb) {
+  if (!pb) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: "🧠 <b>Playbook бренда ещё не сформирован</b>\n\nНажми кнопку ниже — система проанализирует все 5 площадок + конкурентов и сохранит рабочие хуки, темы и связки в память.",
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "🔄 Обучить Playbook сейчас", callback_data: "council_playbook:refresh" }],
+          [{ text: "◀️ В Совет ИИ", callback_data: "council_hub:open" }],
+        ],
+      },
+    });
+    return;
+  }
+  const dt = String(pb.updated_at || "").slice(0, 10);
+  const lines = [`🧠 <b>Playbook бренда</b> (<code>${escapeHtml(brandSlug)}</code> · ${dt})`];
+  if (pb.summary_ru) lines.push("", `💡 ${escapeHtml(pb.summary_ru)}`);
+  if (pb.winning_hooks?.length) {
+    lines.push("", "🎯 <b>Рабочие хуки:</b>", ...pb.winning_hooks.map((x) => `• ${escapeHtml(x)}`));
+  }
+  if (pb.winning_topics?.length) {
+    lines.push("", "🔥 <b>Сильные темы:</b>", ...pb.winning_topics.map((x) => `• ${escapeHtml(x)}`));
+  }
+  if (pb.avoid_patterns?.length) {
+    lines.push("", "🚫 <b>Не повторять:</b>", ...pb.avoid_patterns.map((x) => `• ${escapeHtml(x)}`));
+  }
+  if (pb.cross_platform_bridges?.length) {
+    lines.push("", "🌉 <b>Связки площадок:</b>", ...pb.cross_platform_bridges.map((x) => `• ${escapeHtml(x)}`));
+  }
+  lines.push("", "<i>Автоматически подставляется во все новые посты и обновляется каждый понедельник.</i>");
+  await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: lines.join("\n"),
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🔄 Переобучить сейчас", callback_data: "council_playbook:refresh" }],
+        [{ text: "◀️ В Совет ИИ", callback_data: "council_hub:open" }],
+      ],
+    },
+  });
 }
