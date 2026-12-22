@@ -773,6 +773,35 @@ function trimTitle(s, maxLen = 38) {
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
+function shortWholeWords(s, maxWords = 4, maxChars = 30) {
+  const clean = String(s || "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "Открыть";
+  const words = clean.split(" ").filter(Boolean);
+  const picked = [];
+  let len = 0;
+  for (const w of words) {
+    if (picked.length >= maxWords) break;
+    const nextLen = len + (picked.length ? 1 : 0) + w.length;
+    if (picked.length > 0 && nextLen > maxChars) break;
+    picked.push(w);
+    len = nextLen;
+  }
+  const res = picked.join(" ").replace(/[,:;\-–—]+$/, "").trim();
+  return res || "Открыть";
+}
+
+function fmtTitleLink(row, maxWords = 4, maxChars = 30) {
+  const label = shortWholeWords(row?.title, maxWords, maxChars);
+  const url = String(row?.url || "").trim();
+  if (/^https?:\/\//i.test(url)) {
+    return `<a href="${escapeHtml(url)}">${escapeHtml(label)} ↗</a>`;
+  }
+  return `<i>${escapeHtml(label)}</i>`;
+}
+
 function summarizePlatform(list) {
   let views = 0, likes = 0, comments = 0, saves = 0, fwSum = 0, fwCnt = 0, awSum = 0, awCnt = 0;
   for (const r of list) {
@@ -945,7 +974,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
       if (Number(r.saves) > 0) extras.push(`🔖 ${fmtN(r.saves)}`);
       if (Number(r.full_watch_rate) > 0) extras.push(`${Math.round(r.full_watch_rate)}%`);
       const ex = extras.length ? ` · ${extras.join(" · ")}` : "";
-      recLines.push(`• ${dtTag}<b>${fmtN(r.views)}</b>${ex}\n  <i>${escapeHtml(trimTitle(r.title, 40))}</i>`);
+      recLines.push(`• ${dtTag}${fmtTitleLink(r, 4, 30)} — <b>${fmtN(r.views)}</b>${ex}`);
     }
     blocks.push(recLines.join("\n"));
 
@@ -955,7 +984,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
     top3.forEach((r, i) => {
       const lk = Number(r.likes) > 0 ? ` · ❤️ ${fmtN(r.likes)}` : "";
       const fw = Number(r.full_watch_rate) > 0 ? ` · ${Math.round(r.full_watch_rate)}%` : "";
-      topLines.push(`${i + 1}. <b>${fmtN(r.views)}</b>${lk}${fw} — <i>${escapeHtml(trimTitle(r.title, 34))}</i>`);
+      topLines.push(`${i + 1}. ${fmtTitleLink(r, 4, 28)} — <b>${fmtN(r.views)}</b>${lk}${fw}`);
     });
     blocks.push(topLines.join("\n"));
 
@@ -1001,7 +1030,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
     blocks.push(
       [
         `⚡ <b>За 7 дней:</b> ${recent7.length} публ. · 👁 <b>${fmtN(views7)}</b>`,
-        `🔥 Лучший: ${bIcon} <b>${fmtN(best7.views)}</b> — <i>${escapeHtml(trimTitle(best7.title, 34))}</i>`,
+        `🔥 Лучший: ${bIcon} ${fmtTitleLink(best7, 4, 28)} — <b>${fmtN(best7.views)}</b>`,
       ].join("\n")
     );
   }
@@ -1026,6 +1055,7 @@ export async function handleAnalyticsCommand(env, chatId, tab = "overview", edit
     ...(editMsgId ? { message_id: editMsgId } : {}),
     text,
     parse_mode: "HTML",
+    disable_web_page_preview: true,
     reply_markup: buildAnalyticsKeyboard(tab),
   });
 }
