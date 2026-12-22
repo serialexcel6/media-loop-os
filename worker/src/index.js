@@ -60,6 +60,8 @@ import {
   handleCompetitorsCommand,
   handleDelCompetitorCommand,
   listCompetitors,
+  scanTelegramCompetitors,
+  scanThreadsTrendsAndCompetitors,
   upsertCompetitorScan,
 } from "./competitors.js";
 import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
@@ -1031,6 +1033,8 @@ export default {
       syncInstagramAnalytics(env, active).catch(() => null),
       syncThreadsAnalytics(env, active).catch(() => null),
       syncXAnalytics(env, active).catch(() => null),
+      scanTelegramCompetitors(env, active).catch(() => null),
+      scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
     ]);
     await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
