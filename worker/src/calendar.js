@@ -34,7 +34,7 @@ export const FORMAT_LABELS = {
 
 const DOW_LABELS = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-const TEMPLATE_VERSION = 4;
+const TEMPLATE_VERSION = 6;
 
 const DEFAULT_TEMPLATE = [
   // Monday
@@ -81,6 +81,21 @@ const DEFAULT_TEMPLATE = [
   { id: "sun_ig", dow: 7, time: "19:45", platform: "instagram", format: "reels", enabled: true },
   { id: "sun_ig_st", dow: 7, time: "20:15", platform: "instagram", format: "stories", enabled: true },
   { id: "sun_x", dow: 7, time: "21:00", platform: "x", format: "text", enabled: true },
+  // Daily Threads (2x/day: 11:30 & 20:30 Kyiv — live trend-grounded autonomous posts)
+  { id: "mon_th_am", dow: 1, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "mon_th_pm", dow: 1, time: "20:30", platform: "threads", format: "text", enabled: true },
+  { id: "tue_th_am", dow: 2, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "tue_th_pm", dow: 2, time: "20:30", platform: "threads", format: "text", enabled: true },
+  { id: "wed_th_am", dow: 3, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "wed_th_pm", dow: 3, time: "20:30", platform: "threads", format: "text", enabled: true },
+  { id: "thu_th_am", dow: 4, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "thu_th_pm", dow: 4, time: "20:30", platform: "threads", format: "text", enabled: true },
+  { id: "fri_th_am", dow: 5, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "fri_th_pm", dow: 5, time: "20:30", platform: "threads", format: "text", enabled: true },
+  { id: "sat_th_am", dow: 6, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "sat_th_pm", dow: 6, time: "20:30", platform: "threads", format: "text", enabled: true },
+  { id: "sun_th_am", dow: 7, time: "11:30", platform: "threads", format: "text", enabled: true },
+  { id: "sun_th_pm", dow: 7, time: "20:30", platform: "threads", format: "text", enabled: true },
 ];
 
 function isVideoFormat(platform, format) {
@@ -220,7 +235,23 @@ export async function getCalendarTemplate(env, brandSlug) {
     const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(key).first();
     if (row?.value) {
       const parsed = JSON.parse(row.value);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const vRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`calendar_tpl_ver_${brandSlug}`).first().catch(() => null);
+        if (Number(vRow?.value || 0) < TEMPLATE_VERSION) {
+          const legacyThIds = new Set(["mon_th", "tue_th", "thu_th", "fri_th", "sat_th"]);
+          const base = parsed.filter((x) => !legacyThIds.has(x?.id));
+          const existingIds = new Set(base.map((x) => x.id));
+          const thSlots = DEFAULT_TEMPLATE.filter((x) => x.platform === "threads" && !existingIds.has(x.id)).map((x) => ({ ...x }));
+          const merged = [...base, ...thSlots];
+          await saveCalendarTemplate(env, brandSlug, merged);
+          await env.DB.prepare(
+            `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+          ).bind(`calendar_tpl_ver_${brandSlug}`, String(TEMPLATE_VERSION)).run();
+          return merged;
+        }
+        return parsed;
+      }
     }
   } catch {}
   return DEFAULT_TEMPLATE.map((x) => ({ ...x }));
@@ -611,27 +642,30 @@ export async function getCalendarDigestSummary(env, brandSlug) {
   return { todaySlots, gaps48h, all48h: list };
 }
 
-async function callGeminiJson(env, prompt, maxTokens = 1400) {
+async function callGeminiJson(env, prompt, maxTokens = 1400, opts = {}) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) return { ok: false, error: "GEMINI_API_KEY not configured" };
+  const useSearch = Boolean(opts?.useSearch);
   let lastErr = "no response";
   for (const att of GEMINI_ATTEMPTS) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), att.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), useSearch ? att.timeoutMs + 3000 : att.timeoutMs);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const reqBody = {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.75,
+          maxOutputTokens: maxTokens,
+          ...(useSearch ? {} : { responseMimeType: "application/json" }),
+        },
+        ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
+      };
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.75,
-            maxOutputTokens: maxTokens,
-            responseMimeType: "application/json",
-          },
-        }),
+        body: JSON.stringify(reqBody),
       });
       clearTimeout(timer);
       if (!resp.ok) {
@@ -732,6 +766,49 @@ Return ONLY valid JSON:
   };
 }
 
+async function getLiveIntelligenceContext(env, brandSlug) {
+  const parts = [];
+  try {
+    const topRows = await env.DB.prepare(
+      `SELECT platform, title, views, likes, saves, full_watch_rate
+       FROM analytics_videos
+       WHERE brand_slug = ? AND views > 0
+       ORDER BY views DESC LIMIT 5`
+    ).bind(brandSlug).all();
+    const winners = (topRows?.results || [])
+      .map((r) => `- [${r.platform}] "${String(r.title || "").slice(0, 70)}" (${Number(r.views || 0)} views, ${Number(r.likes || 0)} likes${Number(r.full_watch_rate) > 0 ? `, ${Math.round(r.full_watch_rate)}% retention` : ""})`)
+      .join("\n");
+    if (winners) parts.push(`TOP PERFORMING OWN CONTENT ACROSS PLATFORMS (double down on these hooks & emotional angles):\n${winners}`);
+
+    const weakRows = await env.DB.prepare(
+      `SELECT platform, title, views
+       FROM analytics_videos
+       WHERE brand_slug = ? AND views >= 0
+       ORDER BY views ASC LIMIT 3`
+    ).bind(brandSlug).all();
+    const weak = (weakRows?.results || [])
+      .filter((r) => Number(r.views || 0) < 300)
+      .map((r) => `- [${r.platform}] "${String(r.title || "").slice(0, 65)}" (${Number(r.views || 0)} views)`)
+      .join("\n");
+    if (weak) parts.push(`UNDERPERFORMING ANGLES TO AVOID REPEATING:\n${weak}`);
+  } catch {}
+
+  try {
+    const outRows = await env.DB.prepare(
+      `SELECT platform, handle, title, views, outlier_score
+       FROM competitor_outliers
+       WHERE brand_slug = ?
+       ORDER BY outlier_score DESC, views DESC LIMIT 5`
+    ).bind(brandSlug).all();
+    const outs = (outRows?.results || [])
+      .map((r) => `- [${r.platform} @${r.handle}] "${String(r.title || "").slice(0, 75)}" (${Number(r.views || 0)} views, ${Number(r.outlier_score || 0).toFixed(1)}x outlier)`)
+      .join("\n");
+    if (outs) parts.push(`COMPETITOR BREAKOUTS (adapt winning curiosity gaps & angles natively):\n${outs}`);
+  } catch {}
+
+  return parts.join("\n\n");
+}
+
 async function generateSlotContent(env, brandSlug, slot, sourceJob = null) {
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile?.language || "uk";
@@ -772,27 +849,40 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 
   const spec = formatSpecs[`${slot.platform}/${slot.format}`] || `Write a native ${slot.platform} ${slot.format} post in ${lang}.`;
 
+  const intelBlock = await getLiveIntelligenceContext(env, brandSlug);
+  const todayYmd = getKyivParts(new Date()).ymd;
+  const isTrendPlatform = !sourceJob && (slot.platform === "threads" || slot.platform === "x");
+  const trendInstruction = isTrendPlatform
+    ? `\nLIVE TREND ANCHOR (${todayYmd}): Use Google Search to check what people are actively discussing or debating TODAY (${todayYmd}) in this brand's niche/language, and anchor this post to a fresh, timely real-world observation or cultural tension (never dry news reporting — always filtered through the brand's unique voice).`
+    : "";
+
   const prompt = `You are the lead content strategist for brand "${brandName}" (language: ${lang}).
 Brand style & niche:
 ${nicheHint || "Intellectual psychology, human behavior, boundaries, relationships."}
+${intelBlock ? `\n${intelBlock}\n` : ""}${trendInstruction}
 
 ${sourceBlock}
 
 Format requirements:
 ${spec}
 
-Return ONLY valid JSON:
+Return ONLY valid JSON (no markdown fences, no commentary):
 {
   "title": "Short internal slot title in ${lang} (5-9 words)",
   "body_text": "Primary ready-to-copy text / slides / outline in ${lang}",
   "extra_text": "Secondary text (caption, description, or first-reply CTA) in ${lang}, or empty string"
 }`;
 
-  const res = await callGeminiJson(env, prompt, 1400);
+  let res = await callGeminiJson(env, prompt, 1400, { useSearch: isTrendPlatform });
+  if (!res.ok && isTrendPlatform) {
+    res = await callGeminiJson(env, prompt, 1400, { useSearch: false });
+  }
   if (!res.ok) return { ok: false, error: res.error };
   let bodyOut = String(res.data?.body_text || "").trim();
   if (slot.platform === "x" && (slot.format === "text" || slot.format === "video")) {
     bodyOut = clampXText(bodyOut, 268);
+  } else if (slot.platform === "threads") {
+    bodyOut = clampXText(bodyOut, 490);
   }
   return {
     ok: true,
@@ -1032,17 +1122,48 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
 export async function runCalendarReminders(env) {
   await ensureCalendarTables(env);
   const nowMs = Date.now();
+
+  const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
+  const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
+  const thModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'threads_publish_mode'`).first().catch(() => null);
+  const thAuto = String(thModeRow?.value || "").trim().toLowerCase() === "auto";
+
+  // Auto-generate fresh, trend-grounded posts for upcoming empty Threads/Telegram/X slots (15 min before publish)
+  const autoFillFrom = new Date(nowMs - 10 * 60_000).toISOString();
+  const autoFillTo = new Date(nowMs + 15 * 60_000).toISOString();
+  const emptyTextRows = await env.DB.prepare(
+    `SELECT * FROM calendar_slots
+     WHERE status = 'empty' AND scheduled_utc >= ? AND scheduled_utc <= ?
+       AND ((platform = 'threads' AND format = 'text')
+         OR (platform = 'telegram' AND format = 'post')
+         OR (platform = 'x' AND format = 'text'))
+     ORDER BY scheduled_utc ASC LIMIT 3`
+  ).bind(autoFillFrom, autoFillTo).all().catch(() => ({ results: [] }));
+
+  for (const es of emptyTextRows?.results || []) {
+    const shouldAutoFill =
+      (es.platform === "threads" && thAuto) ||
+      (es.platform === "telegram" && tgAuto) ||
+      es.platform === "x";
+    if (!shouldAutoFill) continue;
+    try {
+      const gen = await generateSlotContent(env, es.brand_slug, es, null);
+      if (gen.ok && gen.body_text) {
+        await env.DB.prepare(
+          `UPDATE calendar_slots
+           SET status = 'ready', title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
+           WHERE slot_id = ? AND status = 'empty'`
+        ).bind(gen.title || es.platform.toUpperCase(), gen.body_text, gen.extra_text || "", es.slot_id).run();
+      }
+    } catch {}
+  }
+
   const cutoff = new Date(nowMs + 5 * 60_000 + 30_000).toISOString();
   const rows = await env.DB.prepare(
     `SELECT * FROM calendar_slots
      WHERE status = 'ready' AND reminder_sent = 0 AND scheduled_utc <= ?
      ORDER BY scheduled_utc ASC LIMIT 10`
   ).bind(cutoff).all();
-
-  const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
-  const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
-  const thModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'threads_publish_mode'`).first().catch(() => null);
-  const thAuto = String(thModeRow?.value || "").trim().toLowerCase() === "auto";
 
   for (const s of rows?.results || []) {
     let autoFailReason = "";
@@ -1610,7 +1731,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       tier === "t1"
         ? [{ text: "📅 Календарь", callback_data: "cal_view:week" }]
         : [
-            { text: "✍️ Пост TH + TG", callback_data: `cal_derive:${jobId}` },
+            { text: "✍️ Пост TH/TG/X", callback_data: `cal_derive:${jobId}` },
             { text: "📅 Календарь", callback_data: "cal_view:week" },
           ];
     await tgApi(token, "sendMessage", {
@@ -1662,21 +1783,28 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       return { skipped: false, slotId: sid, schedUtc: fallbackUtc };
     }
 
-    const out = [`✍️ <b>Текстовые посты для Threads и Telegram:</b>`];
+    const xFallback = kyivYmdTimeToUtcIso(getKyivParts(now).hhmm >= "20:45" ? addDaysYmd(todayYmd, 1) : todayYmd, "21:00");
+    const out = [`✍️ <b>Текстовые посты для Threads, Telegram и X:</b>`];
     const pubRow = [];
     const thGen = await generateSlotContent(env, brandSlug, { platform: "threads", format: "text" }, j);
     if (thGen.ok && thGen.body_text) {
       const resTh = await placeDerived("threads", "text", thFallback, thGen);
       const tagTh = resTh.skipped ? `уже в сетке (${formatKyivLabel(resTh.schedUtc)})` : formatKyivLabel(resTh.schedUtc);
       out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml(thGen.body_text.slice(0, 500))}</code>`);
-      if (resTh.slotId) pubRow.push({ text: "🚀 В Threads сейчас", callback_data: `cal_pub_now:${resTh.slotId}` });
+      if (resTh.slotId) pubRow.push({ text: "🚀 В Threads", callback_data: `cal_pub_now:${resTh.slotId}` });
     }
     const tgGen = await generateSlotContent(env, brandSlug, { platform: "telegram", format: "post" }, j);
     if (tgGen.ok && tgGen.body_text) {
       const resTg = await placeDerived("telegram", "post", tgFallback, tgGen);
       const tagTg = resTg.skipped ? `уже в сетке (${formatKyivLabel(resTg.schedUtc)})` : formatKyivLabel(resTg.schedUtc);
       out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml(tgGen.body_text.slice(0, 900))}</code>`);
-      if (resTg.slotId) pubRow.push({ text: "🚀 В TG сейчас", callback_data: `cal_pub_now:${resTg.slotId}` });
+      if (resTg.slotId) pubRow.push({ text: "🚀 В Telegram", callback_data: `cal_pub_now:${resTg.slotId}` });
+    }
+    const xGen = await generateSlotContent(env, brandSlug, { platform: "x", format: "text" }, j);
+    if (xGen.ok && xGen.body_text) {
+      const resX = await placeDerived("x", "text", xFallback, xGen);
+      const tagX = resX.skipped ? `уже в сетке (${formatKyivLabel(resX.schedUtc)})` : formatKyivLabel(resX.schedUtc);
+      out.push("", `𝕏 <b>X (${tagX}, вручную):</b>`, `<code>${escapeHtml(xGen.body_text.slice(0, 300))}</code>`);
     }
 
     const kb = [];
