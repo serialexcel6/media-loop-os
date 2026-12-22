@@ -29,14 +29,18 @@ jobs:
           TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
         run: |
           python3 - << 'EOF'
+          import hashlib
           import json
           import os
           from pathlib import Path
           import re
-          import secrets
           import subprocess
+          import time
+          import urllib.error
           import urllib.request
 
           def run(cmd, input_text=None, allow_fail=False):
@@ -61,54 +65,91 @@ jobs:
 
           run(["wrangler", "d1", "execute", "media-loop-os-db", "--remote", "--file=worker/schema.sql", "--config=worker/wrangler.toml"])
 
-          # Safe idempotent migration for Private Brand Cartridges (v3.1) on existing D1 tables
           migrations = [
               "ALTER TABLE brands ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}';",
               "ALTER TABLE brands ADD COLUMN design_md TEXT NOT NULL DEFAULT '';",
               "ALTER TABLE brands ADD COLUMN synced_at TEXT;",
+              "ALTER TABLE analytics_videos ADD COLUMN avg_watch_sec REAL NOT NULL DEFAULT 0;",
+              "ALTER TABLE analytics_videos ADD COLUMN total_watch_sec REAL NOT NULL DEFAULT 0;",
+              "ALTER TABLE analytics_videos ADD COLUMN full_watch_rate REAL NOT NULL DEFAULT 0;",
+              "ALTER TABLE analytics_videos ADD COLUMN reach INTEGER NOT NULL DEFAULT 0;",
+              "ALTER TABLE analytics_videos ADD COLUMN retention_json TEXT NOT NULL DEFAULT '{}';",
+              "ALTER TABLE analytics_videos ADD COLUMN traffic_sources_json TEXT NOT NULL DEFAULT '{}';",
+              "ALTER TABLE analytics_videos ADD COLUMN demographics_json TEXT NOT NULL DEFAULT '{}';",
+              "ALTER TABLE analytics_videos ADD COLUMN source TEXT NOT NULL DEFAULT 'api';",
+              "ALTER TABLE analytics_videos ADD COLUMN prev_views INTEGER NOT NULL DEFAULT 0;",
+              "ALTER TABLE analytics_videos ADD COLUMN spike_alerted_at TEXT;",
           ]
           for sql in migrations:
-              out = run(
+              run(
                   ["wrangler", "d1", "execute", "media-loop-os-db", "--remote", f"--command={sql}", "--config=worker/wrangler.toml"],
                   allow_fail=True,
               )
-              if "duplicate column name" in out.lower():
-                  print(f"Migration already applied: {sql}")
-              else:
-                  print(f"Migration applied: {sql}")
 
           deploy_out = run(["wrangler", "deploy", "--config=worker/wrangler.toml"])
-          url_match = re.search(r"https://[a-zA-Z0-9._-]+\.workers\.dev", deploy_out)
-          if not url_match:
-              raise RuntimeError(f"Could not detect workers.dev URL:\n{deploy_out}")
-          worker_url = url_match.group(0)
+          clean_out = re.sub(r"\x1b\[[0-9;]*m", "", deploy_out)
+          matches = re.findall(r"https://media-loop-os-hub\.[a-zA-Z0-9-]+\.workers\.dev", clean_out)
+          if not matches:
+              matches = re.findall(r"https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev", clean_out)
+          if not matches:
+              raise RuntimeError(f"Could not detect workers.dev URL:\n{clean_out}")
+          worker_url = matches[-1].rstrip("/")
           print(f"Worker deployed: {worker_url}")
 
-          webhook_secret = secrets.token_hex(24)
+          bot_token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+          account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"].strip()
+          # Deterministic secret so partial deploys never desync Telegram webhook
+          webhook_secret = hashlib.sha256(f"{bot_token}:{account_id}:medialoop".encode("utf-8")).hexdigest()[:48]
+
           secret_values = {
-              "TELEGRAM_BOT_TOKEN": os.environ["TELEGRAM_BOT_TOKEN"].strip(),
+              "TELEGRAM_BOT_TOKEN": bot_token,
               "TELEGRAM_CHAT_ID": os.environ["TELEGRAM_CHAT_ID"].strip(),
               "TELEGRAM_WEBHOOK_SECRET": webhook_secret,
               "GH_DISPATCH_TOKEN": os.environ["GH_DISPATCH_TOKEN"].strip(),
+              "WORKER_PUBLIC_URL": worker_url,
           }
-          for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY"):
+          for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY", "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"):
               val = os.environ.get(opt, "").strip()
               if val:
                   secret_values[opt] = val
 
           for key, val in secret_values.items():
-              run(["wrangler", "secret", "put", key, "--config=worker/wrangler.toml"], input_text=val)
+              for attempt in range(2):
+                  try:
+                      run(["wrangler", "secret", "put", key, "--config=worker/wrangler.toml"], input_text=val)
+                      break
+                  except Exception:
+                      if attempt == 1:
+                          raise
+                      time.sleep(2)
 
-          tg_url = f"https://api.telegram.org/bot{secret_values['TELEGRAM_BOT_TOKEN']}/setWebhook"
+          tg_url = f"https://api.telegram.org/bot{bot_token}/setWebhook"
           payload = json.dumps({
               "url": f"{worker_url}/telegram/webhook",
               "secret_token": webhook_secret,
               "allowed_updates": ["message", "callback_query"],
           }).encode("utf-8")
-          req = urllib.request.Request(tg_url, data=payload, headers={"Content-Type": "application/json"})
-          with urllib.request.urlopen(req, timeout=30) as resp:
-              tg_resp = json.loads(resp.read().decode("utf-8"))
-          print("Telegram setWebhook:", tg_resp)
-          if not tg_resp.get("ok"):
-              raise RuntimeError(f"Telegram setWebhook failed: {tg_resp}")
+
+          last_err = None
+          for attempt in range(3):
+              try:
+                  req = urllib.request.Request(tg_url, data=payload, headers={"Content-Type": "application/json"})
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      tg_resp = json.loads(resp.read().decode("utf-8"))
+                  print("Telegram setWebhook:", tg_resp)
+                  if tg_resp.get("ok"):
+                      last_err = None
+                      break
+                  last_err = RuntimeError(f"Telegram setWebhook not ok: {tg_resp}")
+              except urllib.error.HTTPError as e:
+                  body = e.read().decode("utf-8", "replace")
+                  print(f"Telegram setWebhook HTTP {e.code} (attempt {attempt + 1}): {body}")
+                  last_err = RuntimeError(f"Telegram HTTP {e.code}: {body}")
+              except Exception as e:
+                  print(f"Telegram setWebhook error (attempt {attempt + 1}): {e}")
+                  last_err = e
+              time.sleep(3)
+
+          if last_err:
+              raise last_err
           EOF
