@@ -20,7 +20,7 @@ on:
         required: false
         default: ""
       mode:
-        description: "pitch | render | remix_music | t5_kit | t5_assemble | sync_brands | sync_analytics | full"
+        description: "pitch | render | repair | remix_music | review_preview | t5_kit | t5_assemble | sync_brands | sync_analytics | sync_competitors | discover_competitors | weekly_strategy | breakout_hunter | breakout_council | agent_report | full"
         required: false
         default: "full"
       tier:
@@ -40,16 +40,24 @@ jobs:
         run: |
           MODE="${{ github.event.inputs.mode || 'full' }}"
           TIER="${{ github.event.inputs.tier || 't3' }}"
-          if [ "$MODE" != "pitch" ] && [ "$MODE" != "t5_kit" ] && [ "$MODE" != "sync_brands" ] && [ "$MODE" != "sync_analytics" ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          fi
-          if [ "$MODE" != "sync_brands" ] && [ "$MODE" != "sync_analytics" ] && ([ "$TIER" = "t1" ] || [ "$TIER" = "t2" ]); then
-            pip install -q pillow
-          fi
-          if [ "$MODE" != "pitch" ] && [ "$MODE" != "remix_music" ] && [ "$MODE" != "t5_kit" ] && [ "$MODE" != "sync_brands" ] && [ "$MODE" != "sync_analytics" ] && [ "$TIER" != "t1" ] && [ "$TIER" != "t2" ]; then
-            pip install -q faster-whisper
-          fi
+          case "$MODE" in
+            render|repair|remix_music|t5_assemble|full)
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+              ;;
+          esac
+          case "$MODE" in
+            render|repair|full)
+              pip install -q pillow
+              ;;
+          esac
+          case "$MODE" in
+            render|repair|t5_assemble|full)
+              if [ "$TIER" != "t1" ] && [ "$TIER" != "t2" ]; then
+                pip install -q faster-whisper
+              fi
+              ;;
+          esac
       - name: Run MediaLoop OS Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -57,10 +65,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WORKER_URL: ${{ secrets.WORKER_URL }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ [invalid URL]_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ [invalid URL]_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ [invalid URL]_REFRESH_TOKEN }}
+          YT_REFRESH_TOKEN: ${{ [invalid URL]_REFRESH_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
@@ -71,4 +79,4 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=⚠️ Ошибка рендера (Job: ${{ github.event.inputs.job_id }}). Логи: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -s -X POST "[invalid URL]" -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=⚠️ Ошибка рендера (Job: ${{ github.event.inputs.job_id }}). Логи: [invalid URL] github.repository }}/actions/runs/${{ [invalid URL]_id }}"
