@@ -7,6 +7,7 @@ import { escapeHtml, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
 import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js";
 import { getInstagramConfig } from "./instagram.js";
+import { getThreadsConfig } from "./threads.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
@@ -382,6 +383,14 @@ const EXTRA_PLATFORM_MODES = {
     autoToast: "🚀 Instagram: Авто",
     manualToast: "🛑 Instagram: Вручную",
   },
+  threads: {
+    key: "threads_publish_mode",
+    icon: "🧵",
+    name: "Threads",
+    autoLabel: "🚀 Автопубликация (через официальный Threads API по расписанию)",
+    autoToast: "🚀 Threads: Авто",
+    manualToast: "🛑 Threads: Вручную",
+  },
   x: {
     key: "x_publish_mode",
     icon: "𝕏",
@@ -446,6 +455,12 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
     extraLine = igCfg?.access_token
       ? `\nАккаунт: ${igCfg.username ? `@${igCfg.username}` : "подключён через Secret"}`
       : "\nАккаунт: не подключён (Secret INSTAGRAM_ACCESS_TOKEN)";
+  } else if (platform === "threads") {
+    const active = await getActiveBrand(env);
+    const thCfg = await getThreadsConfig(env, active);
+    extraLine = thCfg?.access_token
+      ? `\nАккаунт: ${thCfg.username ? `@${thCfg.username}` : "подключён (авто-продление 25д)"}`
+      : "\nАккаунт: не подключён (/auth/threads/start)";
   }
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
@@ -487,10 +502,10 @@ export async function handlePlatformModeCallback(env, chatId, cb, arg) {
 }
 
 export async function getAllPublishModes(env) {
-  const out = { youtube: "unlisted", tiktok: "inbox", instagram: "manual", telegram: "manual", x: "manual", lang: "", active_brand: "" };
+  const out = { youtube: "unlisted", tiktok: "inbox", instagram: "manual", telegram: "manual", threads: "manual", x: "manual", lang: "", active_brand: "" };
   try {
     const rows = await env.DB.prepare(
-      `SELECT key, value FROM settings WHERE key IN ('youtube_privacy', 'tiktok_publish_mode', 'ig_publish_mode', 'tg_publish_mode', 'x_publish_mode', 'ui_lang', 'active_brand')`
+      `SELECT key, value FROM settings WHERE key IN ('youtube_privacy', 'tiktok_publish_mode', 'ig_publish_mode', 'tg_publish_mode', 'threads_publish_mode', 'x_publish_mode', 'ui_lang', 'active_brand')`
     ).all();
     for (const r of rows?.results || []) {
       const v = String(r.value || "").trim().toLowerCase();
@@ -498,6 +513,7 @@ export async function getAllPublishModes(env) {
       else if (r.key === "tiktok_publish_mode") out.tiktok = v === "manual" || v === "off" ? "manual" : "inbox";
       else if (r.key === "ig_publish_mode") out.instagram = v === "auto" ? "auto" : "manual";
       else if (r.key === "tg_publish_mode") out.telegram = v === "auto" ? "auto" : "manual";
+      else if (r.key === "threads_publish_mode") out.threads = v === "auto" ? "auto" : "manual";
       else if (r.key === "x_publish_mode") out.x = v === "auto" ? "auto" : "manual";
       else if (r.key === "ui_lang") out.lang = v;
       else if (r.key === "active_brand") out.active_brand = String(r.value || "").trim();
@@ -512,6 +528,7 @@ export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
   const ttTxt = m.tiktok === "manual" ? "🛑 вручную" : "📥 черновики";
   const igTxt = m.instagram === "auto" ? "🚀 авто" : "🛑 вручную";
   const tgTxt = m.telegram === "auto" ? "🚀 авто" : "🛑 вручную";
+  const thTxt = m.threads === "auto" ? "🚀 авто" : "🛑 вручную";
   const xTxt = m.x === "auto" ? "🚀 авто" : "🛑 вручную";
   const text = [
     "📡 <b>Режим публикаций</b>",
@@ -520,6 +537,7 @@ export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
     `• 🎵 TikTok: <code>${ttTxt}</code>`,
     `• 📸 Instagram: <code>${igTxt}</code>`,
     `• 💬 Telegram: <code>${tgTxt}</code>`,
+    `• 🧵 Threads: <code>${thTxt}</code>`,
     `• 𝕏 X: <code>${xTxt}</code>`,
     "",
     "<i>В режиме «вручную» бот присылает напоминание за 5 мин с чек-листом.</i>",
@@ -537,8 +555,11 @@ export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
           { text: "🎵 TikTok", callback_data: "sys_open:tt_mode" },
         ],
         [
-          { text: "📸 Instagram", callback_data: "sys_open:ig_mode" },
           { text: "💬 Telegram", callback_data: "sys_open:tg_mode" },
+          { text: "🧵 Threads", callback_data: "sys_open:th_mode" },
+        ],
+        [
+          { text: "📸 Instagram", callback_data: "sys_open:ig_mode" },
           { text: "𝕏 X", callback_data: "sys_open:x_mode" },
         ],
         [{ text: "⬅️ В Систему", callback_data: "sys_open:back_hub" }],

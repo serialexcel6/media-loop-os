@@ -236,7 +236,7 @@ export async function sendVaultTab(env, chatId, tab) {
           inline_keyboard: [
             [
               { text: "🌐 По сетке", callback_data: `cal_spread:${j.job_id}` },
-              { text: "✍️ Пост X / TG", callback_data: `cal_derive:${j.job_id}` },
+              { text: "✍️ Пост TH / TG", callback_data: `cal_derive:${j.job_id}` },
             ],
             [
               { text: "⏰ В 1 слот", callback_data: `vault_sched_menu:${j.job_id}` },

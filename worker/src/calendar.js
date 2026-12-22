@@ -2,6 +2,7 @@ import { escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getRecentTopicTitles } from "./signals.js";
 import { getTelegramChannelConfig } from "./analytics.js";
+import { publishThreadsPost } from "./threads.js";
 
 const KYIV_TZ = "Europe/Kyiv";
 
@@ -17,6 +18,7 @@ export const PLATFORMS = {
   instagram: { icon: "📸", name: "Instagram", short: "IG", formats: ["reels", "carousel", "post", "stories"] },
   x: { icon: "𝕏", name: "X", short: "X", formats: ["text", "video", "carousel"] },
   telegram: { icon: "💬", name: "Telegram", short: "TG", formats: ["post", "video", "carousel"] },
+  threads: { icon: "🧵", name: "Threads", short: "TH", formats: ["text"] },
 };
 
 export const FORMAT_LABELS = {
@@ -561,6 +563,7 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
       "instagram/stories": `${String(Math.min(22, yt.bestHour + 1)).padStart(2, "0")}:15`,
       "x/text": "21:00",
       "telegram/post": "19:00",
+      "threads/text": "20:30",
     },
   };
 }
@@ -578,7 +581,7 @@ export async function getJobCrossPostLine(env, jobId) {
         map[r.platform] = r.status;
       }
     }
-    const order = ["youtube", "tiktok", "instagram", "x", "telegram"];
+    const order = ["youtube", "tiktok", "instagram", "telegram", "threads", "x"];
     const parts = order.map((p) => {
       const st = map[p];
       const ico = st === "published" ? "✅" : st === "ready" ? "🟢" : st === "draft" ? "🟡" : "⬜";
@@ -751,6 +754,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
   const formatSpecs = {
     "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang}. STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
     "telegram/post": `Write a high-signal Telegram channel post in ${lang}. Strong first sentence (works as push notification preview), 3-4 crisp short paragraphs with clear takeaways, closing question for comments. No fluff.`,
+    "threads/text": `Write ONE conversational, reply-provoking Threads post in ${lang}. STRICTLY <= 460 characters total including spaces and line breaks (hard limit 500). Strong opening hook, crisp relatable insight, closing question that sparks discussion. No hashtag spam, no links.`,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write a 3-frame Instagram Stories sequence in ${lang}: Frame 1 (hook/question), Frame 2 (core insight), Frame 3 (interactive poll/reaction CTA). Format clearly as "1️⃣ ... 2️⃣ ... 3️⃣ ...".`,
     "tiktok/stories": `Write a 2-3 frame TikTok Stories sequence in ${lang}: casual, curiosity-driven hook + quick takeaway + poll/question.`,
@@ -993,6 +997,11 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
       { text: "✅ Уже вышло", callback_data: `cal_done:${s.slot_id}` },
     ]);
   } else if (s.status === "ready") {
+    if ((s.platform === "threads" || s.platform === "telegram") && s.body_text) {
+      kb.push([
+        { text: `🚀 Опубликовать в ${s.platform === "threads" ? "Threads" : "Telegram"}`, callback_data: `cal_pub_now:${s.slot_id}` },
+      ]);
+    }
     kb.push([
       { text: "✅ Опубликовано", callback_data: `cal_done:${s.slot_id}` },
       { text: "⏳ +1 час", callback_data: `cal_snooze:${s.slot_id}` },
@@ -1032,6 +1041,8 @@ export async function runCalendarReminders(env) {
 
   const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
   const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
+  const thModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'threads_publish_mode'`).first().catch(() => null);
+  const thAuto = String(thModeRow?.value || "").trim().toLowerCase() === "auto";
 
   for (const s of rows?.results || []) {
     let autoFailReason = "";
@@ -1063,11 +1074,30 @@ export async function runCalendarReminders(env) {
         autoFailReason = String(postRes?.description || "ошибка API Telegram");
       }
     }
+    if (s.platform === "threads" && thAuto && s.body_text) {
+      const schedMs = Date.parse(s.scheduled_utc);
+      if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
+        continue;
+      }
+      const thRes = await publishThreadsPost(env, s.brand_slug, { text: s.body_text });
+      if (thRes?.ok) {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(s.slot_id).run();
+        await sendText(
+          env.TELEGRAM_BOT_TOKEN,
+          String(env.TELEGRAM_CHAT_ID),
+          `✅ Опубликовано автоматически: 🧵 Threads · ${s.title || s.slot_id}`
+        );
+        continue;
+      }
+      autoFailReason = String(thRes?.error || "ошибка Threads API");
+    }
 
     const kp = getKyivParts(new Date(s.scheduled_utc));
     const lines = [
       autoFailReason
-        ? `⚠️ <b>Автопостинг TG не сработал (${escapeHtml(autoFailReason)}) — выложи вручную · ${kp.hhmm}</b>`
+        ? `⚠️ <b>Автопостинг не сработал (${escapeHtml(autoFailReason)}) — выложи вручную · ${kp.hhmm}</b>`
         : `⏰ <b>Через 5 минут выход · ${kp.hhmm} (Киев)</b>`,
       `📌 <b>Площадка:</b> ${formatSlotTag(s.platform, s.format)}`,
     ];
@@ -1095,6 +1125,7 @@ export async function runCalendarReminders(env) {
       else if (s.format === "stories") bodyLabel = "📋 Сценарий Сторис (тап — скопировать):";
       else if (s.platform === "x") bodyLabel = "📋 Основной пост X (тап — скопировать):";
       else if (s.platform === "telegram") bodyLabel = "📋 Готовый пост Telegram (тап — скопировать):";
+      else if (s.platform === "threads") bodyLabel = "📋 Готовый пост Threads (тап — скопировать):";
       lines.push("", `<b>${step}. ${bodyLabel}</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
       step += 1;
     }
@@ -1579,7 +1610,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       tier === "t1"
         ? [{ text: "📅 Календарь", callback_data: "cal_view:week" }]
         : [
-            { text: "✍️ Пост X + TG", callback_data: `cal_derive:${jobId}` },
+            { text: "✍️ Пост TH + TG", callback_data: `cal_derive:${jobId}` },
             { text: "📅 Календарь", callback_data: "cal_view:week" },
           ];
     await tgApi(token, "sendMessage", {
@@ -1599,18 +1630,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       return true;
     }
     await syncCalendarWindow(env, brandSlug);
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✍️ Пишу посты для X и Telegram..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✍️ Пишу посты для Threads и Telegram..." });
     const now = new Date();
     const nowIsoStr = now.toISOString();
     const todayYmd = getKyivParts(now).ymd;
-    const xFallback = kyivYmdTimeToUtcIso(getKyivParts(now).hhmm >= "20:45" ? addDaysYmd(todayYmd, 1) : todayYmd, "21:00");
+    const thFallback = kyivYmdTimeToUtcIso(getKyivParts(now).hhmm >= "20:15" ? addDaysYmd(todayYmd, 1) : todayYmd, "20:30");
     const tgFallback = kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 1), "19:00");
 
     async function placeDerived(plat, fmt, fallbackUtc, gen) {
       const existing = await env.DB.prepare(
-        `SELECT scheduled_utc FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND platform = ? AND status != 'skipped' LIMIT 1`
+        `SELECT slot_id, scheduled_utc FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND platform = ? AND status != 'skipped' LIMIT 1`
       ).bind(brandSlug, jobId, plat).first();
-      if (existing) return { skipped: true, schedUtc: existing.scheduled_utc };
+      if (existing) return { skipped: true, slotId: existing.slot_id, schedUtc: existing.scheduled_utc };
       const emptySlot = await env.DB.prepare(
         `SELECT slot_id, scheduled_utc FROM calendar_slots
          WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc >= ?
@@ -1621,36 +1652,87 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
            WHERE slot_id = ?`
         ).bind(jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "", emptySlot.slot_id).run();
-        return { skipped: false, schedUtc: emptySlot.scheduled_utc };
+        return { skipped: false, slotId: emptySlot.slot_id, schedUtc: emptySlot.scheduled_utc };
       }
       const sid = `cal_${makeJobId().slice(-9)}${plat.slice(0, 2)}`;
       await env.DB.prepare(
         `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, source)
          VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, 'spread')`
       ).bind(sid, brandSlug, fallbackUtc, plat, fmt, jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "").run();
-      return { skipped: false, schedUtc: fallbackUtc };
+      return { skipped: false, slotId: sid, schedUtc: fallbackUtc };
     }
 
-    const out = [`✍️ <b>Текстовые посты для X и Telegram:</b>`];
-    const xGen = await generateSlotContent(env, brandSlug, { platform: "x", format: "text" }, j);
-    if (xGen.ok && xGen.body_text) {
-      const resX = await placeDerived("x", "text", xFallback, xGen);
-      const tagX = resX.skipped ? `уже в сетке (${formatKyivLabel(resX.schedUtc)})` : formatKyivLabel(resX.schedUtc);
-      out.push("", `𝕏 <b>X (${tagX}):</b>`, `<code>${escapeHtml(xGen.body_text.slice(0, 700))}</code>`);
+    const out = [`✍️ <b>Текстовые посты для Threads и Telegram:</b>`];
+    const pubRow = [];
+    const thGen = await generateSlotContent(env, brandSlug, { platform: "threads", format: "text" }, j);
+    if (thGen.ok && thGen.body_text) {
+      const resTh = await placeDerived("threads", "text", thFallback, thGen);
+      const tagTh = resTh.skipped ? `уже в сетке (${formatKyivLabel(resTh.schedUtc)})` : formatKyivLabel(resTh.schedUtc);
+      out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml(thGen.body_text.slice(0, 500))}</code>`);
+      if (resTh.slotId) pubRow.push({ text: "🚀 В Threads сейчас", callback_data: `cal_pub_now:${resTh.slotId}` });
     }
     const tgGen = await generateSlotContent(env, brandSlug, { platform: "telegram", format: "post" }, j);
     if (tgGen.ok && tgGen.body_text) {
       const resTg = await placeDerived("telegram", "post", tgFallback, tgGen);
       const tagTg = resTg.skipped ? `уже в сетке (${formatKyivLabel(resTg.schedUtc)})` : formatKyivLabel(resTg.schedUtc);
       out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml(tgGen.body_text.slice(0, 900))}</code>`);
+      if (resTg.slotId) pubRow.push({ text: "🚀 В TG сейчас", callback_data: `cal_pub_now:${resTg.slotId}` });
     }
 
+    const kb = [];
+    if (pubRow.length) kb.push(pubRow);
+    kb.push([{ text: "📅 Календарь", callback_data: "cal_view:week" }]);
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
       text: out.join("\n"),
       parse_mode: "HTML",
-      reply_markup: { inline_keyboard: [[{ text: "📅 Календарь", callback_data: "cal_view:week" }]] },
+      reply_markup: { inline_keyboard: kb },
     });
+    return true;
+  }
+
+  if (action === "cal_pub_now") {
+    const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
+    if (!s || !s.body_text) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Слот или текст не найден" });
+      return true;
+    }
+    if (s.platform === "threads") {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Публикую в Threads..." });
+      const res = await publishThreadsPost(env, s.brand_slug || brandSlug, { text: s.body_text });
+      if (res?.ok) {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(s.slot_id).run();
+        await sendText(token, chatId, `✅ Опубликовано в 🧵 Threads: ${s.title || s.slot_id}`);
+      } else {
+        await sendText(token, chatId, `⚠️ Не удалось опубликовать в Threads: ${res?.error || "ошибка API"}`);
+      }
+      return true;
+    }
+    if (s.platform === "telegram") {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💬 Публикую в Telegram..." });
+      const tgCfg = await getTelegramChannelConfig(env, s.brand_slug || brandSlug);
+      if (!tgCfg?.chat_id) {
+        await sendText(token, chatId, "⚠️ TG-канал не привязан (/set_tg_channel @канал).");
+        return true;
+      }
+      const res = await tgApi(token, "sendMessage", {
+        chat_id: String(tgCfg.chat_id),
+        text: s.body_text,
+        disable_web_page_preview: true,
+      });
+      if (res?.ok) {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(s.slot_id).run();
+        await sendText(token, chatId, `✅ Опубликовано в 💬 Telegram: ${s.title || s.slot_id}`);
+      } else {
+        await sendText(token, chatId, `⚠️ Не удалось опубликовать в Telegram: ${res?.description || "ошибка API"}`);
+      }
+      return true;
+    }
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Для этой площадки — только вручную" });
     return true;
   }
 
@@ -1738,10 +1820,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
             ],
             [
               { text: "📸 Instagram", callback_data: "cal_add:p|instagram" },
+              { text: "💬 Telegram", callback_data: "cal_add:p|telegram" },
+            ],
+            [
+              { text: "🧵 Threads", callback_data: "cal_add:p|threads" },
               { text: "𝕏 X", callback_data: "cal_add:p|x" },
             ],
             [
-              { text: "💬 Telegram", callback_data: "cal_add:p|telegram" },
               { text: "◀️ Назад", callback_data: "cal_view:today" },
             ],
           ],

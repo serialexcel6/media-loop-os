@@ -570,6 +570,8 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await handlePlatformModeCommand(env, chatId, "instagram", "", msgId);
     } else if (jobId === "tg_mode") {
       await handlePlatformModeCommand(env, chatId, "telegram", "", msgId);
+    } else if (jobId === "th_mode") {
+      await handlePlatformModeCommand(env, chatId, "threads", "", msgId);
     } else if (jobId === "x_mode") {
       await handlePlatformModeCommand(env, chatId, "x", "", msgId);
     } else if (jobId === "tiktok") {
