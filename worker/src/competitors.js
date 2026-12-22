@@ -6,6 +6,7 @@
 
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { tavilySearch } from "./tavily.js";
 import { getUiLang, t } from "./i18n.js";
 
 const COMP_PLAT_ICONS = { youtube: "📺", tiktok: "🎵", instagram: "📸", telegram: "💬", threads: "🧵", x: "𝕏" };
@@ -291,7 +292,95 @@ Return ONLY valid JSON (no markdown fences):
   let sourcesCount = 0;
   const attemptErrors = [];
 
-  for (let idx = 0; idx < COMP_GEMINI_ATTEMPTS.length; idx++) {
+  // Path A ($0 Free Tier): Tavily Web Search (1,000 free/mo) -> Free Gemini JSON structuring (no google_search tool needed)
+  if (env.TAVILY_API_KEY) {
+    const tavilyQuery = `${nicheCore} ${pillars ? pillars.split(",")[0] : ""} viral trending TikTok Instagram Reels Threads X ${today.slice(0, 7)}`;
+    const tRes = await tavilySearch(env, tavilyQuery, { maxResults: 8, days: 30 });
+    if (tRes.ok && tRes.results.length > 0) {
+      sourcesCount = tRes.results.length;
+      const webList = tRes.results
+        .map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\nSnippet: ${r.content}`)
+        .join("\n\n");
+      const tavilyPrompt = `Analyze these REAL live web search results (${today}) for the niche "${nicheCore}" (${lang}):
+
+${webList}
+
+Select the 4 strongest real topics/trends and assign them across tiktok, instagram, threads, x (1 each if possible).
+STRICT RULE: Use ONLY facts from the search results above. Include "source_index" (1..${tRes.results.length}) matching the exact source.
+Return ONLY valid JSON:
+{
+  "items": [
+    {
+      "source_index": 1,
+      "platform": "tiktok" | "instagram" | "threads" | "x",
+      "handle": "@author_or_source",
+      "title": "Real topic/title in ${lang} (6-11 words)",
+      "hook_pattern": "Why this hook/technique worked (short Russian phrase)",
+      "adaptation_angle": "How to adapt for our brand (short Russian phrase)"
+    }
+  ]
+}`;
+      for (let idx = 0; idx < COMP_GEMINI_ATTEMPTS.length; idx++) {
+        const att = COMP_GEMINI_ATTEMPTS[idx];
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), att.timeoutMs);
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const resp = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: tavilyPrompt }] }],
+              generationConfig: { temperature: 0.4, maxOutputTokens: 1000, responseMimeType: "application/json" },
+            }),
+          });
+          clearTimeout(timer);
+          if (!resp.ok) {
+            attemptErrors.push(`tavily+${att.model}: HTTP ${resp.status}`);
+            continue;
+          }
+          const data = await resp.json();
+          const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim() || "";
+          let parsedItems = extractItemsJson(raw).filter((it) => allowedPlats.has(String(it?.platform || "").toLowerCase()));
+          if (!parsedItems.length) {
+            const plats = ["tiktok", "instagram", "threads", "x"];
+            parsedItems = tRes.results.slice(0, 4).map((r, i) => ({
+              source_index: i + 1,
+              platform: plats[i % plats.length],
+              handle: `@${plats[i % plats.length]}_web`,
+              title: r.title,
+              hook_pattern: "Найдено через живой поиск Tavily",
+              adaptation_angle: "",
+            }));
+          }
+          groundedItems = parsedItems.slice(0, 4).map((it, i) => {
+            const sIdx = Math.max(0, Math.min(tRes.results.length - 1, (Number(it.source_index) || (i + 1)) - 1));
+            const src = tRes.results[sIdx] || tRes.results[0];
+            const plat = String(it.platform || "threads").toLowerCase();
+            return {
+              platform: allowedPlats.has(plat) ? plat : "threads",
+              handle: normalizeHandle(it?.handle || `@${plat}_radar`) || `@${plat}_radar`,
+              title: String(it?.title || src.title || "").trim(),
+              hook_pattern: String(it?.hook_pattern || "").trim(),
+              adaptation_angle: String(it?.adaptation_angle || "").trim(),
+              url: src.url,
+              source_title: src.title,
+            };
+          }).filter((x) => x.title && x.url);
+          if (groundedItems.length) break;
+        } catch (e) {
+          clearTimeout(timer);
+          attemptErrors.push(`tavily+${att.model}: ${String(e?.message || "timeout").slice(0, 45)}`);
+        }
+      }
+    } else {
+      attemptErrors.push(tRes.error || "Tavily: 0 results");
+    }
+  }
+
+  // Path B (Fallback / Paid Tier): Gemini native Google Search grounding
+  for (let idx = 0; idx < COMP_GEMINI_ATTEMPTS.length && !groundedItems.length; idx++) {
     const att = COMP_GEMINI_ATTEMPTS[idx];
     if (idx > 0) await new Promise((r) => setTimeout(r, 1200));
     const controller = new AbortController();

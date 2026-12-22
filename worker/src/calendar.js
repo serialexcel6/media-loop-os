@@ -1,5 +1,6 @@
 import { escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { tavilySearch } from "./tavily.js";
 import { getRecentTopicTitles } from "./signals.js";
 import { getTelegramChannelConfig } from "./analytics.js";
 import { publishThreadsPost } from "./threads.js";
@@ -672,20 +673,32 @@ async function callGeminiJson(env, prompt, maxTokens = 1400, opts = {}) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) return { ok: false, error: "GEMINI_API_KEY not configured" };
   const useSearch = Boolean(opts?.useSearch);
+  let effectivePrompt = prompt;
+  let useNativeSearch = useSearch;
+  if (useSearch && env.TAVILY_API_KEY) {
+    const qHint = String(prompt || "").split("\n").slice(0, 3).join(" ").replace(/[^a-zA-Z0-9а-яА-ЯёЁіїєґІЇЄҐ\s-]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    const tRes = await tavilySearch(env, qHint, { maxResults: 5, days: 14 });
+    if (tRes.ok && tRes.results.length) {
+      const ctxBlock = tRes.results.map((r, i) => `[${i + 1}] ${r.title}: ${r.content}`).join("\n");
+      effectivePrompt = `${prompt}\n\nLIVE WEB CONTEXT (Tavily):\n${ctxBlock}`;
+      useNativeSearch = false;
+    }
+  }
+
   let lastErr = "no response";
   for (const att of GEMINI_ATTEMPTS) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), useSearch ? att.timeoutMs + 3000 : att.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), useNativeSearch ? att.timeoutMs + 3000 : att.timeoutMs);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const reqBody = {
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        contents: [{ role: "user", parts: [{ text: effectivePrompt }] }],
         generationConfig: {
           temperature: 0.75,
           maxOutputTokens: maxTokens,
-          ...(useSearch ? {} : { responseMimeType: "application/json" }),
+          ...(useNativeSearch ? {} : { responseMimeType: "application/json" }),
         },
-        ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
+        ...(useNativeSearch ? { tools: [{ google_search: {} }] } : {}),
       };
       const resp = await fetch(url, {
         method: "POST",

@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-**Version:** `v5.7.2` (2026-12-22)
+**Version:** `v5.7.3` (2026-12-22)
 **Active Focus:** T5 Human Cinema & Recurring Cast integration, dynamic scene-adapted wardrobe, Veo 3.1 Simple Physics prompts, compact iPhone Flow Kit, and T5 music hierarchy.
 
 ## Changes in `v5.0.9`
@@ -72,3 +72,8 @@
 - `worker/src/index.js` & `worker/src/reports.js`: Exposed unified `OS_VERSION` (`v5.7.2`) in `⚙️ Система` and `/health`; upgraded `📊 Лимиты` to 2026 quotas (YouTube v3 100/day, Gemini Search Grounding 5,000/mo, Threads 250/24h + token days left, Instagram 200 req/h, TikTok OAuth, Cloudflare Free).
 - `worker/src/analytics.js`, `worker/src/instagram.js`, `core/analytics.py`, `core/tiktok_analytics.py`: Fixed `spikeAlertedAt` double-`Z` parsing, linked `voice`/`tier` to `analytics_videos`, added Instagram `permalink` + `shares`, separated YouTube `average_view_pct` from `full_watch_rate`, moved TikTok inbox files to `processed/` only after Worker `ok`.
 - `core/render.py` & `core/http_retry.py`: Added `volumedetect` silence and `blackdetect` black-frame QC checks in `verify_render_qa()`; added shared `urlopen_with_retry()` across 9 Python network modules.
+
+## Stage 5.7.3 — $0 Tavily Web Search Grounding for Free-Tier Radar & Calendar (2026-12-22)
+- `worker/src/tavily.js`: Added lightweight Tavily Search API helper (1,000 free basic searches/month, no credit card required, secret via `env.TAVILY_API_KEY`).
+- `worker/src/competitors.js` & `worker/src/calendar.js`: Routed 6-platform Radar and live Calendar search through Tavily + free Gemini JSON structuring when `TAVILY_API_KEY` is configured (falling back cleanly to Gemini native grounding otherwise).
+- `worker/src/reports.js` & `worker/src/index.js`: Added `Tavily Web` to `📊 Лимиты` and bumped `OS_VERSION` to `5.7.3`.

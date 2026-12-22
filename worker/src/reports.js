@@ -140,6 +140,7 @@ export async function buildLimitsReport(env) {
     "📊 <b>Лимиты на сегодня (2026)</b>",
     "",
     `YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (insert/search)`,
+    `Tavily Web: ${env.TAVILY_API_KEY ? "🟩🟩🟩🟩🟩🟩 <b>1 000/м ($0)</b>" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
     `Gemini Search: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
     `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
     `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
