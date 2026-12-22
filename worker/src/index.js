@@ -27,6 +27,7 @@ import {
 import {
   buildLimitsReport,
   buildMorningPage,
+  checkSystemHealthAlerts,
   getAllPublishModes,
   getPlatformPublishMode,
   getTikTokPublishMode,
@@ -529,6 +530,24 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
+  if (trimmed === "/backup" || trimmed === "💾 Бекап D1") {
+    const active = await getActiveBrand(env);
+    await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: active,
+      topic: "manual_d1_backup",
+      voice: env.DEFAULT_VOICE || "Algenib",
+      job_id: `bkp_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+      mode: "d1_backup",
+      tier: "t4",
+    });
+    await sendText(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "💾 Запустил резервный бекап Cloudflare D1 → <code>MediaLoop-OS/_SYSTEM/archive/d1-backups/</code> (~15 сек)."
+    );
+    return;
+  }
+
   if (isKeyboardMatch(trimmed, "kb_vault") || trimmed === "/vault") {
     await sendVaultList(env, chatId);
     return;
@@ -903,6 +922,50 @@ export default {
       return Response.json({ ok: true, telegram_mode: tgMode });
     }
 
+    if (request.method === "GET" && url.pathname === "/api/backup/export") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const tables = [
+        "brands", "jobs", "approvals", "interruptions",
+        "analytics_daily", "analytics_videos", "tiktok_accounts",
+        "competitors", "competitor_outliers", "morning_pages",
+        "settings", "calendar_slots",
+      ];
+      const dump = {};
+      let totalRows = 0;
+      for (const tbl of tables) {
+        try {
+          const res = await env.DB.prepare(`SELECT * FROM ${tbl}`).all();
+          let rows = res?.results || [];
+          if (tbl === "tiktok_accounts") {
+            rows = rows.map((r) => ({
+              ...r,
+              access_token: r.access_token ? "[REDACTED_IN_BACKUP]" : "",
+              refresh_token: r.refresh_token ? "[REDACTED_IN_BACKUP]" : "",
+            }));
+          } else if (tbl === "settings") {
+            rows = rows.map((r) => {
+              const k = String(r.key || "").toLowerCase();
+              if (k.includes("token") || k.includes("secret") || k.includes("oauth") || k.includes("ig_config") || k.includes("threads_config")) {
+                return { ...r, value: "[REDACTED_IN_BACKUP]" };
+              }
+              return r;
+            });
+          }
+          dump[tbl] = rows;
+          totalRows += rows.length;
+        } catch (err) {
+          dump[tbl] = { error: String(err) };
+        }
+      }
+      return Response.json({
+        ok: true,
+        version: "v5.9.0",
+        exported_at: new Date().toISOString(),
+        total_rows: totalRows,
+        tables: dump,
+      });
+    }
+
     if (request.method === "GET" && url.pathname === "/api/brands") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const active = await getActiveBrand(env);
@@ -1111,53 +1174,98 @@ export default {
 
   async scheduled(event, env) {
     const cron = String(event?.cron || "");
+    const notifyCronError = async (phase, err) => {
+      const msg = String(err?.message || err || "unknown error").slice(0, 180);
+      console.error(`[cron:${phase}]`, msg);
+      if (!env?.TELEGRAM_BOT_TOKEN || !env?.TELEGRAM_CHAT_ID) return;
+      try {
+        const hourSlot = new Date().toISOString().slice(0, 13);
+        const key = `cron_err_${phase}`;
+        const prev = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(key).first();
+        if (prev?.value === hourSlot) return;
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+        ).bind(key, hourSlot).run();
+        await sendText(
+          env.TELEGRAM_BOT_TOKEN,
+          env.TELEGRAM_CHAT_ID,
+          `⚠️ <b>Сбой крона (${escapeHtml(phase)}):</b> <code>${escapeHtml(msg)}</code>`
+        );
+      } catch {}
+    };
 
     // Phase 1A (04:30 UTC): Own-channel analytics sync (well under 50-subrequest Free Tier cap)
     if (cron === "30 4 * * *") {
-      const active = await getActiveBrand(env);
-      await Promise.all([
-        syncTelegramAnalytics(env, active).catch(() => null),
-        syncInstagramAnalytics(env, active).catch(() => null),
-        syncThreadsAnalytics(env, active).catch(() => null),
-        syncXAnalytics(env, active).catch(() => null),
-      ]);
+      try {
+        const active = await getActiveBrand(env);
+        await Promise.all([
+          syncTelegramAnalytics(env, active).catch((e) => notifyCronError("sync_tg", e)),
+          syncInstagramAnalytics(env, active).catch((e) => notifyCronError("sync_ig", e)),
+          syncThreadsAnalytics(env, active).catch((e) => notifyCronError("sync_threads", e)),
+          syncXAnalytics(env, active).catch((e) => notifyCronError("sync_x", e)),
+        ]);
+      } catch (err) {
+        await notifyCronError("phase1a_analytics", err);
+      }
       return;
     }
 
-    // Phase 1B (04:40 UTC): Competitor radar + GitHub Actions analytics/strategy dispatch
+    // Phase 1B (04:40 UTC): Competitor radar + GitHub Actions analytics/strategy/weekly-backup dispatch
     if (cron === "40 4 * * *") {
-      const active = await getActiveBrand(env);
-      if (new Date().getUTCDate() % 2 === 1) {
+      try {
+        const active = await getActiveBrand(env);
+        const now = new Date();
+        if (now.getUTCDate() % 2 === 1) {
+          await dispatchWorkflow(env, RENDER_WORKFLOW, {
+            brand: active,
+            topic: "weekly_strategy_cron",
+            voice: env.DEFAULT_VOICE || "Algenib",
+            job_id: makeJobId(),
+            mode: "weekly_strategy",
+            tier: "t4",
+          }).catch((e) => notifyCronError("dispatch_strategy", e));
+        }
+        if (now.getUTCDay() === 0) {
+          await dispatchWorkflow(env, RENDER_WORKFLOW, {
+            brand: active,
+            topic: "weekly_d1_backup",
+            voice: env.DEFAULT_VOICE || "Algenib",
+            job_id: `bkp_${now.toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+            mode: "d1_backup",
+            tier: "t4",
+          }).catch((e) => notifyCronError("dispatch_d1_backup", e));
+        }
+        await Promise.all([
+          scanTelegramCompetitors(env, active).catch((e) => notifyCronError("scan_tg_comp", e)),
+          scanThreadsTrendsAndCompetitors(env, active).catch((e) => notifyCronError("scan_th_comp", e)),
+        ]);
         await dispatchWorkflow(env, RENDER_WORKFLOW, {
           brand: active,
-          topic: "weekly_strategy_cron",
+          topic: "sync_analytics_cron",
           voice: env.DEFAULT_VOICE || "Algenib",
-          job_id: makeJobId(),
-          mode: "weekly_strategy",
+          job_id: `cron_${now.toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+          mode: "sync_analytics",
           tier: "t4",
-        }).catch(() => {});
+        }).catch((e) => notifyCronError("dispatch_analytics", e));
+      } catch (err) {
+        await notifyCronError("phase1b_radar", err);
       }
-      await Promise.all([
-        scanTelegramCompetitors(env, active).catch(() => null),
-        scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
-      ]);
-      await dispatchWorkflow(env, RENDER_WORKFLOW, {
-        brand: active,
-        topic: "sync_analytics_cron",
-        voice: env.DEFAULT_VOICE || "Algenib",
-        job_id: `cron_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
-        mode: "sync_analytics",
-        tier: "t4",
-      }).catch(() => {});
       return;
     }
 
-    // Phase 2 (05:00 UTC / 07:00 Kyiv EET): Weekly Playbook/Adaptive Timing + Morning Page
+    // Phase 2 (05:00 UTC / 07:00 Kyiv EET): Weekly Playbook/Adaptive Timing + Morning Page + Health Alerts
     if (cron === "0 5 * * *") {
       try {
         await deliverMorningBriefing(env, { runWeekly: new Date().getUTCDay() === 1 });
       } catch (err) {
-        console.error("[cron] deliverMorningBriefing error:", String(err));
+        await notifyCronError("morning_briefing", err);
+      }
+      try {
+        const active = await getActiveBrand(env);
+        await checkSystemHealthAlerts(env, active);
+      } catch (err) {
+        console.error("[cron] checkSystemHealthAlerts error:", String(err));
       }
       return;
     }
@@ -1169,17 +1277,17 @@ export default {
         await deliverMorningBriefing(env, { runWeekly: new Date().getUTCDay() === 1 });
       }
     } catch (err) {
-      console.error("[cron] morning catch-up error:", String(err));
+      await notifyCronError("morning_catchup", err);
     }
     try {
       await runScheduledPublications(env);
     } catch (err) {
-      console.error("[cron] runScheduledPublications error:", String(err));
+      await notifyCronError("vault_publish", err);
     }
     try {
       await runCalendarReminders(env);
     } catch (err) {
-      console.error("[cron] runCalendarReminders error:", String(err));
+      await notifyCronError("calendar_reminders", err);
     }
   },
 };

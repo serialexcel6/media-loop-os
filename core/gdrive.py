@@ -933,3 +933,34 @@ def download_drive_sfx(
     except Exception as exc:
         print(f"[gdrive] SFX lookup warning (continuing without SFX): {exc}", flush=True)
     return out
+
+
+def upload_d1_backup(access_token: str, backup_path: Path) -> dict[str, str]:
+    """Uploads a weekly/manual Cloudflare D1 JSON backup into MediaLoop-OS/_SYSTEM/archive/d1-backups/."""
+    root_id = ensure_folder(access_token, ROOT_FOLDER_NAME)
+    sys_id = ensure_folder(access_token, "_SYSTEM", parent_id=root_id)
+    arch_id = ensure_folder(access_token, "archive", parent_id=sys_id)
+    bkp_id = ensure_folder(access_token, "d1-backups", parent_id=arch_id)
+    info = upload_file_to_folder(access_token, backup_path, bkp_id, backup_path.name, "application/json")
+    return {"id": str(info.get("id") or ""), "webViewLink": str(info.get("webViewLink") or ""), "name": backup_path.name}
+
+
+def archive_t5_audio_to_library(access_token: str, brand_slug: str, audio_path: Path, orig_name: str = "") -> bool:
+    """Copies a unique per-video T5 audio track into PROJECTS/<brand>/04-MUSIC/t5/ if not already saved."""
+    if not audio_path or not audio_path.is_file():
+        return False
+    tree = ensure_project_tree(access_token, brand_slug)
+    t5_id = tree.get("music_t5")
+    if not t5_id:
+        return False
+    target_name = orig_name.strip() if orig_name.strip() else audio_path.name
+    if not Path(target_name).suffix:
+        target_name += audio_path.suffix or ".mp3"
+    existing = list_files_in_folder(access_token, t5_id)
+    if any(str(f.get("name") or "").lower() == target_name.lower() for f in existing):
+        return False
+    ext = Path(target_name).suffix.lower()
+    mime = "audio/wav" if ext == ".wav" else ("audio/mp4" if ext == ".m4a" else "audio/mpeg")
+    upload_file_to_folder(access_token, audio_path, t5_id, target_name, mime)
+    print(f"[gdrive] Archived unique T5 track into 04-MUSIC/t5/: {target_name}", flush=True)
+    return True

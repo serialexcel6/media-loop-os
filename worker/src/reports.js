@@ -8,6 +8,7 @@ import { getActiveBrand } from "./brands.js";
 import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js";
 import { getInstagramConfig } from "./instagram.js";
 import { getThreadsConfig } from "./threads.js";
+import { getTavilyMonthlyUsage } from "./tavily.js";
 import { getTikTokAccount } from "./tiktok.js";
 
 /**
@@ -105,6 +106,7 @@ export async function buildLimitsReport(env) {
   let threadsToday = 0;
   let monthSearchEst = 0;
   let ttConnected = false;
+  let ttDaysLeft = null;
   try {
     const thRow = await env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE platform = 'threads' AND status = 'published' AND date(updated_at) = date('now')`
@@ -120,16 +122,31 @@ export async function buildLimitsReport(env) {
   try {
     const ttAcc = await getTikTokAccount(env, activeBrand);
     ttConnected = Boolean(ttAcc?.access_token);
+    const ttExp = ttAcc?.refresh_expires_at || ttAcc?.expires_at || "";
+    if (ttConnected && ttExp) {
+      const expMs = Date.parse(ttExp);
+      if (Number.isFinite(expMs)) ttDaysLeft = Math.max(0, Math.round((expMs - Date.now()) / 86400000));
+    }
   } catch {}
 
   const thCfg = await getThreadsConfig(env, activeBrand).catch(() => null);
   const igCfg = await getInstagramConfig(env, activeBrand).catch(() => null);
+  const tvUsage = await getTavilyMonthlyUsage(env).catch(() => ({ used: 0, limit: 1000, left: 1000, pct: 100 }));
   let thTokenNote = "⚪ не подкл.";
   if (thCfg?.access_token) {
     const expMs = thCfg.expires_at ? Date.parse(thCfg.expires_at) : 0;
     const daysLeft = expMs ? Math.max(0, Math.round((expMs - Date.now()) / 86400000)) : null;
-    thTokenNote = daysLeft !== null ? `токен ${daysLeft}д` : "активен";
+    thTokenNote = daysLeft !== null ? `${daysLeft <= 7 ? "⚠️ " : ""}токен ${daysLeft}д` : "активен";
   }
+  let igTokenNote = "активен";
+  if (igCfg?.access_token && igCfg?.expires_at) {
+    const expMs = Date.parse(igCfg.expires_at);
+    if (Number.isFinite(expMs)) {
+      const d = Math.max(0, Math.round((expMs - Date.now()) / 86400000));
+      igTokenNote = `${d <= 7 ? "⚠️ " : ""}токен ${d}д`;
+    }
+  }
+  const ttTokenNote = ttDaysLeft !== null ? `OAuth (${ttDaysLeft <= 7 ? "⚠️ " : ""}${ttDaysLeft}д)` : "OAuth активен";
 
   const thTotal = 250;
   const thLeft = Math.max(0, thTotal - threadsToday);
@@ -141,15 +158,15 @@ export async function buildLimitsReport(env) {
     `📊 <b>Лимиты на сегодня (${new Date().getUTCFullYear()})</b>`,
     "",
     `YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (insert/search)`,
-    `Tavily Web: ${env.TAVILY_API_KEY ? "🟩🟩🟩🟩🟩🟩 <b>1 000/м ($0)</b>" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
+    `Tavily Web: ${env.TAVILY_API_KEY ? `${makeBar(tvUsage.left, tvUsage.limit)} <b>${tvUsage.left}/${tvUsage.limit}</b>/м (${tvUsage.used} исп., $0)` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
     `${env.TAVILY_API_KEY ? "Search Grounding" : "Gemini Search"}: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
     `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
     `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
     `CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,
     `Threads:    ${makeBar(thLeft, thTotal)} <b>${thLeft}/${thTotal}</b>/24ч (${thTokenNote})`,
-    `Instagram:  ${igCfg?.access_token ? "🟩🟩🟩🟩🟩🟩 <b>200 req/ч</b> (активен)" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `TikTok API: ${ttConnected ? "🟩🟩🟩🟩🟩🟩 <b>OAuth активен</b>" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `CF Worker:  🟩🟩🟩🟩🟩🟩 <b>100K/д · 3/5 крон · 50 subreq</b>`,
+    `Instagram:  ${igCfg?.access_token ? `🟩🟩🟩🟩🟩🟩 <b>200 req/ч</b> (${igTokenNote})` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
+    `TikTok API: ${ttConnected ? `🟩🟩🟩🟩🟩🟩 <b>${ttTokenNote}</b>` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
+    `CF Worker:  🟩🟩🟩🟩🟩🟩 <b>100K/д · 4/5 крон · 50 subreq</b>`,
     `Flow (T5):  🟩🟩🟩🟩🟩🟩 <b>50/д + 1000/м</b>`,
     `Drive:      🟩🟩🟩🟩🟩🟩 <b>2 ТБ</b>`,
     `GitHub/FF:  🟩🟩🟩🟩🟩🟩 <b>∞ ($0)</b>`,
@@ -611,4 +628,81 @@ export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
       ],
     },
   });
+}
+
+
+export async function checkSystemHealthAlerts(env, activeBrand = "") {
+  if (!env?.TELEGRAM_BOT_TOKEN || !env?.TELEGRAM_CHAT_ID) return { sent: false, alerts: [] };
+  const brand = activeBrand || (await getActiveBrand(env));
+  const today = new Date().toISOString().slice(0, 10);
+  const alerts = [];
+
+  const markOnce = async (key) => {
+    try {
+      const existing = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(key).first();
+      if (existing?.value === today) return false;
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+      ).bind(key, today).run();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (env.TAVILY_API_KEY) {
+    const tv = await getTavilyMonthlyUsage(env).catch(() => null);
+    if (tv && tv.used >= Math.round(tv.limit * 0.85)) {
+      if (await markOnce("alert_tavily_limit")) {
+        alerts.push(`🔍 <b>Tavily Web:</b> использовано ${tv.used}/${tv.limit} бесплатных запросов за ${tv.month} (осталось ${tv.left}).`);
+      }
+    }
+  }
+
+  const tokenChecks = [];
+  try {
+    const thCfg = await getThreadsConfig(env, brand);
+    if (thCfg?.access_token && thCfg?.expires_at) {
+      tokenChecks.push({ name: "Threads", key: "alert_tok_threads", exp: thCfg.expires_at });
+    }
+  } catch {}
+  try {
+    const igCfg = await getInstagramConfig(env, brand);
+    if (igCfg?.access_token && igCfg?.expires_at) {
+      tokenChecks.push({ name: "Instagram", key: "alert_tok_ig", exp: igCfg.expires_at });
+    }
+  } catch {}
+  try {
+    const ttAcc = await getTikTokAccount(env, brand);
+    const ttExp = ttAcc?.refresh_expires_at || ttAcc?.expires_at || "";
+    if (ttAcc?.access_token && ttExp) {
+      tokenChecks.push({ name: "TikTok", key: "alert_tok_tiktok", exp: ttExp });
+    }
+  } catch {}
+
+  for (const tc of tokenChecks) {
+    const expMs = Date.parse(tc.exp);
+    if (!Number.isFinite(expMs)) continue;
+    const daysLeft = Math.round((expMs - Date.now()) / 86400000);
+    if (daysLeft <= 7) {
+      if (await markOnce(tc.key)) {
+        alerts.push(
+          daysLeft <= 0
+            ? `🔑 <b>${tc.name} токен истёк</b> — переподключи в ⚙ Система → Платформы.`
+            : `🔑 <b>${tc.name} токен истекает через ${daysLeft} дн.</b> — обнови заранее, чтобы не прервать автопубликацию.`
+        );
+      }
+    }
+  }
+
+  if (alerts.length) {
+    await sendText(
+      env.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_CHAT_ID,
+      `⚠️ <b>Системный контроль MediaLoop OS</b>\n\n${alerts.join("\n")}`
+    );
+    return { sent: true, alerts };
+  }
+  return { sent: false, alerts: [] };
 }

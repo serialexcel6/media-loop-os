@@ -64,6 +64,107 @@ export function formatSignalCardHtml(jobId, brand, signal, idx, total) {
   return parts.join("\n\n");
 }
 
+function _normTopicKey(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .slice(0, 64);
+}
+
+export function partitionEternalTopics(jobRows = [], videoRows = []) {
+  const viewsList = videoRows
+    .map((v) => Number(v.views || 0))
+    .filter((v) => v > 0)
+    .sort((a, b) => a - b);
+  const median = viewsList.length
+    ? viewsList[Math.floor(viewsList.length / 2)]
+    : 0;
+  const viralThreshold = Math.max(Math.round(median * 1.6), 1500);
+
+  const sequelKeys = new Set();
+  const sequels = [];
+  const sortedVideos = [...videoRows].sort((a, b) => Number(b.views || 0) - Number(a.views || 0));
+  for (const v of sortedVideos) {
+    const title = String(v.title || "").replace(/\s+/g, " ").trim();
+    const views = Number(v.views || 0);
+    if (!title) continue;
+    const isHit = views >= viralThreshold || (sequels.length < 3 && views >= 800);
+    if (isHit) {
+      const k = _normTopicKey(title);
+      if (k && !sequelKeys.has(k)) {
+        sequelKeys.add(k);
+        sequels.push({ title, views, platform: String(v.platform || "") });
+        if (sequels.length >= 12) break;
+      }
+    }
+  }
+
+  const blockedKeys = new Set();
+  const blocked = [];
+  const addBlocked = (raw) => {
+    const clean = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length < 4) return;
+    const k = _normTopicKey(clean);
+    if (!k || blockedKeys.has(k) || sequelKeys.has(k)) return;
+    blockedKeys.add(k);
+    blocked.push(clean);
+  };
+
+  for (const r of jobRows) {
+    if (r.topic) addBlocked(r.topic);
+    try {
+      const s = JSON.parse(r.script_json || "{}");
+      if (s.title) addBlocked(s.title);
+    } catch {}
+  }
+  for (const v of videoRows) {
+    if (v.title) addBlocked(v.title);
+  }
+
+  return {
+    medianViews: median,
+    viralThreshold,
+    sequels,
+    blocked: blocked.slice(0, 120),
+    totalHistorical: blocked.length + sequels.length,
+  };
+}
+
+export async function getEternalTopicLedger(env, brand) {
+  try {
+    const [jobsRes, vidsRes] = await Promise.all([
+      env.DB.prepare(
+        `SELECT topic, script_json FROM jobs WHERE brand_slug = ? AND status NOT IN ('skipped', 'archived', 'signal_pitch') ORDER BY created_at DESC LIMIT 400`
+      ).bind(brand).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        `SELECT title, platform, views FROM analytics_videos WHERE brand_slug = ? ORDER BY views DESC LIMIT 250`
+      ).bind(brand).all().catch(() => ({ results: [] })),
+    ]);
+    const ledger = partitionEternalTopics(jobsRes?.results || [], vidsRes?.results || []);
+    const parts = [];
+    if (ledger.blocked.length) {
+      parts.push(
+        `ETERNAL TOPIC MEMORY — PERMANENTLY COVERED (${ledger.blocked.length} topics; NEVER repeat or rephrase these):`,
+        ...ledger.blocked.map((t) => `- ${t}`)
+      );
+    }
+    if (ledger.sequels.length) {
+      parts.push(
+        "",
+        `VIRAL HITS — SEQUEL / EXPANSION ALLOWED (these performed above ${ledger.viralThreshold} views; you MAY propose a fresh Part 2, deeper mechanism, or opposite angle that builds on them — never a verbatim remake):`,
+        ...ledger.sequels.map((s) => `- ${s.title} (${s.platform || "video"}, ${s.views} views)`)
+      );
+    }
+    return {
+      ...ledger,
+      promptBlock: parts.length ? parts.join("\n") : "No prior topics yet.",
+    };
+  } catch {
+    return { medianViews: 0, viralThreshold: 1500, sequels: [], blocked: [], totalHistorical: 0, promptBlock: "No prior topics yet." };
+  }
+}
+
 export async function getRecentTopicTitles(env, brand, limit = 30) {
   try {
     const rows = await env.DB.prepare(
@@ -147,7 +248,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
   const clamped = Math.max(1, Math.min(5, Number(count) || 3));
   const lang = profile.language_name;
   const ukPurity = ukrainianPurityRule(lang);
-  const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
+  const topicLedger = await getEternalTopicLedger(env, profile.slug);
   const [analyticsBlock, compBlock, liveBrief] = await Promise.all([
     getTopInsightsForPrompt(env, profile.slug),
     getCompetitorInsightsForPrompt(env, profile.slug),
@@ -179,9 +280,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
         ),
       ].join("\n")
     : `TODAY CONVEYOR SLOT: ${todaySlot.promptHint}`;
-  const avoidBlock = avoidList.length
-    ? `AVOID repeating or overlapping with these already-covered topics:\n${avoidList.map((t) => `- ${t}`).join("\n")}`
-    : "No prior topics yet.";
+  const avoidBlock = topicLedger.promptBlock;
 
   const pillarsBlock = profile.content_pillars.length
     ? `Content Pillars (mix distinct angles across the batch):\n${profile.content_pillars.map((p) => `- ${p}`).join("\n")}`

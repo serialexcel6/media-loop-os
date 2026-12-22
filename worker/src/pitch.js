@@ -17,6 +17,7 @@ import {
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { ukrainianPurityRule } from "./uk_purity.js";
 import { getTelegramChannelConfig, getTopInsightsForPrompt } from "./analytics.js";
+import { getEternalTopicLedger } from "./signals.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 import { tavilySearch } from "./tavily.js";
 
@@ -98,10 +99,11 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
       }).catch(() => ({ ok: false, results: [] }))
     : Promise.resolve({ ok: false, results: [] });
 
-  const [analyticsBlock, compBlock, liveRes] = await Promise.all([
+  const [analyticsBlock, compBlock, liveRes, topicLedger] = await Promise.all([
     getTopInsightsForPrompt(env, profile.slug),
     getCompetitorInsightsForPrompt(env, profile.slug),
     liveResearchPromise,
+    getEternalTopicLedger(env, profile.slug),
   ]);
   const liveHits = Array.isArray(liveRes?.results) ? liveRes.results.slice(0, 4) : [];
   const liveResearchBlock = liveHits.length
@@ -129,6 +131,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     angleNote,
     "",
     analyticsBlock,
+    topicLedger?.promptBlock ? `\n${topicLedger.promptBlock}` : "",
     compBlock ? `\n${compBlock}` : "",
     "",
     sourcesLine,

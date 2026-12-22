@@ -33,6 +33,8 @@ from core.gdrive import (
     download_file,
     download_folder_media,
     download_flow_inbox_audio,
+    archive_t5_audio_to_library,
+    upload_d1_backup,
     download_flow_inbox_media,
     ensure_flow_inbox_folder,
     get_google_access_token,
@@ -1040,6 +1042,45 @@ def _prepare_sound_design_assets(
     return sfx_map, sfx_files
 
 
+def _run_d1_backup(out_dir: Path, silent: bool = False) -> int:
+    """Exports full Cloudflare D1 snapshot from Worker /api/backup/export and uploads it to Drive _SYSTEM/archive/d1-backups/."""
+    worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
+    api_secret = os.environ.get("WORKER_API_SECRET", "").strip()
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not (worker_url and api_secret):
+        print("[backup] WORKER_URL or WORKER_API_SECRET missing", flush=True)
+        return 1
+    req = urllib.request.Request(
+        f"{worker_url}/api/backup/export",
+        headers={"X-API-Secret": api_secret, "User-Agent": "MediaLoop-OS-Backup/5.9"},
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        raw = resp.read().decode("utf-8")
+    payload = json.loads(raw)
+    if not payload.get("ok"):
+        raise RuntimeError(f"D1 backup export failed: {raw[:200]}")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    out_path = out_dir / f"d1-backup-{stamp}.json"
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    g_token = get_google_access_token()
+    if not g_token:
+        raise RuntimeError("Missing Google OAuth token for D1 backup upload")
+    uploaded = upload_d1_backup(g_token, out_path)
+    total_rows = int(payload.get("total_rows") or 0)
+    print(f"[backup] Uploaded {uploaded.get('name')} ({total_rows} rows) to Drive.", flush=True)
+    if tg_token and tg_chat and not silent:
+        link = uploaded.get("webViewLink") or ""
+        link_txt = f' · <a href="{link}">Открыть в Drive</a>' if link else ""
+        send_alert(
+            tg_token,
+            tg_chat,
+            f"💾 <b>Бекап Cloudflare D1 сохранён</b>\nФайл: <code>{uploaded.get('name')}</code> ({total_rows} записей){link_txt}",
+            parse_mode="HTML",
+        )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run MediaLoop OS Pipeline.")
     parser.add_argument("--brand", default="default", help="Brand folder slug under brands/")
@@ -1049,7 +1090,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "review_preview", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "breakout_council", "agent_report", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "review_preview", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "breakout_council", "agent_report", "d1_backup", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -1075,6 +1116,8 @@ def main() -> int:
 
     if mode == "sync_brands":
         return _run_sync_brands()
+    if mode == "d1_backup":
+        return _run_d1_backup(out_dir, silent=(str(args.topic or "").strip() == "weekly_d1_backup"))
     if mode == "sync_analytics":
         return run_sync_analytics(args.brand, silent=(str(args.topic or "").strip() == "sync_analytics_cron"))
     if mode == "sync_competitors":
@@ -1288,12 +1331,17 @@ def main() -> int:
             if g_token:
                 mood = str(script.get("music_mood") or "dark")
                 if mode == "t5_assemble":
-                    drive_music_path, _ = download_flow_inbox_audio(
+                    drive_music_path, t5_stem = download_flow_inbox_audio(
                         access_token=g_token,
                         brand_slug=brand.slug,
                         job_id=job_id,
                         dest_dir=out_dir / "bg_music",
                     )
+                    if drive_music_path:
+                        try:
+                            archive_t5_audio_to_library(g_token, brand.slug, drive_music_path, drive_music_path.name)
+                        except Exception as exc:
+                            print(f"[pipeline] T5 audio archive warning: {exc}", flush=True)
                 if not drive_music_path:
                     drive_music_path, _ = pick_and_download_drive_music(
                         access_token=g_token,

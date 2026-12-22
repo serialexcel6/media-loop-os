@@ -572,6 +572,38 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
     top_videos = sorted(videos, key=lambda v: int(v.get("views") or 0), reverse=True)[:12]
     low_videos = sorted(videos, key=lambda v: int(v.get("views") or 0))[:6] if len(videos) >= 8 else []
 
+    # 14-day (fallback 30-day) Top-3 / Worst-3 spoken hooks matched from recent_jobs
+    _hook_by_title: dict[str, str] = {}
+    for _j in recent_jobs:
+        _sj = _j.get("script") if isinstance(_j.get("script"), dict) else {}
+        if not _sj and isinstance(_j.get("script_json"), str):
+            try:
+                _sj = json.loads(_j["script_json"])
+            except Exception:
+                _sj = {}
+        _h = str(_sj.get("hook") or "").strip()
+        _t = re.sub(r"[^\w]+", "", str(_sj.get("title") or _j.get("topic") or "").lower())[:32]
+        if _h and _t:
+            _hook_by_title[_t] = _h
+
+    _cutoff_14 = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d")
+    _recent_v = [v for v in videos if str(v.get("published_at") or v.get("updated_at") or "")[:10] >= _cutoff_14]
+    if len(_recent_v) < 4:
+        _recent_v = list(videos)
+    _recent_sorted = sorted(_recent_v, key=lambda v: int(v.get("views") or 0), reverse=True)
+
+    def _fmt_hook_entry(v: dict) -> dict:
+        _norm = re.sub(r"[^\w]+", "", str(v.get("title") or "").lower())[:32]
+        return {
+            "platform": v.get("platform", ""),
+            "hook": (_hook_by_title.get(_norm) or str(v.get("title") or ""))[:110],
+            "views": int(v.get("views") or 0),
+            "full_watch_rate": v.get("full_watch_rate") or 0,
+        }
+
+    recent_14d_top_hooks = [_fmt_hook_entry(v) for v in _recent_sorted[:3]]
+    recent_14d_worst_hooks = [_fmt_hook_entry(v) for v in reversed(_recent_sorted[-3:])] if len(_recent_sorted) >= 6 else []
+
     data_snapshot = {
         "brand": {
             "slug": brand_slug,
@@ -583,6 +615,8 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
         },
         "top_videos": [{k: v.get(k) for k in ("platform", "title", "views", "likes", "saves", "avg_watch_sec", "full_watch_rate")} for v in top_videos],
         "low_videos": [{k: v.get(k) for k in ("platform", "title", "views", "likes", "avg_watch_sec")} for v in low_videos],
+        "recent_14d_top_hooks": recent_14d_top_hooks,
+        "recent_14d_worst_hooks": recent_14d_worst_hooks,
         "audience": audience,
         "competitor_outliers": outliers[:6],
         "micro_breakouts": breakouts[:6],

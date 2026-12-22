@@ -433,6 +433,67 @@ export async function getWeeklyStrategy(env, brandSlug) {
   return null;
 }
 
+async function getRecent14DayHooksBlock(env, brandSlug) {
+  try {
+    let res = await env.DB.prepare(
+      `SELECT title, platform, views, likes, saves, full_watch_rate, published_at, updated_at
+       FROM analytics_videos
+       WHERE brand_slug = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-14 days')
+       ORDER BY views DESC LIMIT 30`
+    ).bind(brandSlug).all();
+    let windowLabel = "14d";
+    let list = res?.results || [];
+    if (list.length < 4) {
+      res = await env.DB.prepare(
+        `SELECT title, platform, views, likes, saves, full_watch_rate, published_at, updated_at
+         FROM analytics_videos
+         WHERE brand_slug = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-30 days')
+         ORDER BY views DESC LIMIT 30`
+      ).bind(brandSlug).all();
+      windowLabel = "30d";
+      list = res?.results || [];
+    }
+    if (list.length < 3) return "";
+
+    // Match spoken hooks from jobs.script_json by normalized title prefix
+    const hookMap = new Map();
+    try {
+      const jRows = await env.DB.prepare(
+        `SELECT topic, script_json FROM jobs WHERE brand_slug = ? AND script_json IS NOT NULL ORDER BY created_at DESC LIMIT 80`
+      ).bind(brandSlug).all();
+      for (const jr of jRows?.results || []) {
+        const sj = safeParseJson(jr.script_json, {});
+        const hook = String(sj?.hook || "").replace(/\s+/g, " ").trim();
+        const title = String(sj?.title || jr.topic || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 32);
+        if (hook && title) hookMap.set(title, hook);
+      }
+    } catch {}
+
+    const resolveHook = (row) => {
+      const norm = String(row.title || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 32);
+      const matched = norm ? hookMap.get(norm) : "";
+      return (matched || String(row.title || "")).replace(/\s+/g, " ").trim().slice(0, 110);
+    };
+
+    const top3 = list.slice(0, 3);
+    const out = [
+      `14-DAY HOOK PERFORMANCE (${windowLabel} SELF-LEARNING — scale winning openings, kill weak clichés):`,
+      "TOP-3 WINNING HOOKS (model this exact tension/paradox structure):",
+      ...top3.map((r, i) => `${i + 1}. "${resolveHook(r)}" (${r.platform}, ${r.views} views${formatDeepMetricsTag(r)})`),
+    ];
+    if (list.length >= 6) {
+      const worst3 = list.slice(-3).reverse();
+      out.push(
+        "BOTTOM-3 WEAKEST HOOKS (NEVER repeat these flat openings/angles):",
+        ...worst3.map((r, i) => `${i + 1}. "${resolveHook(r)}" (${r.platform}, ${r.views} views)`)
+      );
+    }
+    return out.join("\n");
+  } catch {
+    return "";
+  }
+}
+
 export async function getTopInsightsForPrompt(env, brandSlug) {
   const rows = await getTopAnalyticsVideos(env, brandSlug, 25);
   if (!rows.length) {
@@ -488,6 +549,8 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
       }
     }
   }
+  const hooks14d = await getRecent14DayHooksBlock(env, brandSlug);
+  if (hooks14d) blocks.push(hooks14d);
   blocks.push("Already Published (avoid verbatim overlap):", ...recentTitles);
   return blocks.join("\n");
 }
