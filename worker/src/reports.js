@@ -200,8 +200,8 @@ export async function buildMorningPage(env, trendScout = null) {
 
   const lines = [
     trendScout
-      ? `☀️ <b>Утренний брифинг • MediaLoop OS v5.3.8</b>`
-      : `📊 <b>MediaLoop OS v5.3.8 — Статус</b>`,
+      ? `☀️ <b>Утренний брифинг • MediaLoop OS</b>`
+      : `📊 <b>MediaLoop OS — Статус</b>`,
   ];
 
   // Block 1: Today's Calendar & 48h Gaps

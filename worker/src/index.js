@@ -18,6 +18,7 @@ import {
   dispatchWorkflow,
   escapeHtml,
   getBotMenuCommands,
+  getKyivDateParts,
   getMainReplyKeyboard,
   makeJobId,
   sendText,
@@ -99,7 +100,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.7.7";
+const OS_VERSION = "5.7.8";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -236,6 +237,92 @@ async function sendFoldersMessage(env, chatId) {
     parse_mode: "HTML",
     disable_web_page_preview: true,
   });
+}
+
+
+async function deliverMorningBriefing(env, opts = {}) {
+  const kyiv = getKyivDateParts(new Date());
+  const todayKyiv = kyiv.ymd;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS morning_pages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      digest_date TEXT NOT NULL,
+      summary_text TEXT NOT NULL,
+      sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`
+  ).run().catch(() => {});
+
+  if (!opts.force) {
+    const already = await env.DB.prepare(
+      `SELECT id FROM morning_pages WHERE digest_date = ? LIMIT 1`
+    ).bind(todayKyiv).first().catch(() => null);
+    if (already?.id) return { ok: true, skipped: true };
+  }
+
+  const active = await getActiveBrand(env);
+  if (opts.runWeekly) {
+    await runWeeklyAdaptiveTiming(env, active).catch(() => null);
+    await runWeeklyPlaybookUpdate(env, active).catch(() => null);
+  }
+
+  // Cap Trend Scout at 12s so slow Gemini Free Tier never kills the Worker cron
+  const trendScout = await Promise.race([
+    runMorningTrendScout(env, active).catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve({ ok: false, trend_summary_ru: "", ideas: [] }), 12000)),
+  ]);
+
+  let summary = "";
+  try {
+    summary = await buildMorningPage(env, trendScout || { ok: false, trend_summary_ru: "", ideas: [] });
+  } catch (err) {
+    console.error("[morning] buildMorningPage error:", String(err));
+    summary = `☀️ <b>Утренний брифинг • MediaLoop OS v${OS_VERSION}</b>\n\n📅 Открой Календарь или Банк идей ниже.`;
+  }
+  if (summary.length > 3900) {
+    summary = summary.slice(0, 3890) + "\n…";
+  }
+
+  const chatId = String(opts.chatId || env.TELEGRAM_CHAT_ID || "").trim();
+  if (!chatId) return { ok: false, error: "TELEGRAM_CHAT_ID missing" };
+  const lang = await getUiLang(env);
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
+        { text: "📅 Календарь", callback_data: "cal_view:today" },
+      ],
+      [
+        { text: "💡 Банк идей", callback_data: "open_ideas:list" },
+        { text: "📡 3 питча", callback_data: "discover_signals:3" },
+      ],
+      [
+        { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
+      ],
+    ],
+  };
+
+  let res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    text: summary,
+    parse_mode: "HTML",
+    reply_markup: replyMarkup,
+  });
+  if (!res?.ok) {
+    const plain = summary.replace(/<[^>]+>/g, "");
+    res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: plain,
+      reply_markup: replyMarkup,
+    });
+  }
+
+  if (res?.ok && !opts.skipLog) {
+    await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
+      .bind(todayKyiv, summary)
+      .run()
+      .catch(() => {});
+  }
+  return { ok: Boolean(res?.ok), skipped: false };
 }
 
 async function sendStatusMessage(env, chatId) {
@@ -1064,45 +1151,25 @@ export default {
       return;
     }
 
-    // Phase 2 (05:00 UTC): Weekly Playbook/Adaptive Timing + Morning Page using fresh D1 data
+    // Phase 2 (05:00 UTC / 07:00 Kyiv EET): Weekly Playbook/Adaptive Timing + Morning Page
     if (cron === "0 5 * * *") {
-      const active = await getActiveBrand(env);
-      if (new Date().getUTCDay() === 1) {
-        await runWeeklyAdaptiveTiming(env, active).catch(() => null);
-        await runWeeklyPlaybookUpdate(env, active).catch(() => null);
+      try {
+        await deliverMorningBriefing(env, { runWeekly: new Date().getUTCDay() === 1 });
+      } catch (err) {
+        console.error("[cron] deliverMorningBriefing error:", String(err));
       }
-      const trendScout = await runMorningTrendScout(env, active).catch(() => null);
-      const summary = await buildMorningPage(env, trendScout);
-      const today = new Date().toISOString().slice(0, 10);
-      await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
-        .bind(today, summary)
-        .run();
-      const chatId = String(env.TELEGRAM_CHAT_ID);
-      const lang = await getUiLang(env);
-      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-        chat_id: chatId,
-        text: summary,
-        parse_mode: "HTML",
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
-              { text: "📅 Календарь", callback_data: "cal_view:today" },
-            ],
-            [
-              { text: "💡 Банк идей", callback_data: "open_ideas:list" },
-              { text: "📡 3 питча", callback_data: "discover_signals:3" },
-            ],
-            [
-              { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
-            ],
-          ],
-        },
-      });
       return;
     }
 
-    // Every 5 minutes (*/5 * * * *): Vault scheduled publications + Calendar reminders
+    // Every 5 minutes (*/5 * * * *): Vault scheduled publications + Calendar reminders + Morning Briefing self-healing catch-up
+    try {
+      const kyivNow = getKyivDateParts(new Date());
+      if (kyivNow.hour >= 7 && kyivNow.hour < 14) {
+        await deliverMorningBriefing(env, { runWeekly: new Date().getUTCDay() === 1 });
+      }
+    } catch (err) {
+      console.error("[cron] morning catch-up error:", String(err));
+    }
     try {
       await runScheduledPublications(env);
     } catch (err) {
