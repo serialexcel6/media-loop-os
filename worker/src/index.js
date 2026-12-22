@@ -100,7 +100,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.7.10";
+const OS_VERSION = "5.7.11";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
