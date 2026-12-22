@@ -235,8 +235,16 @@ export async function scanThreadsTrendsAndCompetitors(env, brandSlug) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) return { ok: false, outliers: 0, by_platform: {} };
   const profile = await getBrandProfile(env, brandSlug);
-  const lang = profile?.language || "uk";
-  const niche = String(profile?.config?.niche || profile?.config?.description || profile?.design_md || "").slice(0, 500);
+  const lang = profile?.language_name || profile?.language || "Ukrainian";
+  const pillars = Array.isArray(profile?.content_pillars) && profile.content_pillars.length
+    ? `\nContent Pillars: ${profile.content_pillars.join("; ")}`
+    : "";
+  const niche = [
+    profile?.niche ? `Niche: ${profile.niche}` : "",
+    profile?.editorial_persona ? `Editorial Persona: ${profile.editorial_persona}` : "",
+    profile?.tone ? `Tone: ${profile.tone}` : "",
+    pillars,
+  ].filter(Boolean).join("\n").slice(0, 900);
   const allComps = await listCompetitors(env, brandSlug);
   const trackedByPlat = (p) => allComps.filter((c) => c.platform === p).map((c) => c.handle).join(", ");
   const today = new Date().toISOString().slice(0, 10);
@@ -342,6 +350,11 @@ Return ONLY valid JSON (no markdown fences):
 
   const allowedPlats = new Set(["tiktok", "instagram", "threads", "x"]);
   const items = Array.isArray(parsed?.items) ? parsed.items.slice(0, 8) : [];
+  if (items.length > 0) {
+    await env.DB.prepare(
+      `DELETE FROM competitor_outliers WHERE brand_slug = ? AND video_id LIKE 'radar_%'`
+    ).bind(brandSlug).run().catch(() => {});
+  }
   let saved = 0;
   const byPlat = { tiktok: 0, instagram: 0, threads: 0, x: 0 };
   const preview = [];

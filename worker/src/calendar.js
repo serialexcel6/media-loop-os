@@ -725,7 +725,7 @@ export async function runMorningTrendScout(env, brandSlug) {
 
   const lang = profile?.language || "uk";
   const brandName = profile?.display_name || brandSlug;
-  const nicheHint = String(profile?.config?.niche || profile?.config?.description || profile?.design_md || "").slice(0, 800);
+  const nicheHint = String(profile?.niche || profile?.editorial_persona || "").slice(0, 800);
   const winnersStr = (topVids?.results || []).map((v) => `- ${v.title} (${v.views} views)`).join("\n") || "(no analytics yet)";
   const avoidStr = recentTopics.map((t) => `- ${t}`).join("\n") || "(none)";
 
@@ -932,9 +932,19 @@ async function getLiveIntelligenceContext(env, brandSlug) {
 
 async function generateSlotContent(env, brandSlug, slot, sourceJob = null) {
   const profile = await getBrandProfile(env, brandSlug);
-  const lang = profile?.language || "uk";
+  const lang = profile?.language_name || profile?.language || "Ukrainian";
   const brandName = profile?.display_name || brandSlug;
-  const nicheHint = String(profile?.config?.niche || profile?.config?.description || profile?.design_md || "").slice(0, 700);
+  const pillarsTxt = Array.isArray(profile?.content_pillars) && profile.content_pillars.length
+    ? `Content Pillars: ${profile.content_pillars.join("; ")}`
+    : "";
+  const nicheHint = [
+    profile?.niche ? `Niche: ${profile.niche}` : "",
+    profile?.editorial_persona ? `Editorial Persona: ${profile.editorial_persona}` : "",
+    profile?.tone ? `Tone: ${profile.tone}` : "",
+    profile?.hook_style ? `Hook Style: ${profile.hook_style}` : "",
+    pillarsTxt,
+    profile?.forbidden_topics ? `Forbidden topics: ${profile.forbidden_topics}` : "",
+  ].filter(Boolean).join("\n").slice(0, 1000);
   const recentTopics = await getRecentAllTopics(env, brandSlug);
 
   let sourceBlock = "";
