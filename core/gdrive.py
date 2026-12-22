@@ -936,12 +936,11 @@ def download_drive_sfx(
 
 
 def upload_d1_backup(access_token: str, backup_path: Path) -> dict[str, str]:
-    """Uploads a weekly/manual Cloudflare D1 JSON backup into MediaLoop-OS/_SYSTEM/archive/d1-backups/."""
-    root_id = ensure_folder(access_token, ROOT_FOLDER_NAME)
-    sys_id = ensure_folder(access_token, "_SYSTEM", parent_id=root_id)
-    arch_id = ensure_folder(access_token, "archive", parent_id=sys_id)
-    bkp_id = ensure_folder(access_token, "d1-backups", parent_id=arch_id)
-    info = upload_file_to_folder(access_token, backup_path, bkp_id, backup_path.name, "application/json")
+    """Uploads a weekly/manual Cloudflare D1 JSON backup into MediaLoop-OS/_SYSTEM/backups/."""
+    root_id = ensure_folder(access_token, PROJECT_ROOT_FOLDER)
+    sys_id = ensure_folder(access_token, SYSTEM_FOLDER, parent_id=root_id)
+    bkp_id = ensure_folder(access_token, "backups", parent_id=sys_id)
+    info = upsert_file_in_folder(access_token, backup_path, bkp_id, backup_path.name, "application/json")
     return {"id": str(info.get("id") or ""), "webViewLink": str(info.get("webViewLink") or ""), "name": backup_path.name}
 
 

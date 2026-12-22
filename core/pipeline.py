@@ -302,6 +302,11 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
         return 1
 
     duration = float(video_meta.get("duration") or 30.0)
+    sfx_map, sfx_files = (
+        ({"hook": None, "whoosh": None}, {})
+        if is_t1
+        else _prepare_sound_design_assets(g_token, brand_slug, script, out_dir / "sfx")
+    )
     mix_background_music(
         clean_mp4,
         new_music_path,
@@ -309,6 +314,11 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
         duration,
         music_only=is_t1,
         music_volume=vol_pct / 100.0,
+        sfx_hook=sfx_map.get("hook"),
+        sfx_whoosh=sfx_map.get("whoosh"),
+        scene_count=int(video_meta.get("scene_count") or 0),
+        sound_design=script.get("sound_design") if isinstance(script.get("sound_design"), dict) else None,
+        sfx_files=sfx_files,
     )
     qa_info = verify_render_qa(music_mp4, expected_duration=duration)
     video_meta.update(qa_info)
@@ -509,7 +519,7 @@ def _run_repair_t1(
         bg_music_override=drive_music_path,
     )
     qa_info["readable_filename"] = output_mp4.name
-    qa_info["music_volume_pct"] = int(video_meta.get("music_volume_pct") or 10)
+    qa_info["music_volume_pct"] = int(video_meta.get("music_volume_pct") or 28)
     qa_info["ai_fix_plan"] = {}
     qa_info["repair_applied_summary"] = ", ".join(applied_parts) if applied_parts else "пересборка карточки T1"
     if g_token:
@@ -828,6 +838,8 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["drive_url"] = drive_info["webViewLink"]
     if drive_info.get("tiktok_id"):
         qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
+    if drive_info.get("subtitles_file_id"):
+        qa_info["subtitles_file_id"] = drive_info["subtitles_file_id"]
     thumb_b64 = _extract_preview_thumb_b64(output_mp4, out_dir)
     if thumb_b64:
         qa_info["preview_thumb_b64"] = thumb_b64
@@ -1053,9 +1065,9 @@ def _run_d1_backup(out_dir: Path, silent: bool = False) -> int:
         return 1
     req = urllib.request.Request(
         f"{worker_url}/api/backup/export",
-        headers={"X-API-Secret": api_secret, "User-Agent": "MediaLoop-OS-Backup/5.9"},
+        headers={"X-Worker-Secret": api_secret, "User-Agent": "MediaLoop-OS-Backup/5.9.1"},
     )
-    with urllib.request.urlopen(req, timeout=45) as resp:
+    with urlopen_with_retry(req, timeout=45) as resp:
         raw = resp.read().decode("utf-8")
     payload = json.loads(raw)
     if not payload.get("ok"):
@@ -1244,7 +1256,7 @@ def main() -> int:
             bg_music_override=drive_music_path,
         )
         qa_info["readable_filename"] = output_mp4.name
-        qa_info["music_volume_pct"] = 10
+        qa_info["music_volume_pct"] = 28
         print(f"[pipeline] T1 Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
         if not args.dry_run:
@@ -1435,6 +1447,8 @@ def main() -> int:
                     qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
                 if drive_info.get("audio_file_id"):
                     qa_info["audio_file_id"] = drive_info["audio_file_id"]
+                if drive_info.get("subtitles_file_id"):
+                    qa_info["subtitles_file_id"] = drive_info["subtitles_file_id"]
                 if drive_info.get("scenes_folder_id"):
                     qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
         except Exception as exc:

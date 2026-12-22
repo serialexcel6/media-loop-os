@@ -291,7 +291,8 @@ def _draw_brand_header(
 
 
 def _strip_md(text: str) -> str:
-    return re.sub(r"\*\*", "", str(text or "")).strip()
+    s = re.sub(r"\*\*", "", str(text or "")).strip()
+    return re.sub(r"(?<=\S)\s-\s(?=\S)", " — ", s)
 
 
 def render_t1_editorial_card(
@@ -333,7 +334,7 @@ def render_t1_editorial_card(
 
     # Dynamic vertical fit loop: try full editorial sizes first, step down gently if text is long — NEVER clip!
     chosen_layout: dict[str, Any] | None = None
-    for scale in (1.0, 0.93, 0.87, 0.81, 0.75):
+    for scale in (1.0, 0.93, 0.87, 0.81, 0.75, 0.69, 0.64):
         f_brand = _load_font(int(round(30 * scale)), bold=True)
         f_title = _load_font(int(round(56 * scale)), bold=True)
         f_lead = _load_font(int(round(40 * scale)), bold=True)
@@ -341,8 +342,8 @@ def render_t1_editorial_card(
         f_body_bold = _load_font(int(round(33 * scale)), bold=True)
         f_close_bold = _load_font(int(round(39 * scale)), bold=True)
 
-        title_lines = _wrap_text(draw, title, f_title, max_w, max_lines=4, prefer_colon_break=False)
-        lead_lines = _wrap_text(draw, lead, f_lead, max_w, max_lines=4) if lead else []
+        title_lines = _wrap_text(draw, title, f_title, max_w, max_lines=0, prefer_colon_break=False)
+        lead_lines = _wrap_text(draw, lead, f_lead, max_w, max_lines=0) if lead else []
 
         pt_blocks: list[list[list[tuple[str, bool]]]] = []
         for idx, pt in enumerate(points, start=1):

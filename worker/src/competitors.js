@@ -903,7 +903,7 @@ export async function handleDelCompetitorCommand(env, chatId, trimmed) {
   );
 }
 
-export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
+export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, arg) {
   const token = env.TELEGRAM_BOT_TOKEN;
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
@@ -951,6 +951,7 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
 
   if (action === "comp_social_scan") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🌐 Ищу свежие прорывы..." });
+    const work = async () => {
     const [tgRes, radarRes] = await Promise.all([
       scanTelegramCompetitors(env, active).catch(() => ({ total_channels: 0, scanned: 0, outliers: 0, preview: [], failed_handles: [] })),
       scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {}, preview: [] })),
@@ -1015,6 +1016,9 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
       text: lines.join("\n"),
       reply_markup: { inline_keyboard: kb },
     });
+    };
+    if (ctx?.waitUntil) ctx.waitUntil(work());
+    else await work();
     return true;
   }
 

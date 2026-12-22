@@ -67,7 +67,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{sub_font},76,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,5,100,100,260,1
+Style: Caption,{sub_font},74,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,2,95,135,520,1
 Style: T5CenterHero,{sub_font},74,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,1,0,1,6,3,2,95,135,520,1
 Style: T5UpperLeft,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,7,88,260,310,1
 Style: T5UpperRight,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,9,260,135,310,1
@@ -77,7 +77,7 @@ Style: BrandMark,{sub_font},28,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    active_open = r"{\c&H0066D1FF&}"
+    active_open = r"{\c&H0083B4D4&}"
     active_close = r"{\c&H00FFFFFF&}"
 
     raw_events: list[tuple[float, float, str, str]] = []
@@ -1012,7 +1012,7 @@ def render_t1_card_videos(
         bg_path, track_name = pick_background_music(repo_root, mood)
 
     if bg_path:
-        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=True)
+        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=True, music_volume=0.28)
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["music_track"] = track_name
     else:

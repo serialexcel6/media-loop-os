@@ -29,7 +29,8 @@ function clampThreadsText(raw, maxSlots = 500) {
 }
 
 async function signThreadsState(env, brandSlug, ts) {
-  const secret = String(env.WORKER_API_SECRET || env.TELEGRAM_WEBHOOK_SECRET || env.THREADS_APP_SECRET || "");
+  const secret = String(env.WORKER_API_SECRET || env.TELEGRAM_WEBHOOK_SECRET || env.THREADS_APP_SECRET || "").trim();
+  if (!secret) throw new Error("Missing signing secret for Threads OAuth state");
   const data = new TextEncoder().encode(`th:${brandSlug}:${ts}:${secret}`);
   const hash = await crypto.subtle.digest("SHA-256", data);
   const hex = Array.from(new Uint8Array(hash))
@@ -46,7 +47,12 @@ async function verifyThreadsState(env, rawState) {
   const ts = Number(tsStr);
   if (!brandSlug || !Number.isFinite(ts)) return null;
   if (Math.abs(Date.now() - ts) > 30 * 60 * 1000) return null;
-  const expected = await signThreadsState(env, brandSlug, ts);
+  let expected;
+  try {
+    expected = await signThreadsState(env, brandSlug, ts);
+  } catch {
+    return null;
+  }
   if (expected.length !== rawState.length) return null;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ rawState.charCodeAt(i);

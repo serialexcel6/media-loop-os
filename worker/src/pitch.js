@@ -396,7 +396,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
         "/fix_scene 4 dark misty bridge at night",
         "",
         "• Переозвучить другим голосом (сцены сохранятся!):",
-        "/fix_voice Algenib (♂ нуар) | Orus (♂) | Enceladus (♂)",
+        "/fix_voice Algenib (♂ нуар) | Orus (♂) | Enceladus (♂) | Algieba (♂)",
         "/fix_voice Kore (♀ сильный) | Gacrux (♀) | Despina (♀)",
         "или с тоном: /fix_voice Kore медленно, спокойно, с паузами",
       ].join("\n")
@@ -763,7 +763,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       return true;
     }
 
-    const tgCfg = await getTelegramChannelConfig(env, job.brand_slug).catch(() => null);
+    const tgCfg = await getTelegramChannelConfig(env, existing.brand_slug).catch(() => null);
     const channelId = String(tgCfg?.chat_id || env.TG_CHANNEL_ID || env.TELEGRAM_CHANNEL_ID || "").trim();
     const videoFileId = cb.message?.video?.file_id || "";
     const tgCaption = (script.telegram_caption || cleanPublicCaption(cb.message?.caption || "")).trim();

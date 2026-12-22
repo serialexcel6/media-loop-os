@@ -66,7 +66,6 @@ export async function tavilySearch(env, query, opts = {}) {
   const timer = setTimeout(() => controller.abort(), Number(opts.timeoutMs) || 9500);
 
   try {
-    await trackTavilyUsage(env);
     const resp = await fetch("https://api.tavily.com/search", {
       method: "POST",
       headers: {
@@ -80,6 +79,7 @@ export async function tavilySearch(env, query, opts = {}) {
     if (!resp.ok) {
       return { ok: false, results: [], error: `Tavily HTTP ${resp.status}` };
     }
+    await trackTavilyUsage(env);
     const data = await resp.json().catch(() => ({}));
     const raw = Array.isArray(data?.results) ? data.results : [];
     const results = raw

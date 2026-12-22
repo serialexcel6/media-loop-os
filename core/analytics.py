@@ -356,7 +356,7 @@ def build_self_learning_markdown(
         [
             f"- Tracked Videos: {len(videos)}",
             f"- Combined Views (tracked): {total_views} (avg {avg_views}/video)",
-            f"- Combined Likes: {total_likes} | Comments: {total_comments} | Saves: {total_saves}",
+            f"- Combined Likes: {total_likes} | Comments: {total_comments} | Saves: {total_saves if total_saves > 0 else 'N/A (API unavailable)'}",
             "",
             "## Top Performers (Winning Patterns for Future Signals & Scripts)",
         ]
@@ -437,6 +437,10 @@ def save_analytics_to_project_drive(
         md_path.write_text(md_text, encoding="utf-8")
         j_info = upsert_file_in_folder(access_token, json_path, folder_id, json_path.name, "application/json")
         m_info = upsert_file_in_folder(access_token, md_path, folder_id, md_path.name, "text/markdown")
+        try:
+            upsert_file_in_folder(access_token, md_path, folder_id, "LIVE_Analytics.md", "text/markdown")
+        except Exception as live_exc:
+            print(f"[analytics] LIVE_Analytics.md upsert warning: {live_exc}", flush=True)
     return {"json_url": j_info.get("webViewLink", ""), "md_url": m_info.get("webViewLink", "")}
 
 

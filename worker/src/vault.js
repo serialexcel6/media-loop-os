@@ -583,14 +583,16 @@ export async function handleScheduleCommand(env, chatId, trimmed) {
   let meta = {};
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
   meta.scheduled_utc = utcIso;
-  delete meta.manual_reminder_sent;
+  const bound = await bindScheduledJobToCalendar(env, job.brand_slug || (await getActiveBrand(env)), targetJobId, utcIso).catch(() => ({ ok: false }));
+  if (bound?.ok) meta.manual_reminder_sent = true;
+  else delete meta.manual_reminder_sent;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
   ).bind(JSON.stringify(meta), targetJobId).run();
   await sendText(
     token,
     chatId,
-    `⏰ Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев) и сохранён в Хранилище.`
+    `⏰ Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (Киев) и добавлен в Календарь.`
   );
 }
 
@@ -641,7 +643,9 @@ export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
   let meta = {};
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
   meta.scheduled_utc = utcIso;
-  delete meta.manual_reminder_sent;
+  const bound = await bindScheduledJobToCalendar(env, job.brand_slug || (await getActiveBrand(env)), targetJobId, utcIso).catch(() => ({ ok: false }));
+  if (bound?.ok) meta.manual_reminder_sent = true;
+  else delete meta.manual_reminder_sent;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
   ).bind(JSON.stringify(meta), targetJobId).run();
@@ -663,7 +667,7 @@ export async function handleFixVoiceCommand(env, chatId, trimmed) {
       [
         "🎙 Смена голоса без перегенерации сцен:",
         "",
-        "Мужские (♂): Algenib (хриплый нуар), Orus (твёрдый), Enceladus (тихий ночной)",
+        "Мужские (♂): Algenib (хриплый нуар), Orus (твёрдый), Enceladus (тихий ночной), Algieba (статусный)",
         "Женские (♀): Kore (холодный сильный), Gacrux (зрелый спокойный), Despina (мягкий бархатный)",
         "",
         "Примеры:",
@@ -1241,11 +1245,12 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       return true;
     }
     meta.scheduled_utc = utcIso;
-    delete meta.manual_reminder_sent;
+    const bound = await bindScheduledJobToCalendar(env, schedCfg.brandSlug, targetJobId, utcIso).catch(() => ({ ok: false }));
+    if (bound?.ok) meta.manual_reminder_sent = true;
+    else delete meta.manual_reminder_sent;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();
-    await bindScheduledJobToCalendar(env, schedCfg.brandSlug, targetJobId, utcIso).catch(() => {});
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `⏰ ${dateStr} ${timeStr}` });
     const tierLow = String(meta.tier || "").toLowerCase();
     const itemNoun = tierLow === "t2" ? "Карусель" : tierLow === "t1" ? "Карточка" : "Ролик";

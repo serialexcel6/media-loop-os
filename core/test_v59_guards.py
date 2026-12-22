@@ -1,4 +1,4 @@
-"""Automated regression guard tests for MediaLoop OS Core (v5.9.0)."""
+"""Automated regression guard tests for MediaLoop OS Core (v5.9.1)."""
 import subprocess
 import sys
 import unittest
@@ -28,11 +28,25 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertIn("d1_backup", res.stdout)
         self.assertIn("t5_assemble", res.stdout)
 
+    def test_v591_critical_invariants(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        pub_src = (repo_root / "core" / "publish.py").read_text(encoding="utf-8")
+        self.assertLess(pub_src.index("tt_mode = "), pub_src.index("need_media_download = "))
+        self.assertIn('tt_mode in ("inbox", "inbox_draft")', pub_src)
+        pipe_src = (repo_root / "core" / "pipeline.py").read_text(encoding="utf-8")
+        self.assertNotIn("X-API-Secret", pipe_src)
+        self.assertIn('qa_info["subtitles_file_id"]', pipe_src)
+        gd_src = (repo_root / "core" / "gdrive.py").read_text(encoding="utf-8")
+        self.assertNotIn("ROOT_FOLDER_NAME", gd_src)
+        rnd_src = (repo_root / "core" / "render.py").read_text(encoding="utf-8")
+        self.assertIn("&H0083B4D4&", rnd_src)
+        self.assertNotIn("&H0066D1FF&", rnd_src)
+
     def test_state_md_compact_under_50_lines(self):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v5.9.0" in line for line in lines))
+        self.assertTrue(any("v5.9.1" in line for line in lines))
 
 
 if __name__ == "__main__":

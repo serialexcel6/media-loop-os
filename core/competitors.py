@@ -21,7 +21,7 @@ import urllib.request
 from core.http_retry import urlopen_with_retry
 
 from core.analytics import parse_iso8601_duration
-from core.gdrive import ensure_project_tree, get_google_access_token, upload_file_to_folder
+from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
 
 
@@ -347,7 +347,8 @@ def run_sync_competitors(brand_slug: str) -> int:
 
     scanned_channels: list[dict[str, Any]] = []
     all_outliers: list[dict[str, Any]] = []
-    for c in comp_list[:15]:
+    yt_comps = [c for c in comp_list if str(c.get("platform") or "youtube").strip().lower() == "youtube"]
+    for c in yt_comps[:15]:
         handle = str(c.get("handle", "")).strip()
         if not handle:
             continue
@@ -384,8 +385,8 @@ def run_sync_competitors(brand_slug: str) -> int:
                     json.dumps({"brand_slug": brand_slug, "date": today, "channels": scanned_channels, "outliers": top_outliers}, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
-                upload_file_to_folder(g_token, md_path, folder_id, md_path.name, "text/markdown")
-                upload_file_to_folder(g_token, json_path, folder_id, json_path.name, "application/json")
+                upsert_file_in_folder(g_token, md_path, folder_id, md_path.name, "text/markdown")
+                upsert_file_in_folder(g_token, json_path, folder_id, json_path.name, "application/json")
         except Exception as exc:
             print(f"[competitors] Drive archive warning: {exc}", flush=True)
 

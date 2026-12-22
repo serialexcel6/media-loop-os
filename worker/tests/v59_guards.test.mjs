@@ -53,3 +53,12 @@ test("OS_VERSION in worker/src/index.js matches STATE.md version", () => {
   assert.ok(m1 && m2, "Version markers must exist in index.js and STATE.md");
   assert.equal(m1[1], m2[1]);
 });
+
+test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json, threads_am)", () => {
+  const pitchSrc = fs.readFileSync(new URL("../src/pitch.js", import.meta.url), "utf8");
+  assert.ok(!pitchSrc.includes("getTelegramChannelConfig(env, job.brand_slug)"));
+  const idxSrc = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  assert.ok(idxSrc.includes("SELECT job_id, topic, status, script_json, created_at FROM jobs"));
+  const calSrc = fs.readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  assert.ok(calSrc.includes("threads/text_am"));
+});

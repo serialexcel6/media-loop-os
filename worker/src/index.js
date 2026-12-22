@@ -101,7 +101,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.9.0";
+const OS_VERSION = "5.9.1";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -205,7 +205,11 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
           { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
         ],
         [
+          { text: "💾 Бекап D1", callback_data: "sys_open:backup" },
           { text: "🧹 Очистить", callback_data: "sys_open:clean_pitches" },
+        ],
+        [
+          { text: "🎵 TikTok OAuth", callback_data: "sys_open:tiktok" },
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
         ],
         [
@@ -543,7 +547,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     await sendText(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
-      "💾 Запустил резервный бекап Cloudflare D1 → <code>MediaLoop-OS/_SYSTEM/archive/d1-backups/</code> (~15 сек)."
+      "💾 Запустил резервный бекап Cloudflare D1 → <code>MediaLoop-OS/_SYSTEM/backups/</code> (~15 сек)."
     );
     return;
   }
@@ -684,6 +688,21 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await sendTrashList(env, chatId);
     } else if (jobId === "lang") {
       await handleLangCommand(env, chatId, "/lang");
+    } else if (jobId === "backup") {
+      const active = await getActiveBrand(env);
+      await dispatchWorkflow(env, RENDER_WORKFLOW, {
+        brand: active,
+        topic: "manual_d1_backup",
+        voice: env.DEFAULT_VOICE || "Algenib",
+        job_id: `bkp_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+        mode: "d1_backup",
+        tier: "t4",
+      });
+      await sendText(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "💾 Запустил резервный бекап Cloudflare D1 → MediaLoop-OS/_SYSTEM/backups/ (~15 сек)."
+      );
     } else if (jobId === "clean_pitches") {
       const active = await getActiveBrand(env);
       const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 2, includeStuck: true });
@@ -777,7 +796,7 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
 
-  if (await handleCompetitorsCallback(env, chatId, callbackQuery, action, jobId)) {
+  if (await handleCompetitorsCallback(env, ctx, chatId, callbackQuery, action, jobId)) {
     return;
   }
 
@@ -924,17 +943,21 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/api/backup/export") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const tables = [
+      const allTables = [
         "brands", "jobs", "approvals", "interruptions",
         "analytics_daily", "analytics_videos", "tiktok_accounts",
         "competitors", "competitor_outliers", "morning_pages",
         "settings", "calendar_slots",
       ];
+      const reqTable = String(url.searchParams.get("table") || "").trim();
+      const tables = reqTable && allTables.includes(reqTable) ? [reqTable] : allTables;
+      const rowLimit = Math.max(1, Math.min(2000, Number(url.searchParams.get("limit")) || 2000));
+      const rowOffset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
       const dump = {};
       let totalRows = 0;
       for (const tbl of tables) {
         try {
-          const res = await env.DB.prepare(`SELECT * FROM ${tbl}`).all();
+          const res = await env.DB.prepare(`SELECT * FROM ${tbl} LIMIT ? OFFSET ?`).bind(rowLimit, rowOffset).all();
           let rows = res?.results || [];
           if (tbl === "tiktok_accounts") {
             rows = rows.map((r) => ({
@@ -959,7 +982,7 @@ export default {
       }
       return Response.json({
         ok: true,
-        version: "v5.9.0",
+        version: `v${OS_VERSION}`,
         exported_at: new Date().toISOString(),
         total_rows: totalRows,
         tables: dump,
@@ -996,7 +1019,7 @@ export default {
       const brkRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`breakouts:${brandSlug}`).first().catch(() => null);
       const prevStratRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`weekly_strategy:${brandSlug}`).first().catch(() => null);
       const jobsRes = await env.DB.prepare(
-        `SELECT job_id, topic, status, created_at FROM jobs WHERE brand_slug = ? AND status NOT IN ('archived', 'rejected') ORDER BY created_at DESC LIMIT 10`
+        `SELECT job_id, topic, status, script_json, created_at FROM jobs WHERE brand_slug = ? AND status NOT IN ('archived', 'rejected') ORDER BY created_at DESC LIMIT 30`
       ).bind(brandSlug).all().catch(() => ({ results: [] }));
       let audience_profile = {};
       let breakouts = [];

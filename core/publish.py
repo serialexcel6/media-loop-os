@@ -108,6 +108,17 @@ def main() -> int:
     if tg_mode not in ("auto", "manual"):
         tg_mode = "manual"
 
+    tt_mode = "inbox"
+    if only == "all":
+        try:
+            st_tt = _worker_request("GET", "/api/settings/tiktok_mode")
+            tt_mode = str(st_tt.get("tiktok_mode") or "manual").strip().lower()
+        except Exception:
+            # Fail-closed: never upload to TikTok Inbox if settings fetch fails
+            tt_mode = "manual"
+    if tt_mode not in ("inbox", "inbox_draft", "manual", "off"):
+        tt_mode = "manual"
+
     job = _worker_request("GET", f"/api/jobs/{job_id}")
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
@@ -172,7 +183,7 @@ def main() -> int:
         need_media_download = (
             (only in ("all", "telegram") and (only == "telegram" or tg_mode == "auto"))
             or (only in ("all", "youtube") and yt_privacy not in ("manual", "off"))
-            or (only in ("all", "tiktok") and (only == "tiktok" or tt_mode == "inbox_draft"))
+            or (only in ("all", "tiktok") and (only == "tiktok" or tt_mode in ("inbox", "inbox_draft")))
         )
         master_mp4: Path | None = None
         if need_media_download and g_token and drive_file_id:
@@ -223,14 +234,6 @@ def main() -> int:
                 errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
 
         if only in ("all", "tiktok"):
-            tt_mode = "inbox"
-            if only == "all":
-                try:
-                    st_tt = _worker_request("GET", "/api/settings/tiktok_mode")
-                    tt_mode = str(st_tt.get("tiktok_mode") or "manual").strip().lower()
-                except Exception:
-                    # Fail-closed: never upload to TikTok Inbox if settings fetch fails
-                    tt_mode = "manual"
             if only == "all" and tt_mode in ("manual", "off"):
                 if video_meta.get("tiktok_kit_sent"):
                     published_targets.append("📎 TikTok (вручную): Publish Kit уже отправлен в чат")
