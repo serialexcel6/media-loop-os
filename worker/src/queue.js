@@ -186,6 +186,8 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
     tzLabel,
     primeTime,
     primeSource,
+    carouselTime: String(cfg.carousel_time || '11:00'),
+    cardTime: String(cfg.card_time || '20:15'),
     quickSlots,
     formatGrid,
   };
@@ -220,6 +222,10 @@ export function pickBestSlotForJob(job, scheduledJobs, schedCfg, horizonDays = 1
   const nowMs = Date.now();
   const todayLocal = localDateStrFromUtc(nowMs, schedCfg.tzOffset);
   const jobFormat = getJobFormat(job);
+  const slotTimeForJob =
+    jobFormat === 'carousel' ? (schedCfg.carouselTime || '11:00') :
+    jobFormat === 'card' ? (schedCfg.cardTime || '20:15') :
+    schedCfg.primeTime;
 
   // Map existing scheduled jobs by local YYYY-MM-DD (ignoring the job itself if rescheduling)
   const byDate = new Map();
@@ -239,7 +245,7 @@ export function pickBestSlotForJob(job, scheduledJobs, schedCfg, horizonDays = 1
     const dateStr = addDays(todayLocal, offset);
     if (byDate.has(dateStr)) continue; // Day already occupied
 
-    const utcIso = toUtcIsoFromLocal(dateStr, schedCfg.primeTime, schedCfg.tzOffset);
+    const utcIso = toUtcIsoFromLocal(dateStr, slotTimeForJob, schedCfg.tzOffset);
     if (!utcIso) continue;
     if (Date.parse(utcIso) <= nowMs + 10 * 60 * 1000) continue; // At least 10 min in the future
 
@@ -259,7 +265,7 @@ export function pickBestSlotForJob(job, scheduledJobs, schedCfg, horizonDays = 1
     if (!best || score > best.score) {
       best = {
         dateStr,
-        timeStr: schedCfg.primeTime,
+        timeStr: slotTimeForJob,
         utcIso,
         dow,
         dayShort: DAY_SHORT_RU[dow],

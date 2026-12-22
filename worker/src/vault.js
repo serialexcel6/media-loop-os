@@ -1,4 +1,4 @@
-import { ensureCalendarTables, getJobCrossPostLine } from "./calendar.js";
+import { bindScheduledJobToCalendar, ensureCalendarTables, getJobCrossPostLine } from "./calendar.js";
 /**
  * MediaLoop OS — Vault, Trash, Scheduler & Zero-Waste Repair Commands
  */
@@ -997,12 +997,19 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     const todayStr = nowLocal.toISOString().slice(0, 10);
     const tomorrowStr = new Date(nowLocal.getTime() + 86400 * 1000).toISOString().slice(0, 10);
 
-    const rows = [];
+    let jobMeta = {};
+    try { jobMeta = JSON.parse(targetJob?.video_meta_json || '{}'); } catch {}
+    const jobTier = String(jobMeta.tier || 't4').toLowerCase();
+    const spreadLabel =
+      jobTier === 't2' ? '🌐 Авто-раскладка (TT + IG)' :
+      jobTier === 't1' ? '🌐 Авто-раскладка (IG + TG + X)' :
+      '🌐 Авто-раскладка (YT → TT → IG)';
+    const rows = [[{ text: spreadLabel, callback_data: `cal_spread:${jobId}` }]];
     if (best) {
       const ddmm = `${best.dateStr.slice(8, 10)}.${best.dateStr.slice(5, 7)}`;
       rows.push([
         {
-          text: `✨ Авто-слот: ${best.dayShort} ${ddmm} • ${best.timeStr}`,
+          text: `✨ Один слот: ${best.dayShort} ${ddmm} • ${best.timeStr}`,
           callback_data: `vault_sched_set:${jobId}|${best.dateStr}|${best.timeStr}`,
         },
       ]);
@@ -1072,10 +1079,11 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       return true;
     }
     meta.scheduled_utc = utcIso;
-    delete meta.manual_reminder_sent;
+    meta.manual_reminder_sent = true;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();
+    await bindScheduledJobToCalendar(env, schedCfg.brandSlug, targetJobId, utcIso).catch(() => {});
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `⏰ ${dateStr} ${timeStr}` });
     const tierLow = String(meta.tier || "").toLowerCase();
     const itemNoun = tierLow === "t2" ? "Карусель" : tierLow === "t1" ? "Карточка" : "Ролик";

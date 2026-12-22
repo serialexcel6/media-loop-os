@@ -274,6 +274,81 @@ export async function saveCalendarTemplate(env, brandSlug, tpl) {
   ).bind(key, JSON.stringify(tpl)).run();
 }
 
+export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, opts = {}) {
+  await ensureCalendarTables(env);
+  if (!opts.skipSync) {
+    await syncCalendarWindow(env, brandSlug, { force: true });
+  }
+  const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+  if (!j || !utcIso) return { ok: false };
+  let meta = {};
+  let script = {};
+  try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+  try { script = JSON.parse(j.script_json || "{}"); } catch {}
+
+  const tier = String(meta.tier || "t4").toLowerCase();
+  const title = String(script.title || j.topic || j.job_id).trim();
+  const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+  let mPlat = "youtube";
+  let mFmt = "shorts";
+  let mBody = "";
+  let mExtra = "";
+  if (tier === "t2") {
+    mPlat = "tiktok";
+    mFmt = "carousel";
+    const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";
+    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n");
+  } else if (tier === "t1") {
+    mPlat = "telegram";
+    mFmt = "post";
+    mBody = String(script.telegram_caption || script.youtube_description || title).trim();
+  } else {
+    const ytTitleRaw = String(script.youtube_title || title).trim();
+    mBody = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
+    mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
+  }
+
+  // 1. If this job already has a non-published slot on this platform, update it cleanly (reschedule without duplicates)
+  const existingForJob = await env.DB.prepare(
+    `SELECT slot_id FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND platform = ? AND status != 'published' LIMIT 1`
+  ).bind(brandSlug, jobId, mPlat).first();
+  if (existingForJob) {
+    await env.DB.prepare(
+      `UPDATE calendar_slots SET scheduled_utc = ?, status = 'ready', title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
+       WHERE slot_id = ?`
+    ).bind(utcIso, title, mBody, mExtra, driveUrl, existingForJob.slot_id).run();
+    return { ok: true, slotId: existingForJob.slot_id, reused: "job_slot" };
+  }
+
+  // 2. Otherwise, fill the REAL empty template slot of the same platform & format on that Kyiv day (no duplicate migrated slot!)
+  const targetYmd = getKyivParts(new Date(utcIso)).ymd;
+  const dayStartUtc = kyivYmdTimeToUtcIso(targetYmd, "00:00");
+  const dayEndUtc = kyivYmdTimeToUtcIso(addDaysYmd(targetYmd, 1), "00:00");
+  const emptySameDay = await env.DB.prepare(
+    `SELECT slot_id FROM calendar_slots
+     WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty'
+       AND scheduled_utc >= ? AND scheduled_utc < ?
+     ORDER BY scheduled_utc ASC LIMIT 1`
+  ).bind(brandSlug, mPlat, mFmt, dayStartUtc, dayEndUtc).first();
+
+  if (emptySameDay) {
+    await env.DB.prepare(
+      `UPDATE calendar_slots SET scheduled_utc = ?, status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
+       WHERE slot_id = ?`
+    ).bind(utcIso, jobId, title, mBody, mExtra, driveUrl, emptySameDay.slot_id).run();
+    return { ok: true, slotId: emptySameDay.slot_id, reused: "template_slot" };
+  }
+
+  // 3. Fallback: create one clean slot
+  const slotId = makeSlotId();
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO calendar_slots
+      (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, reminder_sent, source, template_key)
+     VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 0, 'scheduled', ?)`
+  ).bind(slotId, brandSlug, utcIso, mPlat, mFmt, jobId, title, mBody, mExtra, driveUrl, `sched|${jobId}|${mPlat}`).run();
+  return { ok: true, slotId, reused: "created" };
+}
+
 export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   await ensureCalendarTables(env);
   const nowMs = Date.now();
@@ -327,25 +402,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       mBody = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
       mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
     }
-    const slotId = makeSlotId();
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO calendar_slots
-        (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, reminder_sent, source, template_key)
-       VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, 'migrated', ?)`
-    ).bind(
-      slotId,
-      brandSlug,
-      meta.scheduled_utc,
-      mPlat,
-      mFmt,
-      j.job_id,
-      title,
-      mBody,
-      mExtra,
-      driveUrl,
-      meta.manual_reminder_sent ? 1 : 0,
-      `migrated|${j.job_id}`
-    ).run();
+    await bindScheduledJobToCalendar(env, brandSlug, j.job_id, meta.scheduled_utc, { skipSync: true });
     if (!meta.manual_reminder_sent) {
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
@@ -1843,6 +1900,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
     let minYmd = todayYmd;
     const createdLines = [];
+    let earliestUtc = '';
 
     for (const step of plan) {
       const existing = (jobExistingRows?.results || []).find((r) => r.platform === step.platform);
@@ -1895,12 +1953,20 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, driveUrl).run();
       }
 
+      if (actualSchedUtc && (!earliestUtc || actualSchedUtc < earliestUtc)) earliestUtc = actualSchedUtc;
       const placedYmd = getKyivParts(new Date(actualSchedUtc)).ymd;
       usedYmds.add(placedYmd);
       minYmd = addDaysYmd(placedYmd, 1);
       createdLines.push(`• 🟢 ${formatKyivLabel(actualSchedUtc)} · ${formatSlotTag(step.platform, step.format)}`);
     }
 
+    if (earliestUtc && String(j.status || '') !== 'published') {
+      meta.scheduled_utc = earliestUtc;
+      meta.manual_reminder_sent = true;
+      await env.DB.prepare(
+        `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
+      ).bind(JSON.stringify(meta), jobId).run().catch(() => {});
+    }
     const headNoun = tier === "t2" ? "Карусель разложена" : tier === "t1" ? "Карточка разложена" : "Ролик разложен";
     const footerRow =
       tier === "t1"
