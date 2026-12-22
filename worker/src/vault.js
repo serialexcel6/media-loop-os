@@ -1077,7 +1077,10 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `⏰ ${dateStr} ${timeStr}` });
-    await sendText(token, chatId, `⏰ Готово! Ролик ${targetJobId} запланирован на ${dateStr} ${timeStr} (${schedCfg.tzLabel}).`);
+    const tierLow = String(meta.tier || "").toLowerCase();
+    const itemNoun = tierLow === "t2" ? "Карусель" : tierLow === "t1" ? "Карточка" : "Ролик";
+    const itemVerb = tierLow === "t2" || tierLow === "t1" ? "запланирована" : "запланирован";
+    await sendText(token, chatId, `⏰ Готово! ${itemNoun} ${targetJobId} ${itemVerb} на ${dateStr} ${timeStr} (${schedCfg.tzLabel}).`);
     return true;
   }
 

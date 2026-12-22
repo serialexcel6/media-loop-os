@@ -6,6 +6,7 @@
 import { escapeHtml, makeJobId, parseJsonBlock, tgApi } from "./telegram.js";
 import { buildPitchKeyboard } from "./pitch.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { ukrainianPurityRule } from "./uk_purity.js";
 import { getTodayConveyorHint, getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 import { getUpcomingCalendarGaps } from "./queue.js";
@@ -113,6 +114,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   const profile = await getBrandProfile(env, brandSlug);
   const clamped = Math.max(1, Math.min(5, Number(count) || 3));
   const lang = profile.language_name;
+  const ukPurity = ukrainianPurityRule(lang);
   const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
   const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
   const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
@@ -172,6 +174,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     "",
     calendarGapsBlock,
     "FORMAT TAXONOMY: T1 = static PNG or 9s card (Stories/Telegram/X); T2 = carousel (IG/TikTok Photo/X); T3 = short filler video (20-25s); T4 = daily voiced video (36-46s); T5 = flagship video (1x/2wk, reusable asset donor).",
+    ukPurity ? `\n${ukPurity}` : "",
     "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",

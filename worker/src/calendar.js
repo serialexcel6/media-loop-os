@@ -1,5 +1,6 @@
 import { escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { ukrainianPurityRule } from "./uk_purity.js";
 import { tavilySearch } from "./tavily.js";
 import { getRecentTopicTitles } from "./signals.js";
 import { getTelegramChannelConfig } from "./analytics.js";
@@ -999,6 +1000,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
   };
 
   const spec = formatSpecs[`${slot.platform}/${slot.format}`] || `Write a native ${slot.platform} ${slot.format} post in ${lang}.`;
+  const ukPurity = ukrainianPurityRule(lang);
 
   const intelBlock = await getLiveIntelligenceContext(env, brandSlug);
   const todayYmd = getKyivParts(new Date()).ymd;
@@ -1015,7 +1017,7 @@ ${intelBlock ? `\n${intelBlock}\n` : ""}${trendInstruction}
 ${sourceBlock}
 
 Format requirements:
-${spec}
+${spec}${ukPurity ? `\n\n${ukPurity}` : ""}
 
 Return ONLY valid JSON (no markdown fences, no commentary):
 {

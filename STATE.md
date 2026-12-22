@@ -86,3 +86,5 @@
 ## Stage 5.7.5 — Actionable Social-Domain Radar, Fresh Rotation & 1-Tap Pitch Buttons (2026-12-22)
 - `worker/src/tavily.js` & `worker/src/competitors.js`: Restricted Radar Tavily search to real social domains (`tiktok.com`, `instagram.com`, `threads.net`, `threads.com`, `x.com`, `reddit.com`), added 14-day URL/title deduplication + rotating pillar search angles so repeated scans return fresh topics, inferred honest platform icons from actual URLs, exposed Telegram breakthroughs + failed `t.me/s/` handles directly in the report, and added 1-tap `⚡ Питч #N`, `🔄 Ещё темы`, and `🕵️ Конкуренты` inline buttons.
 - `worker/src/index.js`: Added `radar_pitch` callback handler routing Radar items straight into `/new` pitch generation; bumped `OS_VERSION` to `5.7.5`.
+
+- **v5.7.6 (Ukrainian Literary Purity Guard):** Brand-agnostic language-gated anti-Russism & anti-calque guard (`core/uk_purity.py`, `worker/src/uk_purity.js`) injected into `brain.py`, `critic.py` (hard Round-2 gate + Izium review), `calendar.js`, `pitch.js`, and `signals.js`; 1-pass automatic Ukrainian literary proofread in `brain.py` before render; carousel/card wording fix in `vault.js`.

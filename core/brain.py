@@ -9,6 +9,7 @@ import urllib.request
 from typing import Any
 
 from core.brand_loader import BrandKnowledge
+from core.uk_purity import audit_script_ukrainian, is_ukrainian_lang, ukrainian_purity_prompt_block
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 PREFERRED_TEXT_MODELS = (
@@ -218,9 +219,9 @@ STRICT RULES:
 6. No invented statistics, no fake studies, no unverified quotes.
 7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
 8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
-9. Proofread every `title`, `hook`, `narration`, and `on_screen_text` carefully for exact literary standard spelling, grammar, and idiomatic vocabulary in `{brand.language}` (zero typos, zero Russianisms/calques, zero surzhyk).
+9. Proofread every `title`, `hook`, `narration`, `key_points`, `carousel_slides`, and `on_screen_text` carefully for exact literary standard spelling, grammar, and idiomatic vocabulary in `{brand.language}` (zero typos, zero Russianisms/calques, zero surzhyk).
 10. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
-"""
+{ukrainian_purity_prompt_block(brand.language)}"""
 
 
 
@@ -331,7 +332,7 @@ STRICT STORYTELLING RULES (0:45 TO 1:30 FLAGSHIP):
 3. Proofread `{brand.language}` for flawless literary rhythm and natural spoken cadence.
 4. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in `{brand.language}`.
 5. Never invent fake statistics, fake studies, or fake track names.
-"""
+{ukrainian_purity_prompt_block(brand.language)}"""
 
 
 def _build_t5_director_pass_prompt(
@@ -560,6 +561,50 @@ def generate_script(
                     for key in ("title", "pitch_summary", "viewer_value", "research_basis", "hook"):
                         if approved_pitch.get(key) and not script.get(key):
                             script[key] = approved_pitch[key]
+
+                # v5.7.6: Programmatic Ukrainian literary purity gate (brand-agnostic, only for uk/Ukrainian brands)
+                if is_ukrainian_lang(brand.language):
+                    uk_findings = audit_script_ukrainian(script, brand.language)
+                    if uk_findings:
+                        findings_txt = "\n".join(
+                            f"- {f['field']}: found «{f['found']}» ({f['note']}) -> replace with: {f['suggestion']}"
+                            for f in uk_findings[:15]
+                        )
+                        print(f"[brain] UK purity audit caught {len(uk_findings)} Russism/calque(s); running 1-pass literary proofread...", flush=True)
+                        proof_prompt = (
+                            "You are a senior Ukrainian literary editor (правопис 2019). "
+                            "Fix ALL Russianisms, surzhyk, and Russian calques in the Ukrainian text fields of this JSON script.\n\n"
+                            f"DETECTED VIOLATIONS TO FIX:\n{findings_txt}\n"
+                            f"{ukrainian_purity_prompt_block(brand.language)}\n"
+                            "STRICT CONSTRAINTS:\n"
+                            "- Keep the EXACT same JSON keys, structure, beat count, carousel_slides count, and **bold** markers.\n"
+                            "- Do NOT touch English visual_prompt / frame_prompt / motion_prompt / voice_style / tiktok_music.track.\n"
+                            "- Preserve exact meaning, emotional punch, and word budget while making every Ukrainian phrase 100% idiomatic literary Ukrainian.\n"
+                            f"\nINPUT JSON:\n{json.dumps(script, ensure_ascii=False)}\n\nReturn ONLY the corrected JSON object."
+                        )
+                        try:
+                            p_resp = _http_json(
+                                url,
+                                payload={
+                                    "contents": [{"parts": [{"text": proof_prompt}]}],
+                                    "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+                                },
+                                timeout=70,
+                            )
+                            p_raw = "".join(p.get("text", "") for p in p_resp["candidates"][0]["content"]["parts"]).strip()
+                            p_script = _parse_json_response(p_raw)
+                            if isinstance(p_script, dict) and isinstance(p_script.get("beats"), list) and len(p_script["beats"]) == len(beats):
+                                orig_slides = script.get("carousel_slides")
+                                new_slides = p_script.get("carousel_slides")
+                                if not isinstance(orig_slides, list) or (isinstance(new_slides, list) and len(new_slides) == len(orig_slides)):
+                                    rem = audit_script_ukrainian(p_script, brand.language)
+                                    print(f"[brain] UK purity proofread complete: {len(uk_findings)} -> {len(rem)} remaining.", flush=True)
+                                    script = p_script
+                                    beats = p_script["beats"]
+                                    script["_uk_purity_fixes"] = max(0, len(uk_findings) - len(rem))
+                                    script["_uk_purity_remaining"] = len(rem)
+                        except Exception as p_exc:
+                            print(f"[brain] UK purity proofread warning (keeping original): {p_exc}", flush=True)
 
                 # Normalize backward-compatible fields
                 hashtags = [str(h).strip() for h in script.get("tiktok_hashtags", []) if str(h).strip()][:5]

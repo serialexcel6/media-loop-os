@@ -20,6 +20,8 @@ import re
 from typing import Any
 import urllib.request
 
+from core.uk_purity import audit_script_ukrainian, is_ukrainian_lang, ukrainian_purity_prompt_block
+
 
 def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
     models = [model] if model else ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"]
@@ -89,6 +91,19 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
             "3. Brand voice fidelity, cohesive narrative turn, & concrete takeaway."
         )
 
+    uk_rule_block = ukrainian_purity_prompt_block(lang_name)
+    uk_findings = audit_script_ukrainian(script, lang_name)
+    uk_audit_note = ""
+    if uk_findings:
+        uk_audit_note = (
+            "\nPROGRAMMATIC UKRAINIAN PURITY VIOLATIONS DETECTED (MANDATORY FIX — CAP SCORE <= 6):\n"
+            + "\n".join(
+                f"- {f['field']}: «{f['found']}» ({f['note']}) -> replace with: {f['suggestion']}"
+                for f in uk_findings[:12]
+            )
+            + "\n"
+        )
+
     try:
         # Round 1: Independent Editorial Critic
         critic_prompt = f"""You are {critic_name}, a ruthless, nitpicky Senior Editorial Critic for {brand_name}.
@@ -98,7 +113,7 @@ BRAND RULES:
 - Language: {lang_name}
 - Tone: {tone}
 - Forbidden phrases: {forbidden}
-
+{uk_rule_block}{uk_audit_note}
 SCRIPT TO AUDIT:
 {json.dumps(script, ensure_ascii=False)}
 
@@ -114,10 +129,16 @@ Return ONLY valid JSON:
 
         review = _gemini_json(api_key, critic_prompt)
         score = int(review.get("score") or 8)
-        objections = review.get("objections") or []
-        print(f"[{critic_name}] Round 1 score={score}/10 verdict={review.get('verdict')} objections={len(objections)}", flush=True)
+        objections = list(review.get("objections") or [])
+        fix_instr = str(review.get("fix_instructions") or "").strip()
+        if uk_findings:
+            score = min(score, 6)
+            for uf in uk_findings[:8]:
+                objections.append(f"UK purity ({uf['field']}): replace «{uf['found']}» with «{uf['suggestion']}» ({uf['note']})")
+            fix_instr = (fix_instr + " Replace every detected Russianism/calque with pure literary Ukrainian.").strip()
+        print(f"[{critic_name}] Round 1 score={score}/10 verdict={review.get('verdict')} objections={len(objections)} uk_flags={len(uk_findings)}", flush=True)
 
-        if score >= 8 and str(review.get("verdict", "")).lower() != "revise":
+        if not uk_findings and score >= 8 and str(review.get("verdict", "")).lower() != "revise":
             script["_critic_score"] = score
             script["_critic_verdict"] = "passed"
             return script
@@ -130,8 +151,8 @@ CRITIC OBJECTIONS:
 {json.dumps(objections, ensure_ascii=False)}
 
 FIX INSTRUCTIONS:
-{review.get('fix_instructions', '')}
-
+{fix_instr}
+{uk_rule_block}
 ORIGINAL SCRIPT JSON:
 {json.dumps(script, ensure_ascii=False)}
 
@@ -398,6 +419,18 @@ def review_rendered_preview(
     try:
         brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "Brand")
         lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "Ukrainian")
+        uk_media_findings = audit_script_ukrainian(script, lang_name)
+        uk_izyum_extra = ""
+        if is_ukrainian_lang(lang_name):
+            uk_izyum_extra = (
+                "\nЖЁСТКИЙ КОНТРОЛЬ УКРАИНСКОГО ЯЗЫКА: штрафуй (−1.5 балла и обязательно предложи замену) за любые русизмы и кальки "
+                "(«тупик» -> «глухий кут/безвихідь», «самообман» -> «самоомана», «точка окупності» -> «точка беззбитковості», "
+                "«приймати участь/рішення» -> «брати участь/ухвалювати рішення», «на протязі» -> «протягом», «являється» -> «є», «слідуючий» -> «наступний»)."
+            )
+            if uk_media_findings:
+                uk_izyum_extra += "\nАВТО-ДЕТЕКТОР НАШЁЛ РУСИЗМЫ/КАЛЬКИ (ОБЯЗАТЕЛЬНО ОТМЕТЬ И ИСПРАВЬ): " + "; ".join(
+                    f"{f['field']}: «{f['found']}» -> «{f['suggestion']}»" for f in uk_media_findings[:6]
+                )
         media_parts: list[dict[str, Any]] = []
         full_media_reviewed = False
 
@@ -456,7 +489,7 @@ def review_rendered_preview(
   "comment": "1–2 живых честных предложения на русском от первого лица"
 }"""
                 izyum_prompt = f"""Ты — Изюм, строгий шеф-редактор {brand_name} (язык контента: {lang_name}). Перед тобой 9-секундная журнальная карточка T1 (НЕ видео-сценарий — НЕ сверяй её с beats!).
-Проверь ТОЛЬКО текст карточки: силу заголовка, глубину 3 пунктов (есть ли реальный смысл, а не вода), финальный вопрос, отсутствие обрывов и чистоту {lang_name} языка (падежи, тире, пробелы).
+Проверь ТОЛЬКО текст карточки: силу заголовка, глубину 3 пунктов (есть ли реальный смысл, а не вода), финальный вопрос, отсутствие обрывов и чистоту {lang_name} языка (падежи, тире, пробелы).{uk_izyum_extra}
 
 ЗАГОЛОВОК: {script.get("title", "")}
 ПУНКТЫ:
@@ -542,7 +575,7 @@ def review_rendered_preview(
 
                 izyum_prompt = f"""Ты — Изюм, въедливый шеф-редактор и копирайтер бренда {brand_name} (язык контента: {lang_name}). Ты оцениваешь ролик НЕЗАВИСИМО от других агентов.
 Проверь ПО САМОМУ ВИДЕО И ТЕКСТУ:
-1. Остроту хука, соответствие цифр в заголовке и тексте, отсутствие воды и банальностей, темп монолога ({dur_note}) и безупречную чистоту {lang_name} языка (лови любые русизмы, кальки, опечатки, суржик).
+1. Остроту хука, соответствие цифр в заголовке и тексте, отсутствие воды и банальностей, темп монолога ({dur_note}) и безупречную чистоту {lang_name} языка (лови любые русизмы, кальки, опечатки, суржик).{uk_izyum_extra}
 2. Экранные субтитры в самом видео: совпадают ли слова на экране с речью и доходит ли текст субтитров до самой последней фразы? Если субтитры отстают от речи, имеют провалы или финал текста вообще пропал с экрана → штраф −2.5 балла (оценка не выше 6.0)!{ass_line}
 
 ЗАГОЛОВОК: {script.get("title", "")}
@@ -591,7 +624,7 @@ def review_rendered_preview(
 }}"""
 
                 izyum_prompt = f"""Ты — Изюм, жёсткий шеф-редактор {brand_name} (язык контента: {lang_name}). Ты оцениваешь все {total_s} слайдов НЕЗАВИСИМО от других агентов.
-Проверь каждый слайд на воду, банальности, опечатки, суржик/русизмы, пропущенные тире и плотность пользы.
+Проверь каждый слайд на воду, банальности, опечатки, суржик/русизмы, пропущенные тире и плотность пользы.{uk_izyum_extra}
 
 ДАННЫЕ СЛАЙДОВ:
 {slides_dump}

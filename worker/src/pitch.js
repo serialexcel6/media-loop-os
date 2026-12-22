@@ -15,6 +15,7 @@ import {
   tgApi,
 } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { ukrainianPurityRule } from "./uk_purity.js";
 import { getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 
@@ -87,6 +88,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   const apiKey = env.GEMINI_API_KEY;
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile.language_name;
+  const ukPurity = ukrainianPurityRule(lang);
   const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
   const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
   const angleNote = isRepitch
@@ -110,6 +112,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     compBlock ? `\n${compBlock}` : "",
     "",
     sourcesLine,
+    ukPurity ? `\n${ukPurity}` : "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
     `  "title": "Compelling short title in ${lang} (max 52 chars)",`,
