@@ -1464,14 +1464,14 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
   if (s.status === "empty") {
     if (isVideoFormat(s.platform, s.format)) {
       kb.push([{ text: "📦 Видео из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: "🎬 Новое видео (3 темы)", callback_data: "discover_signals:3" }]);
+      kb.push([{ text: "🎬 Новое видео (3 темы)", callback_data: "discover_signals:3|t4" }]);
     } else if (s.format === "carousel" || (s.platform === "instagram" && s.format === "post")) {
       kb.push([{ text: "📦 Карусель (T2) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: "🎠 Новая карусель (3 темы)", callback_data: "discover_signals:3" }]);
+      kb.push([{ text: "🎠 Новая карусель (3 темы)", callback_data: "discover_signals:3|t2" }]);
       kb.push([{ text: "✨ Слайды / текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (s.format === "stories") {
       kb.push([{ text: "📦 Карточка (T1) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: "🃏 Новая карточка (3 темы)", callback_data: "discover_signals:3" }]);
+      kb.push([{ text: "🃏 Новая карточка (3 темы)", callback_data: "discover_signals:3|t1" }]);
       kb.push([{ text: "✨ Текст/подводка (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (s.format === "post") {
       const genLbl = s.platform === "youtube" ? "✨ Опрос / Квиз (5 сек)" : "✨ Пост (5 сек)";
@@ -1960,14 +1960,14 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     if (!candidates.length) {
       const noun = slotIsCarousel ? "карусели (T2)" : (slotIsPost || slotIsStories) ? "карточки (T1)" : "видео (T3–T5)";
       const fbRows = slotIsVideo
-        ? [[{ text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3" }]]
+        ? [[{ text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3|t4" }]]
         : slotIsCarousel
           ? [
-              [{ text: "🎠 Новая тема под карусель (T2)", callback_data: "discover_signals:3" }],
+              [{ text: "🎠 Новая тема под карусель (T2)", callback_data: "discover_signals:3|t2" }],
               [{ text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }],
             ]
           : [
-              [{ text: "🃏 Новая тема под карточку (T1)", callback_data: "discover_signals:3" }],
+              [{ text: "🃏 Новая тема под карточку (T1)", callback_data: "discover_signals:3|t1" }],
               [{ text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }],
             ];
       await tgApi(token, "sendMessage", {

@@ -424,15 +424,29 @@ Return ONLY valid JSON:
         const timer = setTimeout(() => controller.abort(), att.timeoutMs);
         try {
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const resp = await fetch(url, {
+          const buildTavilyBody = (disableThinking) => JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: tavilyPrompt }] }],
+            generationConfig: {
+              temperature: 0.4,
+              maxOutputTokens: 1000,
+              responseMimeType: "application/json",
+              ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            },
+          });
+          let resp = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             signal: controller.signal,
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: tavilyPrompt }] }],
-              generationConfig: { temperature: 0.4, maxOutputTokens: 1000, responseMimeType: "application/json" },
-            }),
+            body: buildTavilyBody(true),
           });
+          if (resp.status === 400) {
+            resp = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: buildTavilyBody(false),
+            });
+          }
           clearTimeout(timer);
           if (!resp.ok) {
             attemptErrors.push(`tavily+${att.model}: HTTP ${resp.status}`);
@@ -492,16 +506,29 @@ Return ONLY valid JSON:
     const timer = setTimeout(() => controller.abort(), att.timeoutMs + 8000);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const resp = await fetch(url, {
+      const buildSearchBody = (disableThinking) => JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 1000,
+          ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        },
+        tools: [{ google_search: {} }],
+      });
+      let resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.4, maxOutputTokens: 1000 },
-          tools: [{ google_search: {} }],
-        }),
+        body: buildSearchBody(true),
       });
+      if (resp.status === 400) {
+        resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: buildSearchBody(false),
+        });
+      }
       clearTimeout(timer);
       if (!resp.ok) {
         attemptErrors.push(`${att.model}: HTTP ${resp.status}`);

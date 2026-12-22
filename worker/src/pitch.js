@@ -18,6 +18,7 @@ import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { ukrainianPurityRule } from "./uk_purity.js";
 import { getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
+import { tavilySearch } from "./tavily.js";
 
 export function formatPitchCardHtml(jobId, brand, pitch) {
   const title = String(pitch.title || "Untitled").trim();
@@ -89,8 +90,27 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile.language_name;
   const ukPurity = ukrainianPurityRule(lang);
-  const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
-  const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
+  const liveResearchPromise = env?.TAVILY_API_KEY
+    ? tavilySearch(env, `${String(topic || "").slice(0, 120)} ${String(profile.niche || "").slice(0, 60)} study research mechanism`, {
+        maxResults: 4,
+        days: 365,
+        timeoutMs: 3800,
+      }).catch(() => ({ ok: false, results: [] }))
+    : Promise.resolve({ ok: false, results: [] });
+
+  const [analyticsBlock, compBlock, liveRes] = await Promise.all([
+    getTopInsightsForPrompt(env, profile.slug),
+    getCompetitorInsightsForPrompt(env, profile.slug),
+    liveResearchPromise,
+  ]);
+  const liveHits = Array.isArray(liveRes?.results) ? liveRes.results.slice(0, 4) : [];
+  const liveResearchBlock = liveHits.length
+    ? [
+        "LIVE WEB RESEARCH CONTEXT (Tavily — real retrieved sources for this topic):",
+        ...liveHits.map((r, i) => `${i + 1}. ${r.title} — ${r.content.slice(0, 220)}`),
+        "Anchor research_basis in a real mechanism or study above when relevant; NEVER invent fake statistics.",
+      ].join("\n")
+    : "";
   const angleNote = isRepitch
     ? "IMPORTANT: Propose a FRESH, non-obvious, contrarian angle DIFFERENT from generic advice."
     : "Propose a sharp, non-clickbait editorial angle tailored to this brand.";
@@ -112,6 +132,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     compBlock ? `\n${compBlock}` : "",
     "",
     sourcesLine,
+    liveResearchBlock ? `\n${liveResearchBlock}` : "",
     ukPurity ? `\n${ukPurity}` : "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
@@ -177,7 +198,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
       if (parsed && parsed.title && parsed.viewer_value) {
         parsed._worker_pitch = true;
         parsed._model = model;
-        parsed._has_live_research = useSearch;
+        parsed._has_live_research = useSearch || liveHits.length > 0;
         return { pitch: parsed, error: "" };
       }
       const err = `${model}:fields`;

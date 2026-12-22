@@ -10,6 +10,7 @@ import { ukrainianPurityRule } from "./uk_purity.js";
 import { getTodayConveyorHint, getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 import { getUpcomingCalendarGaps } from "./queue.js";
+import { tavilySearch } from "./tavily.js";
 
 function parseJsonArrayOrObject(rawText) {
   let text = String(rawText || "").trim();
@@ -105,7 +106,38 @@ export async function cleanStalePitches(env, brandSlug, { maxAgeHours = 0, inclu
   }
 }
 
-export async function discoverDailySignals(env, brandSlug, count = 3) {
+async function fetchLiveResearchBriefForSignals(env, profile) {
+  if (!env?.TAVILY_API_KEY) return { text: "", count: 0 };
+  const niche = String(profile?.niche || "").replace(/\s+/g, " ").trim().slice(0, 90);
+  const pillars = Array.isArray(profile?.content_pillars) ? profile.content_pillars.slice(0, 2).join(" ") : "";
+  const year = new Date().getUTCFullYear();
+  const qStudy = `${niche || pillars || "human behavior psychology"} new study research findings ${year}`.trim();
+  const qDebate = `${pillars || niche || "relationships boundaries"} viral discussion debate insights ${year}`.trim();
+
+  const [r1, r2] = await Promise.all([
+    tavilySearch(env, qStudy, { maxResults: 4, days: 90, timeoutMs: 3800 }).catch(() => ({ ok: false, results: [] })),
+    tavilySearch(env, qDebate, { maxResults: 4, days: 30, timeoutMs: 3800 }).catch(() => ({ ok: false, results: [] })),
+  ]);
+
+  const seen = new Set();
+  const merged = [];
+  for (const r of [...(r1?.results || []), ...(r2?.results || [])]) {
+    const key = String(r.url || r.title || "").toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(r);
+    if (merged.length >= 6) break;
+  }
+  if (!merged.length) return { text: "", count: 0 };
+  const lines = [
+    `LIVE WEB RESEARCH BRIEF (Tavily, ${year} — REAL RETRIEVED SOURCES):`,
+    "Use these real current findings/debates as raw intellectual fuel; ground each signal's research_basis in a real verifiable mechanism or source (NEVER invent fake studies or fake percentages):",
+    ...merged.map((r, i) => `${i + 1}. ${r.title} — ${r.content.slice(0, 220)}`),
+  ];
+  return { text: lines.join("\n"), count: merged.length };
+}
+
+export async function discoverDailySignals(env, brandSlug, count = 3, targetTier = "") {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) {
     return { signals: [], error: "GEMINI_API_KEY is not configured in Worker" };
@@ -116,8 +148,21 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   const lang = profile.language_name;
   const ukPurity = ukrainianPurityRule(lang);
   const avoidList = await getRecentTopicTitles(env, profile.slug, 30);
-  const analyticsBlock = await getTopInsightsForPrompt(env, profile.slug);
-  const compBlock = await getCompetitorInsightsForPrompt(env, profile.slug);
+  const [analyticsBlock, compBlock, liveBrief] = await Promise.all([
+    getTopInsightsForPrompt(env, profile.slug),
+    getCompetitorInsightsForPrompt(env, profile.slug),
+    fetchLiveResearchBriefForSignals(env, profile),
+  ]);
+  const normTier = ["t1", "t2", "t3", "t4", "t5"].includes(String(targetTier || "").toLowerCase())
+    ? String(targetTier).toLowerCase()
+    : "";
+  const tierHints = {
+    t1: "TARGET FORMAT LOCK: T1 (8-10s punchy vertical quote/insight card for IG Stories / Reels). Every topic MUST have a razor-sharp 1-sentence paradox hook that hits instantly in 2 seconds. Set recommended_tier to 't1' for ALL signals.",
+    t2: "TARGET FORMAT LOCK: T2 (7-8 slide swipeable photo carousel for IG Post / TikTok Carousel). Every topic MUST have a clear 5-step / 5-sign breakdown ideal for saves and swipes. Set recommended_tier to 't2' for ALL signals.",
+    t4: "TARGET FORMAT LOCK: T4 (36-46s retention short video for YT Shorts / IG Reels / TikTok). Every topic MUST have a strong narrative tension arc. Set recommended_tier to 't4' for ALL signals.",
+    t5: "TARGET FORMAT LOCK: T5 (cinematic short video). Set recommended_tier to 't5' for ALL signals.",
+  };
+  const tierLockBlock = normTier && tierHints[normTier] ? tierHints[normTier] : "";
   const todaySlot = getTodayConveyorHint();
   const calPlan = await getUpcomingCalendarGaps(env, profile.slug, clamped, 14).catch(() => ({
     horizonDays: 14,
@@ -165,6 +210,8 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     pillarsBlock,
     "",
     sourcesBlock,
+    liveBrief.text ? `\n${liveBrief.text}` : "",
+    tierLockBlock ? `\n${tierLockBlock}` : "",
     forbiddenBlock ? `\n${forbiddenBlock}` : "",
     "",
     avoidBlock,
@@ -252,13 +299,14 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
         .map((s, idx) => ({
           ...s,
           recommended_tier:
+            normTier ||
             s.recommended_tier ||
             (calPlan.gaps[idx] ? calPlan.gaps[idx].recommendedTier : "t4"),
-          _target_slot: calPlan.gaps[idx] || null,
+          _target_slot: normTier ? null : (calPlan.gaps[idx] || null),
           _signal_discovery: true,
           _worker_pitch: true,
           _model: model,
-          _has_live_research: useSearch,
+          _has_live_research: useSearch || liveBrief.count > 0,
         }));
       if (valid.length > 0) {
         return { signals: valid, error: "", profile };
@@ -292,13 +340,13 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
   }
 }
 
-export async function sendDailySignals(env, chatId, count = 3) {
+export async function sendDailySignals(env, chatId, count = 3, targetTier = "") {
   try {
   const brand = await getActiveBrand(env);
   await cleanStalePitches(env, brand, { maxAgeHours: 48 });
   const profile = await getBrandProfile(env, brand);
   const voice = profile.default_voice || env.DEFAULT_VOICE || "Algenib";
-  const { signals, error } = await discoverDailySignals(env, brand, count);
+  const { signals, error } = await discoverDailySignals(env, brand, count, targetTier);
 
   if (!signals.length) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -359,18 +407,23 @@ export async function handleSignalsCommand(env, ctx, chatId, trimmed) {
 }
 
 export async function handleSignalsCallback(env, ctx, chatId, cb, arg) {
-  const parsedCount = parseInt(arg, 10);
+  const [rawCnt, rawTier] = String(arg || "3").split("|");
+  const parsedCount = parseInt(rawCnt, 10);
   const count = !Number.isNaN(parsedCount) && parsedCount >= 1 && parsedCount <= 5 ? parsedCount : 3;
+  const targetTier = ["t1", "t2", "t3", "t4", "t5"].includes(String(rawTier || "").toLowerCase())
+    ? String(rawTier).toLowerCase()
+    : "";
+  const tierLabel = targetTier === "t1" ? " под карточку (T1)" : targetTier === "t2" ? " под карусель (T2)" : targetTier === "t4" ? " под видео (T4)" : "";
   const active = await getActiveBrand(env);
   const profile = await getBrandProfile(env, active);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: `📡 Ищу ${count} свежие темы...`,
+    text: `📡 Ищу ${count} темы${tierLabel}...`,
   });
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `📡 Ищу ${count} свежие темы дня для «${profile.display_name}» (~15–20 сек)...`,
+    text: `📡 Ищу ${count} свежие темы${tierLabel} для «${profile.display_name}» с живым исследованием (~10–15 сек)...`,
   });
-  ctx.waitUntil(sendDailySignals(env, chatId, count));
+  ctx.waitUntil(sendDailySignals(env, chatId, count, targetTier));
 }
