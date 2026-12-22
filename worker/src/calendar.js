@@ -9,9 +9,9 @@ import { publishThreadsPost } from "./threads.js";
 const KYIV_TZ = "Europe/Kyiv";
 
 const GEMINI_ATTEMPTS = [
-  { model: "gemini-flash-latest", timeoutMs: 9500 },
-  { model: "gemini-3.5-flash-lite", timeoutMs: 8500 },
-  { model: "gemini-3.8-flash", timeoutMs: 6000 },
+  { model: "gemini-flash-latest", timeoutMs: 13000 },
+  { model: "gemini-3.5-flash-lite", timeoutMs: 12000 },
+  { model: "gemini-3.8-flash", timeoutMs: 9000 },
 ];
 
 export const PLATFORMS = {
@@ -780,21 +780,30 @@ async function callGeminiJson(env, prompt, maxTokens = 1400, opts = {}) {
     const timer = setTimeout(() => controller.abort(), useNativeSearch ? att.timeoutMs + 3000 : att.timeoutMs);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const reqBody = {
+      const buildReqBody = (disableThinking) => ({
         contents: [{ role: "user", parts: [{ text: effectivePrompt }] }],
         generationConfig: {
           temperature: 0.75,
           maxOutputTokens: maxTokens,
+          ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
           ...(useNativeSearch ? {} : { responseMimeType: "application/json" }),
         },
         ...(useNativeSearch ? { tools: [{ google_search: {} }] } : {}),
-      };
-      const resp = await fetch(url, {
+      });
+      let resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify(reqBody),
+        body: JSON.stringify(buildReqBody(true)),
       });
+      if (resp.status === 400) {
+        resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify(buildReqBody(false)),
+        });
+      }
       clearTimeout(timer);
       if (!resp.ok) {
         lastErr = `${att.model}: HTTP ${resp.status}`;
@@ -1306,11 +1315,13 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
     if (isVideoFormat(s.platform, s.format)) {
       kb.push([{ text: "📦 Видео из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
       kb.push([{ text: "🎬 Новое видео (3 темы)", callback_data: "discover_signals:3" }]);
-    } else if (s.format === "carousel") {
+    } else if (s.format === "carousel" || (s.platform === "instagram" && s.format === "post")) {
       kb.push([{ text: "📦 Карусель (T2) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: "✨ Слайды (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: "🎠 Новая карусель (3 темы)", callback_data: "discover_signals:3" }]);
+      kb.push([{ text: "✨ Слайды / текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (s.format === "stories") {
       kb.push([{ text: "📦 Карточка (T1) из Хранилища", callback_data: `cal_pick_vid:${s.slot_id}` }]);
+      kb.push([{ text: "🃏 Новая карточка (3 темы)", callback_data: "discover_signals:3" }]);
       kb.push([{ text: "✨ Текст/подводка (5 сек)", callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (s.format === "post") {
       const genLbl = s.platform === "youtube" ? "✨ Опрос / Квиз (5 сек)" : "✨ Пост (5 сек)";
@@ -1566,13 +1577,20 @@ export async function runCalendarReminders(env) {
         "→ После выхода: репост 1-го слайда в Сторис с вопросом/реакцией",
       ],
       "instagram/post": [
-        "→ Сохрани карточку → Instagram «+» → Публикация",
-        "→ Вставь подпись → Доп. настройки: «Метка ИИ» ВКЛ (если AI-визуал)",
+        "→ Сохрани слайды (T2) → Instagram «+» → Публикация (4:5, по порядку)",
+        "→ Добавь спокойную музыку из библиотеки IG + выбери 3 темы («Додати теми»)",
+        "→ Вставь подпись → Доп. настройки: «Метка ИИ» (если AI-визуал)",
+        "→ После выхода: репост 1-го слайда в Сторис с вопросом/реакцией",
       ],
-      "instagram/stories": [
-        "→ Instagram «+» → История (3 кадра по тексту выше)",
-        "→ На 3-й кадр добавь стикер (Опрос / Реакция) · не ставь текст в края",
-      ],
+      "instagram/stories": s.drive_url
+        ? [
+            "→ Скачай карточку (MP4) → Instagram «+» → История",
+            "→ Добавь 1 короткий стикер (Опрос / Реакция) · не ставь текст в края",
+          ]
+        : [
+            "→ Instagram «+» → История (3 кадра по тексту выше)",
+            "→ На 3-й кадр добавь стикер (Опрос / Реакция) · не ставь текст в края",
+          ],
       "x/text": [
         "→ X «+» → вставь основной пост (без ссылок и спама хештегов)",
         "→ Опубликуй → сразу ответь под постом 1-м реплаем (CTA / ссылка)",
@@ -1598,7 +1616,17 @@ export async function runCalendarReminders(env) {
         "→ Опубликуй → ответь 1-м комментарием с вопросом для вовлечения",
       ],
     };
-    const steps = checklistMap[`${s.platform}/${s.format}`];
+    let effectiveChkKey = `${s.platform}/${s.format}`;
+    if (s.platform === "instagram" && s.format === "post" && s.job_id) {
+      try {
+        const jr = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
+        const jm = JSON.parse(jr?.video_meta_json || "{}");
+        if (String(jm.tier || "").toLowerCase() === "t1") {
+          effectiveChkKey = "instagram/reels";
+        }
+      } catch {}
+    }
+    const steps = checklistMap[effectiveChkKey];
     if (steps && steps.length) {
       lines.push("", `<b>🧭 Чек-лист перед публикацией:</b>`, ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
     }
@@ -1763,8 +1791,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     ).bind(brandSlug).all();
 
     const slotIsVideo = isVideoFormat(s.platform, s.format);
-    const slotIsCarousel = s.format === "carousel";
-    const slotIsPost = s.format === "post";
+    const slotIsCarousel = s.format === "carousel" || (s.platform === "instagram" && s.format === "post");
+    const slotIsPost = s.format === "post" && s.platform !== "instagram";
     const slotIsStories = s.format === "stories";
 
     const candidates = (jobRows?.results || []).filter((j) => {
@@ -1773,7 +1801,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       if (!m.drive_url && !m.tiktok_drive_url) return false;
       if (usedSet.has(j.job_id)) return false;
       const tier = String(m.tier || "t4").toLowerCase();
-      if (slotIsVideo) return tier !== "t1" && tier !== "t2";
+      if (slotIsVideo) {
+        if (s.platform === "instagram" && s.format === "reels") return tier !== "t2";
+        return tier !== "t1" && tier !== "t2";
+      }
       if (slotIsCarousel) return tier === "t2";
       if (slotIsPost || slotIsStories) return tier === "t1";
       return true;
