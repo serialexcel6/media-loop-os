@@ -233,48 +233,21 @@ export async function scanTelegramCompetitors(env, brandSlug) {
 
 export async function scanThreadsTrendsAndCompetitors(env, brandSlug) {
   const apiKey = env.GEMINI_API_KEY;
-  if (!apiKey) return { ok: false, outliers: 0, by_platform: {} };
+  if (!apiKey) return { ok: false, outliers: 0, by_platform: {}, preview: [], used_search: false, error: "GEMINI_API_KEY not set" };
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile?.language_name || profile?.language || "Ukrainian";
   const pillars = Array.isArray(profile?.content_pillars) && profile.content_pillars.length
-    ? `\nContent Pillars: ${profile.content_pillars.join("; ")}`
+    ? profile.content_pillars.slice(0, 4).join(", ")
     : "";
-  const niche = [
-    profile?.niche ? `Niche: ${profile.niche}` : "",
-    profile?.editorial_persona ? `Editorial Persona: ${profile.editorial_persona}` : "",
-    profile?.tone ? `Tone: ${profile.tone}` : "",
-    pillars,
-  ].filter(Boolean).join("\n").slice(0, 900);
+  const nicheCore = String(profile?.niche || profile?.editorial_persona || "psychology and relationships").slice(0, 260);
   const allComps = await listCompetitors(env, brandSlug);
   const trackedByPlat = (p) => allComps.filter((c) => c.platform === p).map((c) => c.handle).join(", ");
   const today = new Date().toISOString().slice(0, 10);
 
-  const prompt = `Use Google Search to scan CURRENT (${today}) viral breakouts, small-creator spikes, and high-retention hook techniques across 4 social platforms for this brand's niche (${lang}):
-Niche: ${niche || "Intellectual psychology, boundaries, human behavior"}
-Tracked handles (check if relevant):
-- TikTok: ${trackedByPlat("tiktok") || "(discover rising small creators)"}
-- Instagram Reels: ${trackedByPlat("instagram") || "(discover rising small creators)"}
-- Threads: ${trackedByPlat("threads") || "(discover viral debates & hooks)"}
-- X: ${trackedByPlat("x") || "(discover viral threads & sharp takes)"}
-
-Find 2 strong, concrete examples per platform (8 total) focusing on:
-1) What topic/angle broke out (especially from small/mid creators)
-2) The exact psychological hook or storytelling technique used
-3) How to adapt it originally for our brand
-
-Return ONLY valid JSON (no markdown fences):
-{
-  "items": [
-    {
-      "platform": "tiktok" | "instagram" | "threads" | "x",
-      "handle": "@creator_or_trend",
-      "title": "Concise topic/hook in ${lang} (6-12 words)",
-      "hook_pattern": "Exact hook/retention technique used (short Russian phrase)",
-      "adaptation_angle": "How to adapt originally for our brand (short Russian phrase)",
-      "url": "https://... or empty string"
-    }
-  ]
-}`;
+  // Purge any old ungrounded radar items (empty URL) so AI-invented rows never pollute DB
+  await env.DB.prepare(
+    `DELETE FROM competitor_outliers WHERE brand_slug = ? AND video_id LIKE 'radar_%' AND (url IS NULL OR url = '')`
+  ).bind(brandSlug).run().catch(() => {});
 
   function extractItemsJson(rawText) {
     const cleaned = String(rawText || "")
@@ -283,123 +256,182 @@ Return ONLY valid JSON (no markdown fences):
       .trim();
     try {
       const obj = JSON.parse(cleaned);
-      if (Array.isArray(obj?.items) && obj.items.length) return obj;
+      if (Array.isArray(obj?.items) && obj.items.length) return obj.items;
     } catch {}
     const start = cleaned.indexOf("{");
     const end = cleaned.lastIndexOf("}");
     if (start !== -1 && end > start) {
       try {
         const obj = JSON.parse(cleaned.slice(start, end + 1));
-        if (Array.isArray(obj?.items) && obj.items.length) return obj;
+        if (Array.isArray(obj?.items) && obj.items.length) return obj.items;
       } catch {}
     }
-    return null;
+    return [];
   }
 
-  let parsed = null;
-  let lastErr = "";
-  let usedSearch = false;
-
-  // Pass 1: try with live Google Search grounding; Pass 2: fallback to strict JSON mode
-  const passes = [
-    { useSearch: true, timeoutExtra: 6000 },
-    { useSearch: false, timeoutExtra: 0 },
+  const platformSpecs = [
+    { plat: "tiktok", label: "TikTok", domainHint: "tiktok.com" },
+    { plat: "instagram", label: "Instagram Reels", domainHint: "instagram.com" },
+    { plat: "threads", label: "Threads", domainHint: "threads.net or threads.com" },
+    { plat: "x", label: "X (Twitter)", domainHint: "x.com" },
   ];
-  for (const pass of passes) {
-    if (parsed) break;
+
+  async function scanOnePlatform(spec) {
+    const tracked = trackedByPlat(spec.plat);
+    const prompt = `Use Google Search RIGHT NOW (${today}) to find 2 REAL, publicly indexed viral posts, videos, or discussions on ${spec.label} (${spec.domainHint}) related to this niche:
+Niche: ${nicheCore}${pillars ? ` | Pillars: ${pillars}` : ""}
+Language/Region preference: ${lang} (or English if strong viral match)
+${tracked ? `Also check tracked accounts: ${tracked}` : ""}
+
+STRICT RULE: Report ONLY real items returned by Google Search. Do NOT invent fake posts.
+Return ONLY valid JSON (no markdown fences):
+{
+  "items": [
+    {
+      "handle": "@author_or_source",
+      "title": "Real topic/title in ${lang} (6-11 words)",
+      "hook_pattern": "Why this hook/technique worked (short Russian phrase)",
+      "adaptation_angle": "How to adapt for our brand (short Russian phrase)"
+    }
+  ]
+}`;
+
+    let lastErr = "";
     for (const att of COMP_GEMINI_ATTEMPTS) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), att.timeoutMs + pass.timeoutExtra);
+      const timer = setTimeout(() => controller.abort(), att.timeoutMs + 7000);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const bodyObj = {
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 1800,
-            ...(pass.useSearch ? {} : { responseMimeType: "application/json" }),
-          },
-          ...(pass.useSearch ? { tools: [{ google_search: {} }] } : {}),
-        };
         const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
-          body: JSON.stringify(bodyObj),
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.4, maxOutputTokens: 700 },
+            tools: [{ google_search: {} }],
+          }),
         });
         clearTimeout(timer);
         if (!resp.ok) {
-          lastErr = `${att.model}${pass.useSearch ? "+search" : ""}: HTTP ${resp.status}`;
+          lastErr = `${att.model}: HTTP ${resp.status}`;
           continue;
         }
         const data = await resp.json();
-        const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim() || "";
-        const obj = extractItemsJson(raw);
-        if (obj) {
-          parsed = obj;
-          usedSearch = pass.useSearch;
-          break;
+        const cand = data?.candidates?.[0] || {};
+        const chunks = (cand?.groundingMetadata?.groundingChunks || [])
+          .map((ch) => ({
+            uri: String(ch?.web?.uri || "").trim(),
+            title: String(ch?.web?.title || "").trim(),
+          }))
+          .filter((ch) => /^https?:\/\//i.test(ch.uri));
+
+        // Strict grounding gate: never accept ungrounded AI inventions
+        if (!chunks.length) {
+          lastErr = `${att.model}: 0 источников из Google Search`;
+          continue;
         }
-        lastErr = `${att.model}${pass.useSearch ? "+search" : ""}: empty/non-JSON`;
+
+        const raw = cand?.content?.parts?.map((p) => p.text || "").join("").trim() || "";
+        let items = extractItemsJson(raw).slice(0, 2);
+        // If Gemini returned grounded prose instead of JSON, still salvage real grounded web chunks honestly
+        if (!items.length) {
+          items = chunks.slice(0, 2).map((ch) => ({
+            handle: `@${spec.plat}_web`,
+            title: ch.title || `${spec.label} trend`,
+            hook_pattern: "Найдено через живой поиск Google",
+            adaptation_angle: "",
+          }));
+        }
+
+        const grounded = items.map((it, idx) => {
+          const chunk = chunks[idx] || chunks[0];
+          return {
+            platform: spec.plat,
+            handle: normalizeHandle(it?.handle || `@${spec.plat}_radar`) || `@${spec.plat}_radar`,
+            title: String(it?.title || chunk.title || "").trim(),
+            hook_pattern: String(it?.hook_pattern || "").trim(),
+            adaptation_angle: String(it?.adaptation_angle || "").trim(),
+            url: chunk.uri,
+            source_title: chunk.title,
+          };
+        }).filter((x) => x.title && x.url);
+
+        if (grounded.length) {
+          return { ok: true, plat: spec.plat, items: grounded, sourcesCount: chunks.length, error: "" };
+        }
+        lastErr = `${att.model}: пустой разбор`;
       } catch (e) {
         clearTimeout(timer);
-        lastErr = `${att.model}: ${String(e?.message || "timeout").slice(0, 60)}`;
+        lastErr = `${att.model}: ${String(e?.message || "timeout").slice(0, 50)}`;
       }
+    }
+    return { ok: false, plat: spec.plat, items: [], sourcesCount: 0, error: lastErr || "search failed" };
+  }
+
+  const results = await Promise.all(platformSpecs.map((sp) => scanOnePlatform(sp)));
+  let saved = 0;
+  let totalSources = 0;
+  const byPlat = { tiktok: 0, instagram: 0, threads: 0, x: 0 };
+  const preview = [];
+  const errors = [];
+
+  for (const r of results) {
+    totalSources += r.sourcesCount || 0;
+    if (!r.ok) {
+      if (r.error) errors.push(`${r.plat}: ${r.error}`);
+      continue;
+    }
+    await env.DB.prepare(
+      `DELETE FROM competitor_outliers WHERE brand_slug = ? AND platform = ? AND video_id LIKE 'radar_%'`
+    ).bind(brandSlug, r.plat).run().catch(() => {});
+
+    for (let i = 0; i < r.items.length; i++) {
+      const it = r.items[i];
+      const vid = `radar_${r.plat}_${today.replace(/-/g, "")}_${i + 1}`;
+      await env.DB.prepare(
+        `INSERT INTO competitor_outliers (
+           brand_slug, platform, handle, video_id, title, url, published_at,
+           duration_sec, views, likes, comments, median_views, outlier_score, analysis_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 0, 1000, 0, 0, 400, 2.5, ?, datetime('now'))
+         ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
+           title = excluded.title,
+           url = excluded.url,
+           analysis_json = excluded.analysis_json,
+           updated_at = datetime('now')`
+      ).bind(
+        brandSlug,
+        it.platform,
+        it.handle,
+        vid,
+        it.title.slice(0, 220),
+        it.url.slice(0, 500),
+        JSON.stringify({
+          hook_pattern: it.hook_pattern.slice(0, 180),
+          adaptation_angle: it.adaptation_angle.slice(0, 180),
+          grounded_source: it.source_title.slice(0, 120),
+        })
+      ).run();
+      saved += 1;
+      byPlat[r.plat] = (byPlat[r.plat] || 0) + 1;
+      preview.push({
+        platform: it.platform,
+        title: it.title.slice(0, 90),
+        hook: it.hook_pattern.slice(0, 80),
+        url: it.url,
+      });
     }
   }
 
-  const allowedPlats = new Set(["tiktok", "instagram", "threads", "x"]);
-  const items = Array.isArray(parsed?.items) ? parsed.items.slice(0, 8) : [];
-  if (items.length > 0) {
-    await env.DB.prepare(
-      `DELETE FROM competitor_outliers WHERE brand_slug = ? AND video_id LIKE 'radar_%'`
-    ).bind(brandSlug).run().catch(() => {});
-  }
-  let saved = 0;
-  const byPlat = { tiktok: 0, instagram: 0, threads: 0, x: 0 };
-  const preview = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const tr = items[i];
-    const plat = String(tr?.platform || "").trim().toLowerCase();
-    if (!allowedPlats.has(plat)) continue;
-    const title = String(tr?.title || "").trim();
-    if (!title) continue;
-    const handle = normalizeHandle(tr?.handle || `@${plat}_radar`) || `@${plat}_radar`;
-    const vid = `radar_${plat}_${today.replace(/-/g, "")}_${i + 1}`;
-    const urlStr = /^https?:\/\//i.test(String(tr?.url || "").trim()) ? String(tr.url).trim() : "";
-    await env.DB.prepare(
-      `INSERT INTO competitor_outliers (
-         brand_slug, platform, handle, video_id, title, url, published_at,
-         duration_sec, views, likes, comments, median_views, outlier_score, analysis_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 0, 1000, 0, 0, 400, 2.5, ?, datetime('now'))
-       ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
-         title = excluded.title,
-         url = excluded.url,
-         analysis_json = excluded.analysis_json,
-         updated_at = datetime('now')`
-    ).bind(
-      brandSlug,
-      plat,
-      handle,
-      vid,
-      title.slice(0, 220),
-      urlStr.slice(0, 300),
-      JSON.stringify({
-        hook_pattern: String(tr?.hook_pattern || "").slice(0, 180),
-        adaptation_angle: String(tr?.adaptation_angle || "").slice(0, 180),
-      })
-    ).run();
-    saved += 1;
-    byPlat[plat] = (byPlat[plat] || 0) + 1;
-    preview.push({
-      platform: plat,
-      title: title.slice(0, 90),
-      hook: String(tr?.hook_pattern || "").slice(0, 80),
-      url: urlStr,
-    });
-  }
-  return { ok: saved > 0, outliers: saved, by_platform: byPlat, preview, used_search: usedSearch, error: saved > 0 ? "" : (lastErr || "no items") };
+  return {
+    ok: saved > 0,
+    outliers: saved,
+    by_platform: byPlat,
+    preview,
+    used_search: saved > 0,
+    sources_count: totalSources,
+    error: saved > 0 ? "" : (errors.slice(0, 2).join(" | ") || "Google Search не вернул источников"),
+  };
 }
 
 export async function upsertCompetitorScan(env, payload) {
@@ -694,7 +726,7 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
     const bp = radarRes.by_platform || {};
     const lines = [
       radarRes.outliers > 0 || (tgRes.outliers || 0) > 0
-        ? `✅ <b>Радар прорывов завершён</b>${radarRes.used_search ? " (живой поиск)" : ""}:`
+        ? `✅ <b>Радар прорывов завершён</b> (живой поиск · источников: ${radarRes.sources_count || 0}):`
         : "⚠️ <b>Радар вернул 0 прорывов:</b>",
       `• 💬 Telegram: каналов ${tgRes.scanned || 0}, прорывов ${tgRes.outliers || 0}${tgRes.scanned ? "" : " (добавь через /add_comp https://t.me/канал)"}`,
       `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
