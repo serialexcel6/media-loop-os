@@ -1162,7 +1162,9 @@ export async function handleLogTikTokCommand(env, chatId, trimmed) {
   const saves = m[3] ? Number(m[3]) : 0;
   const title = m[4].trim();
   const active = await getActiveBrand(env);
-  const slugId = `tt_${title.toLowerCase().replace(/[^a-zа-яіїєґ0-9]+/gi, "_").slice(0, 40)}`;
+  let h = 0;
+  for (let i = 0; i < title.length; i++) h = ((h << 5) - h + title.charCodeAt(i)) | 0;
+  const slugId = `tt_${title.toLowerCase().replace(/[^a-zа-яіїєґ0-9]+/gi, "_").slice(0, 32)}_${(h >>> 0).toString(36)}`;
 
   await upsertAnalytics(env, {
     brand_slug: active,
@@ -1237,7 +1239,7 @@ export async function handleAnalyticsCallback(env, chatId, cb, action, arg) {
   if (action === "council_playbook") {
     const active = await getActiveBrand(env);
     if (arg === "refresh") {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧠 Обучаю Playbook по 5 площадкам..." });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧠 Обучаю Playbook по 6 площадкам..." });
       const res = await runWeeklyPlaybookUpdate(env, active);
       if (!res.ok) {
         await sendText(token, chatId, `⚠️ Не удалось обновить Playbook: ${res.error}`);
@@ -1347,7 +1349,7 @@ export async function sendPlaybookCard(env, chatId, brandSlug, pb) {
   if (!pb) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: "🧠 <b>Playbook бренда ещё не сформирован</b>\n\nНажми кнопку ниже — система проанализирует все 5 площадок + конкурентов и сохранит рабочие хуки, темы и связки в память.",
+      text: "🧠 <b>Playbook бренда ещё не сформирован</b>\n\nНажми кнопку ниже — система проанализирует все 6 площадок + конкурентов и сохранит рабочие хуки, темы и связки в память.",
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [

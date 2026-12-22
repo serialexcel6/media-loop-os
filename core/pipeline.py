@@ -565,16 +565,33 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     audio_file_id = str(video_meta.get("audio_file_id") or "")
     scenes_folder_id = str(video_meta.get("scenes_folder_id") or "")
     if not scenes_folder_id or not audio_file_id:
-        from core.gdrive import ensure_project_tree, list_files_in_folder
+        from core.gdrive import ensure_project_tree, list_files_in_folder, list_subfolders_in_folder, make_project_folder_name
         tree = ensure_project_tree(g_token, brand_slug)
-        src_files = list_files_in_folder(g_token, tree["sources_month"])
         readable_base = make_readable_basename(str(script.get("title", "")), job_id)
-        for sf in src_files:
-            nm = str(sf.get("name") or "")
-            if not scenes_folder_id and nm == f"{readable_base} [Scenes]":
-                scenes_folder_id = str(sf.get("id") or "")
-            if not audio_file_id and nm == f"{readable_base}.wav":
-                audio_file_id = str(sf.get("id") or "")
+        proj_folder_name = make_project_folder_name(str(script.get("title", "")), job_id)
+        # Primary nested lookup: 03-SOURCES/<YYYY-MM>/<project_folder>/{voice.wav, scenes/}
+        for sub in list_subfolders_in_folder(g_token, tree["sources_month"]):
+            if str(sub.get("name") or "") == proj_folder_name and sub.get("id"):
+                if not audio_file_id:
+                    for f in list_files_in_folder(g_token, str(sub["id"])):
+                        if str(f.get("name") or "") in ("voice.wav", f"{readable_base}.wav"):
+                            audio_file_id = str(f.get("id") or "")
+                            break
+                if not scenes_folder_id:
+                    for ch in list_subfolders_in_folder(g_token, str(sub["id"])):
+                        if str(ch.get("name") or "").lower() == "scenes":
+                            scenes_folder_id = str(ch.get("id") or "")
+                            break
+                break
+        # Legacy flat fallback
+        if not scenes_folder_id or not audio_file_id:
+            src_files = list_files_in_folder(g_token, tree["sources_month"])
+            for sf in src_files:
+                nm = str(sf.get("name") or "")
+                if not scenes_folder_id and nm == f"{readable_base} [Scenes]":
+                    scenes_folder_id = str(sf.get("id") or "")
+                if not audio_file_id and nm == f"{readable_base}.wav":
+                    audio_file_id = str(sf.get("id") or "")
         # Fallback: also check flow-inbox/<job_id> for T5 jobs
         if not scenes_folder_id and str(video_meta.get("tier") or "").lower() == "t5":
             from core.gdrive import ensure_flow_inbox_folder
@@ -758,6 +775,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         bg_music_override=drive_music_path,
         scene_images=scene_media,
         cinematic_grade=(tier in ("t4", "t5")),
+        t5_cinema_mode=(tier == "t5"),
         music_volume=vol_pct / 100.0,
         sfx_hook=sfx_map.get("hook"),
         sfx_whoosh=sfx_map.get("whoosh"),
@@ -1079,7 +1097,8 @@ def main() -> int:
         return _run_repair_video(job_id, repo_root, out_dir)
 
     brand = load_brand(repo_root, args.brand)
-    _ensure_brand_fonts(get_google_access_token(), args.brand)
+    if not args.dry_run:
+        _ensure_brand_fonts(get_google_access_token(), args.brand)
     voice_name = args.voice.strip() or brand.default_voice
     topic = args.topic.strip()
     print(f"[pipeline] Job {job_id} | mode={mode} | tier={tier} | brand={brand.slug} | voice={voice_name}", flush=True)

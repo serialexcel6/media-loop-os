@@ -169,8 +169,13 @@ def main() -> int:
         tiktok_drive_url = drive_url or video_meta.get("tiktok_drive_url") or ""
         readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
 
+        need_media_download = (
+            (only in ("all", "telegram") and (only == "telegram" or tg_mode == "auto"))
+            or (only in ("all", "youtube") and yt_privacy not in ("manual", "off"))
+            or (only in ("all", "tiktok") and (only == "tiktok" or tt_mode == "inbox_draft"))
+        )
         master_mp4: Path | None = None
-        if g_token and drive_file_id:
+        if need_media_download and g_token and drive_file_id:
             master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
 
         if only in ("all", "telegram"):
@@ -193,7 +198,7 @@ def main() -> int:
                 errors.append(("tg", "Telegram-канал: не найден видеофайл на Google Drive"))
 
         if only in ("all", "youtube"):
-            if only == "all" and yt_privacy in ("manual", "off"):
+            if yt_privacy in ("manual", "off"):
                 published_targets.append("📎 YouTube Shorts (вручную): автопостинг отключён — выложи с телефона из Google Диска")
             elif yt_token and master_mp4:
                 try:

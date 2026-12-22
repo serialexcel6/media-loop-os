@@ -76,7 +76,20 @@ export function nowIso() {
 }
 
 export function makeJobId() {
-  return new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14);
+  const ts = new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14);
+  const rnd = Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
+  return `${ts}${rnd}`;
+}
+
+export function timingSafeEqualStr(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (!sa || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 export function escapeHtml(str) {

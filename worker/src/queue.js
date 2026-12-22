@@ -27,7 +27,7 @@ const STOP_WORDS = new Set([
   "как", "что", "это", "и", "в", "на", "к", "с", "из", "от", "о", "об", "для", "не", "ни",
   "но", "или", "когда", "почему", "кто", "где", "уже", "еще", "очень", "только", "через", "себе", "тебе", "людей",
   "the", "and", "for", "that", "this", "with", "from", "your", "you", "how", "why", "what", "when", "are", "not",
-  "анатомія", "ефект", "пастка", "секрет", "правило", "психологія", "стосунки", "стосунків", "відносини",
+  "анатомія", "ефект", "пастка", "секрет", "правило",
 ]);
 
 function safeParseJson(raw, fallback = {}) {
@@ -125,11 +125,18 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
   const cfg = profile.raw_config || {};
 
   let tzOffset = Number(cfg.timezone_offset);
+  const isKyivBrand = profile.language === "uk" || slug.endsWith("-uk") || String(cfg.timezone || "").toLowerCase().includes("kyiv");
   if (!Number.isFinite(tzOffset)) {
-    tzOffset = profile.language === "uk" || slug.endsWith("-uk") ? 2 : 0;
+    if (isKyivBrand) {
+      const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Kyiv", timeZoneName: "shortOffset", hour: "2-digit" }).formatToParts(new Date());
+      const m = (parts.find((p) => p.type === "timeZoneName")?.value || "GMT+2").match(/GMT([+-])(\d{1,2})/);
+      tzOffset = m ? (m[1] === "-" ? -1 : 1) * Number(m[2]) : 2;
+    } else {
+      tzOffset = 0;
+    }
   }
   const tzLabel = String(
-    cfg.timezone_label || (tzOffset === 2 ? "Киев" : `UTC${tzOffset >= 0 ? "+" : ""}${tzOffset}`)
+    cfg.timezone_label || (isKyivBrand ? "Киев" : `UTC${tzOffset >= 0 ? "+" : ""}${tzOffset}`)
   );
 
   // Build format grid (brand config override or default Mon/Wed/Thu/Sat/Sun=video, Tue/Fri=carousel)

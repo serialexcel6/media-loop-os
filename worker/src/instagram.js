@@ -304,17 +304,21 @@ export async function publishInstagramMedia(env, brandSlug, { format = "reels", 
   }
 
   const containerId = createData.id;
+  let lastStatus = "";
   for (let i = 0; i < 6; i++) {
     const stRes = await fetch(
       `${apiBase}/${encodeURIComponent(containerId)}?fields=status_code&access_token=${encodeURIComponent(cfg.access_token)}`
     );
     const stData = await stRes.json().catch(() => ({}));
-    const code = String(stData?.status_code || "");
-    if (code === "FINISHED") break;
-    if (code === "ERROR" || code === "EXPIRED") {
-      return { ok: false, error: `IG container ${code}` };
+    lastStatus = String(stData?.status_code || "");
+    if (lastStatus === "FINISHED") break;
+    if (lastStatus === "ERROR" || lastStatus === "EXPIRED") {
+      return { ok: false, error: `IG container ${lastStatus}` };
     }
     await new Promise((r) => setTimeout(r, 2500));
+  }
+  if (lastStatus && lastStatus !== "FINISHED") {
+    return { ok: false, error: `IG container not ready: ${lastStatus}` };
   }
 
   const pubParams = new URLSearchParams({

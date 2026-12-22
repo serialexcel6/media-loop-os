@@ -15,6 +15,7 @@ import {
   sendText,
   tgApi,
 } from "./telegram.js";
+import { getActiveBrand } from "./brands.js";
 import { getScheduledJobsForBrand, pickBestSlotForJob, resolveBrandScheduleConfig, toUtcIsoFromLocal } from "./queue.js";
 import { getTikTokPublishMode, getYoutubePrivacy } from "./reports.js";
 
@@ -40,9 +41,10 @@ function driveLinkLabel(tier) {
 
 export async function sendIdeasList(env, chatId, editMsgId = null) {
   const token = env.TELEGRAM_BOT_TOKEN;
+  const brandSlug = await getActiveBrand(env);
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'idea' ORDER BY updated_at DESC LIMIT 12`
-  ).all();
+    `SELECT * FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') ORDER BY updated_at DESC LIMIT 12`
+  ).bind(brandSlug).all();
   const list = rows?.results || [];
   if (!list.length) {
     const text = "💡 <b>Банк идей пуст</b>\n\nНажми «💡 В идеи» под любой темой из «📡 Контент», чтобы сохранить на потом.";
@@ -174,18 +176,20 @@ export async function sendVaultList(env, chatId, editMsgId = null) {
        AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing'))`
   ).run().catch(() => {});
 
+  const brandSlug = await getActiveBrand(env);
   const cutoffIso = new Date(Date.now() - 15 * 60_000).toISOString();
   const [calRow, newRow, ideaRow, archRow] = await Promise.all([
     env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'ready' AND scheduled_utc >= ?`
-    ).bind(cutoffIso).first().catch(() => ({ cnt: 0 })),
+      `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'ready' AND scheduled_utc >= ? AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+    ).bind(cutoffIso, brandSlug).first().catch(() => ({ cnt: 0 })),
     env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM jobs j
        WHERE j.status = 'vaulted'
+         AND (j.brand_slug = ? OR j.brand_slug IS NULL OR j.brand_slug = '')
          AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))`
-    ).first().catch(() => ({ cnt: 0 })),
-    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first().catch(() => ({ cnt: 0 })),
-    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published'`).first().catch(() => ({ cnt: 0 })),
+    ).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
   ]);
 
   const calReadyCount = Number(calRow?.cnt || 0);
@@ -236,17 +240,19 @@ export async function sendVaultTab(env, chatId, tab, editMsgId = null) {
     return;
   }
 
+  const brandSlug = await getActiveBrand(env);
   const isArchive = tab === "archive";
   const rows = isArchive
     ? await env.DB.prepare(
-        `SELECT * FROM jobs WHERE status = 'published' ORDER BY updated_at DESC LIMIT 10`
-      ).all()
+        `SELECT * FROM jobs WHERE status = 'published' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') ORDER BY updated_at DESC LIMIT 10`
+      ).bind(brandSlug).all()
     : await env.DB.prepare(
         `SELECT * FROM jobs j
          WHERE j.status = 'vaulted'
+           AND (j.brand_slug = ? OR j.brand_slug IS NULL OR j.brand_slug = '')
            AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))
          ORDER BY j.updated_at DESC LIMIT 10`
-      ).all();
+      ).bind(brandSlug).all();
 
   const list = rows?.results || [];
   if (!list.length) {
@@ -365,9 +371,10 @@ async function sendSingleVaultItem(env, chatId, jobId) {
 
 export async function sendTrashList(env, chatId, editMsgId = null) {
   const token = env.TELEGRAM_BOT_TOKEN;
+  const brandSlug = await getActiveBrand(env);
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'skipped' ORDER BY updated_at DESC LIMIT 8`
-  ).all();
+    `SELECT * FROM jobs WHERE status = 'skipped' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') ORDER BY updated_at DESC LIMIT 8`
+  ).bind(brandSlug).all();
   const list = rows?.results || [];
   if (!list.length) {
     const kb = { inline_keyboard: [[{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }]] };
@@ -1234,7 +1241,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       return true;
     }
     meta.scheduled_utc = utcIso;
-    meta.manual_reminder_sent = true;
+    delete meta.manual_reminder_sent;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();

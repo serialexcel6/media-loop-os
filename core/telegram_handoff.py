@@ -581,7 +581,7 @@ def send_t5_flow_kit(
         )
 
     sub_labels = {
-        "center_hero": "титры: центр-акцент",
+        "center_hero": "титры: нижний акцент",
         "upper_left": "титры: верх-лево",
         "upper_right": "титры: верх-право",
         "lower_safe": "титры: нижняя безопасная",

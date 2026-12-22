@@ -463,7 +463,7 @@ def synthesize_voiceover(
                 except Exception as exc:
                     print(f"[tts] {model_name} /interactions attempt {attempt + 1} failed: {exc}", flush=True)
                     last_error = exc
-                    if any(code in str(exc) for code in ("HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504")):
+                    if any(code in str(exc) for code in ("HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "timed out", "Connection reset")):
                         time.sleep(2)
                         continue
                     break
@@ -478,7 +478,7 @@ def synthesize_voiceover(
             except Exception as exc:
                 print(f"[tts] {model_name} generateContent attempt {attempt + 1} failed: {exc}", flush=True)
                 last_error = exc
-                if any(code in str(exc) for code in ("HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504")):
+                if any(code in str(exc) for code in ("HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "timed out", "Connection reset")):
                     time.sleep(2)
                     continue
                 break

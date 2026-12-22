@@ -16,7 +16,7 @@ import {
 } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { ukrainianPurityRule } from "./uk_purity.js";
-import { getTopInsightsForPrompt } from "./analytics.js";
+import { getTelegramChannelConfig, getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 import { tavilySearch } from "./tavily.js";
 
@@ -760,7 +760,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       return true;
     }
 
-    const channelId = (env.TG_CHANNEL_ID || "").trim();
+    const tgCfg = await getTelegramChannelConfig(env, job.brand_slug).catch(() => null);
+    const channelId = String(tgCfg?.chat_id || env.TG_CHANNEL_ID || env.TELEGRAM_CHANNEL_ID || "").trim();
     const videoFileId = cb.message?.video?.file_id || "";
     const tgCaption = (script.telegram_caption || cleanPublicCaption(cb.message?.caption || "")).trim();
 

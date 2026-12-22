@@ -267,7 +267,7 @@ export async function scanThreadsTrendsAndCompetitors(env, brandSlug) {
   const pillars = Array.isArray(profile?.content_pillars) && profile.content_pillars.length
     ? profile.content_pillars.slice(0, 4).join(", ")
     : "";
-  const nicheCore = String(profile?.niche || profile?.editorial_persona || "psychology and relationships").slice(0, 260);
+  const nicheCore = String(profile?.niche || profile?.editorial_persona || "creator media and audience growth").slice(0, 260);
   const today = new Date().toISOString().slice(0, 10);
 
   // Purge any old ungrounded radar items (empty URL)
@@ -373,7 +373,8 @@ Return ONLY valid JSON (no markdown fences):
 
     // If social-only returned < 3 unseen posts, broaden with English social query (still social domains first)
     if (freshResults.length < 3) {
-      const altQuery = `${activeAngle} viral hook psychology relationships ${today.slice(0, 4)}`;
+      const nicheHint = (pillars || nicheCore).split(/[.,;]/)[0].trim().slice(0, 40);
+      const altQuery = `${activeAngle} viral hook ${nicheHint} ${today.slice(0, 4)}`;
       const tRes2 = await tavilySearch(env, altQuery, { maxResults: 10, days: 45, includeDomains: socialDomains });
       const seenNow = new Set(freshResults.map((r) => r.url));
       for (const r of tRes2.results || []) {
@@ -815,7 +816,7 @@ export async function sendCompetitorsManager(env, chatId, lang) {
   const keyboard = comps.slice(0, 15).map((c) => [
     {
       text: `${t(lang, "btn_del_prefix")} ${COMP_PLAT_ICONS[c.platform] || "📺"} ${c.handle}`,
-      callback_data: `comp_del:${c.platform}|${c.handle}`,
+      callback_data: `comp_del:${String(c.platform || "yt").slice(0, 10)}|${String(c.handle || "").slice(0, 42)}`,
     },
   ]);
   keyboard.push([
@@ -846,7 +847,7 @@ export async function handleCompetitorsCommand(env, chatId) {
       inline_keyboard: [
         [
           { text: "🔍 Скан YouTube", callback_data: "comp_scan:run" },
-          { text: "🌐 Радар 6 соцсетей", callback_data: "comp_social_scan:run" },
+          { text: "🌐 Радар соцсетей", callback_data: "comp_social_scan:run" },
         ],
         [
           { text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" },

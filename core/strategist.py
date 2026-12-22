@@ -110,17 +110,12 @@ def _call_gemini_role(
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY for AI Council")
 
-    chain: list[tuple[str, bool]] = []
-    if prefer_pro:
-        chain.append(("gemini-4-hydrogen", allow_search))
-        chain.append(("gemini-3.8-flash", allow_search))
-        chain.append(("gemini-4-neon", allow_search))
-    else:
-        chain.append(("gemini-4-hydrogen", allow_search))
-        chain.append(("gemini-3.8-flash", allow_search))
-    chain.append(("gemini-3.6-flash", allow_search))
-    chain.append(("gemini-flash-latest", allow_search))
-    chain.append(("gemini-3.5-flash-lite", False))
+    chain: list[tuple[str, bool]] = [
+        ("gemini-4-hydrogen", allow_search),
+        ("gemini-3.8-flash", allow_search),
+        ("gemini-flash-latest", allow_search),
+        ("gemini-3.5-flash-lite", False),
+    ]
     if allow_search:
         chain.append(("gemini-3.8-flash", False))
         chain.append(("gemini-flash-latest", False))
@@ -629,7 +624,7 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
     print(f"[council] Round 1A: {st_name} proposing...", flush=True)
     strategist_draft = _call_gemini_role(
         f"""You are {st_name}, Chief Growth Strategist in a 5-agent MediaLoop OS Council.
-Use REAL diagnostic tool outputs provided below (Retention & Engagement Velocity Dashboard, Duration Bucket Performance, Competitor Outliers, Micro-Channel Breakouts, real YouTube audience comments, and live Google Search).
+Use REAL diagnostic tool outputs provided below (Retention & Engagement Velocity Dashboard, Duration Bucket Performance, Competitor Outliers, Micro-Channel Breakouts, and real YouTube audience comments).
 Propose a sharp 48-hour growth plan (including Female/Male/Universal audience A/B tests and micro-channel breakout adaptations) backed by concrete numbers and production mechanics.
 
 LIVE DATA & TOOL OUTPUTS:
@@ -1044,7 +1039,7 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
 
 ПРАВИЛА ОТВЕТА:
 - Все комментарии агентов — СТРОГО на чистом русском языке (БЕЗ английских слов вроде 'sabotages' и БЕЗ повтора имени агента в начале строки).
-- Дима предлагает ТОЛЬКО реальные приёмы нашего движка (сильные кадры без AI-лиц, ритм сцен, музыка, стартовый SFX-акцент).
+- Дима предлагает ТОЛЬКО реальные приёмы нашего движка (сильные кадры — без крупных AI-лиц для T3/T4 и с кастом для T5, ритм сцен, музыка, стартовый SFX-акцент).
 - Поля `adapted_topic` и `hook_idea` — СТРОГО на чистом литературном {brand_lang}.
 
 Верни ТОЛЬКО валидный JSON:

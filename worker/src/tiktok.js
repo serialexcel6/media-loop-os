@@ -6,7 +6,7 @@
  * - TikTok Content Posting API (Inbox Drafts via video.upload)
  */
 
-import { escapeHtml, tgApi } from "./telegram.js";
+import { escapeHtml, tgApi, timingSafeEqualStr } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
 
 const TIKTOK_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/";
@@ -22,7 +22,7 @@ function renderLegalHtml(title, bodyHtml) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${title} — MediaLoop OS</title>
+  <title>${escapeHtml(title)} — MediaLoop OS</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.65; color: #1c1917; background: #fafaf9; }
     h1 { font-size: 1.8rem; margin-bottom: 0.4rem; }
@@ -33,7 +33,7 @@ function renderLegalHtml(title, bodyHtml) {
   </style>
 </head>
 <body>
-  <h1>${title}</h1>
+  <h1>${escapeHtml(title)}</h1>
   <p class="meta">MediaLoop OS — Personal Content Analytics &amp; Workflow Assistant</p>
   ${bodyHtml}
 </body>
@@ -48,8 +48,8 @@ export function servePrivacyPolicy() {
     `
     <h2>1. Overview</h2>
     <p>MediaLoop OS is a private, self-hosted analytics and workflow assistant operated solely by the account owner to track performance metrics of their own published social media content.</p>
-    <h2>2. Data Accessed via TikTok Display API</h2>
-    <p>When you authorize your TikTok account via TikTok Login Kit, MediaLoop OS requests read-only scopes (<code>user.info.basic</code>, <code>user.info.stats</code>, <code>video.list</code>) to retrieve your profile display name, follower statistics, and public video metrics (views, likes, comments, shares, duration, and titles).</p>
+    <h2>2. Data Accessed via TikTok Display API &amp; Content Posting API</h2>
+    <p>When you authorize your TikTok account via TikTok Login Kit, MediaLoop OS requests analytics scopes (<code>user.info.basic</code>, <code>user.info.stats</code>, <code>video.list</code>) to retrieve your profile display name, follower statistics, and public video metrics (views, likes, comments, shares, duration, and titles), plus the <code>video.upload</code> scope to upload owner-approved video drafts directly to your TikTok Inbox for manual review and publishing inside the TikTok app.</p>
     <h2>3. Storage &amp; Use of Data</h2>
     <p>All retrieved metrics and OAuth tokens are stored exclusively in the owner's private Cloudflare D1 database and private Google Drive workspace. Data is never sold, shared with third parties, or used for advertising.</p>
     <h2>4. Revocation &amp; Deletion</h2>
@@ -64,8 +64,8 @@ export function serveTermsOfService() {
     `
     <h2>1. Acceptance of Terms</h2>
     <p>MediaLoop OS is an open-source, self-hosted personal media automation tool. By connecting your social media account to your own deployed instance of MediaLoop OS, you confirm that you are the authorized owner of that account.</p>
-    <h2>2. Read-Only Analytics Scope</h2>
-    <p>The TikTok integration operates strictly in read-only analytics mode via the official TikTok Display API v2. It does not publish, modify, or delete videos on your behalf without explicit platform-supported workflows.</p>
+    <h2>2. Analytics &amp; Draft Upload Scope</h2>
+    <p>The TikTok integration uses the official TikTok Display API v2 for personal analytics (<code>user.info.basic</code>, <code>user.info.stats</code>, <code>video.list</code>) and the Content Posting API (<code>video.upload</code>) strictly to send owner-approved video drafts to your TikTok Inbox. It never auto-publishes public videos without your manual confirmation inside the TikTok app.</p>
     <h2>3. Compliance</h2>
     <p>Users are responsible for complying with TikTok's Terms of Service and Developer Guidelines when operating their self-hosted instance.</p>
     <h2>4. Disclaimer</h2>
@@ -75,7 +75,8 @@ export function serveTermsOfService() {
 }
 
 async function signState(env, brandSlug, ts) {
-  const secret = env.WORKER_API_SECRET || env.TELEGRAM_WEBHOOK_SECRET || "medialoop-state";
+  const secret = env.WORKER_API_SECRET || env.TELEGRAM_WEBHOOK_SECRET;
+  if (!secret) throw new Error("Missing WORKER_API_SECRET / TELEGRAM_WEBHOOK_SECRET for OAuth state signing");
   const data = new TextEncoder().encode(`${brandSlug}:${ts}:${secret}`);
   const hash = await crypto.subtle.digest("SHA-256", data);
   const hex = Array.from(new Uint8Array(hash))
@@ -92,8 +93,13 @@ async function verifyState(env, rawState) {
   const ts = Number(tsStr);
   if (!brandSlug || !Number.isFinite(ts)) return null;
   if (Math.abs(Date.now() - ts) > 30 * 60 * 1000) return null;
-  const expected = await signState(env, brandSlug, ts);
-  if (expected !== rawState) return null;
+  let expected;
+  try {
+    expected = await signState(env, brandSlug, ts);
+  } catch {
+    return null;
+  }
+  if (!timingSafeEqualStr(expected, rawState)) return null;
   return brandSlug;
 }
 
@@ -105,7 +111,7 @@ export function getWorkerBaseUrl(env, requestUrl = "") {
       return new URL(requestUrl).origin;
     } catch {}
   }
-  return "https://media-loop-os-hub.workers.dev";
+  return "https://media-loop-os-hub.serial-excel-6e.workers.dev";
 }
 
 
@@ -136,7 +142,8 @@ export async function getTikTokAccount(env, brandSlug) {
 
 export async function handleTikTokOAuthStart(request, env) {
   const url = new URL(request.url);
-  const brandSlug = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
+  const rawBrand = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
+  const brandSlug = /^[a-zA-Z0-9_-]{1,40}$/.test(rawBrand) ? rawBrand : (await getActiveBrand(env));
   const { clientKey } = await getTikTokCredentials(env);
   if (!clientKey) {
     return renderLegalHtml(
@@ -401,7 +408,7 @@ export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
     "",
     "<b>Как загружать глубинную статистику (удержание, досмотры, сохранения):</b>",
     "• <b>Аналитика из TikTok Studio:</b> закинь .zip / .csv выгрузки в Google Drive → <code>06-ANALYTICS/inbox/</code> и нажми /sync_analytics.",
-    "• <b>Черновики TikTok:</b> видео отправляются прямо в Inbox TikTok через <code>video.upload</code> (режим настраивается в ⚙️ Система → 🎵 Режим TikTok).",
+    "• <b>Черновики TikTok:</b> видео отправляются прямо в Inbox TikTok через <code>video.upload</code> (режим настраивается в ⚙️ Система → 📡 Режим публикаций).",
   ];
 
   const keyboard = [];

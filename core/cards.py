@@ -475,7 +475,7 @@ def render_t2_carousel(
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
         raw_slides = [{"headline": f"Теза {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
-    raw_slides = raw_slides[:6]
+    raw_slides = raw_slides[:5]  # Strictly 5–7 slides total (1 cover + up to 5 body + 1 final)
     total_slides = len(raw_slides) + 2
 
     saved: list[Path] = []
@@ -519,9 +519,17 @@ def render_t2_carousel(
             hy += _line_height(d, slide_head_font) + 12
 
         by = hy + 42
+        max_body_y = height - 215
         b_toks = _parse_rich_tokens(body, auto_highlight=True)
-        b_lines = _wrap_rich_tokens(d, b_toks, slide_body_reg, slide_body_bold, max_w)
-        _draw_rich_lines(d, margin_x, by, b_lines, slide_body_reg, slide_body_bold, BODY_TEXT, GOLD, _line_height(d, slide_body_reg) + 14)
+        reg_f, bold_f = slide_body_reg, slide_body_bold
+        for sz in (35, 32, 29, 26):
+            reg_f = _load_font(sz, bold=False)
+            bold_f = _load_font(sz, bold=True)
+            b_lines = _wrap_rich_tokens(d, b_toks, reg_f, bold_f, max_w)
+            lh = _line_height(d, reg_f) + 12
+            if by + len(b_lines) * lh <= max_body_y:
+                break
+        _draw_rich_lines(d, margin_x, by, b_lines, reg_f, bold_f, BODY_TEXT, GOLD, _line_height(d, reg_f) + 12)
 
         d.text((margin_x, height - 175), f"{idx:02d} / {total_slides:02d}  →", font=badge_font, fill=SUBTLE)
         sp = output_dir / f"slide_{idx:02d}.png"
@@ -535,15 +543,26 @@ def render_t2_carousel(
     df.text((margin_x, 240), "ГОЛОВНИЙ ВИСНОВОК", font=cta_font, fill=GOLD)
 
     val_text = str(script.get("t1_closing") or script.get("viewer_value") or script.get("pitch_summary") or "").strip()
-    fy = 310
-    v_toks = _parse_rich_tokens(val_text, auto_highlight=True)
-    v_lines = _wrap_rich_tokens(df, v_toks, slide_head_font, slide_head_font, max_w)
-    fy = _draw_rich_lines(df, margin_x, fy, v_lines, slide_head_font, slide_head_font, WHITE, GOLD, _line_height(df, slide_head_font) + 14)
-
     basis = _strip_md(str(script.get("research_basis") or ""))
-    if basis:
-        fy += 46
-        for line in _wrap_text(df, f"Опора: {basis}", source_font, max_w, max_lines=4):
+    fy = 310
+    max_fin_y = height - 215
+    v_toks = _parse_rich_tokens(val_text, auto_highlight=True)
+    val_font = slide_head_font
+    basis_lines = _wrap_text(df, f"Опора: {basis}", source_font, max_w, max_lines=4) if basis else []
+    basis_h = (46 + len(basis_lines) * (_line_height(df, source_font) + 10)) if basis_lines else 0
+    for sz in (50, 44, 38, 34):
+        val_font = _load_font(sz, bold=True)
+        v_lines = _wrap_rich_tokens(df, v_toks, val_font, val_font, max_w)
+        lh = _line_height(df, val_font) + 12
+        if fy + len(v_lines) * lh + basis_h <= max_fin_y:
+            break
+    fy = _draw_rich_lines(df, margin_x, fy, v_lines, val_font, val_font, WHITE, GOLD, _line_height(df, val_font) + 12)
+
+    if basis_lines:
+        fy += 40
+        for line in basis_lines:
+            if fy + _line_height(df, source_font) > max_fin_y:
+                break
             df.text((margin_x, fy), line, font=source_font, fill=MUTED)
             fy += _line_height(df, source_font) + 10
 

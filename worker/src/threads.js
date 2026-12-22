@@ -7,6 +7,7 @@
  */
 
 import { getActiveBrand } from "./brands.js";
+import { getWorkerBaseUrl } from "./tiktok.js";
 import { escapeHtml, sendText } from "./telegram.js";
 import { upsertAnalytics } from "./analytics.js";
 
@@ -315,10 +316,11 @@ export async function handleThreadsOAuthStart(request, env) {
     );
   }
   const reqUrl = new URL(request.url);
-  const origin = reqUrl.origin;
-  const brandSlug = String(reqUrl.searchParams.get("brand") || (await getActiveBrand(env))).trim();
+  const baseUrl = getWorkerBaseUrl(env, request.url);
+  const rawBrand = String(reqUrl.searchParams.get("brand") || (await getActiveBrand(env))).trim();
+  const brandSlug = /^[a-zA-Z0-9_-]{1,40}$/.test(rawBrand) ? rawBrand : (await getActiveBrand(env));
   const state = await signThreadsState(env, brandSlug, Date.now());
-  const redirectUri = `${origin}/auth/threads/callback`;
+  const redirectUri = `${baseUrl}/auth/threads/callback`;
   const scope = "threads_basic,threads_manage_insights,threads_content_publish";
   const authUrl =
     `https://threads.net/oauth/authorize?client_id=${encodeURIComponent(appId)}` +
@@ -356,7 +358,7 @@ export async function handleThreadsOAuthCallback(request, env) {
     );
   }
 
-  const redirectUri = `${url.origin}/auth/threads/callback`;
+  const redirectUri = `${getWorkerBaseUrl(env, request.url)}/auth/threads/callback`;
   const form = new URLSearchParams({
     client_id: appId,
     client_secret: appSecret,

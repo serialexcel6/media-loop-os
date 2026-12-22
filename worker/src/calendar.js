@@ -987,7 +987,7 @@ export async function runMorningTrendScout(env, brandSlug) {
 
   const prompt = `You are a senior viral content strategist for brand "${brandName}" (content language: ${lang}).
 Brand positioning & style:
-${nicheHint || "Intellectual psychology, human behavior, communication, boundaries."}
+${nicheHint || "Editorial insights, practical takeaways, and high-retention storytelling."}
 
 Top performing past videos:
 ${winnersStr}
@@ -1251,7 +1251,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 
   const prompt = `You are the lead content strategist for brand "${brandName}" (language: ${lang}).
 Brand style & niche:
-${nicheHint || "Intellectual psychology, human behavior, boundaries, relationships."}
+${nicheHint || "Editorial insights, practical takeaways, and high-retention storytelling."}
 ${intelBlock ? `\n${intelBlock}\n` : ""}${trendInstruction}
 
 ${sourceBlock}
@@ -2304,6 +2304,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
           ).bind(s.slot_id).run();
+          if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id).catch(() => {});
           await sendText(token, chatId, `✅ Опубликовано в 🧵 Threads: ${s.title || s.slot_id}`);
         } else {
           await env.DB.prepare(

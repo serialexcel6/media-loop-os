@@ -64,7 +64,7 @@ def _generate_cf_flux_image(
     safe_prompt = sanitize_flux_prompt(prompt)
     payload = json.dumps(
         {
-            "prompt": f"{safe_prompt[:500]}{QUALITY_GUARD_SUFFIX}",
+            "prompt": f"{(safe_prompt[:500].rsplit(' ', 1)[0] if len(safe_prompt) > 500 else safe_prompt)}{QUALITY_GUARD_SUFFIX}",
             "steps": 4,
         }
     ).encode("utf-8")
@@ -78,7 +78,8 @@ def _generate_cf_flux_image(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
+        from core.http_retry import urlopen_with_retry
+        with urlopen_with_retry(req, timeout=90) as resp:
             raw = resp.read()
             ctype = resp.headers.get("Content-Type", "")
             if "application/json" in ctype:

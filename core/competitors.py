@@ -256,23 +256,35 @@ def analyze_outliers_with_gemini(
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.4, "responseMimeType": "application/json"},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={gemini_key}"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urlopen_with_retry(req, timeout=45) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        text = raw["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
-        by_id = {str(it.get("video_id", "")): it for it in (parsed.get("items") or [])}
-        for o in top_slice:
-            if o["video_id"] in by_id:
-                o["analysis"] = by_id[o["video_id"]]
-    except Exception as exc:
-        print(f"[competitors] Gemini analysis warning (continuing): {exc}", flush=True)
+    last_exc: Exception | None = None
+    for model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key},
+        )
+        try:
+            with urlopen_with_retry(req, timeout=45) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            text = str(raw["candidates"][0]["content"]["parts"][0]["text"] or "").strip()
+            if text.startswith("```"):
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I).strip()
+            s_idx, e_idx = text.find("{"), text.rfind("}")
+            if s_idx != -1 and e_idx > s_idx:
+                text = text[s_idx : e_idx + 1]
+            parsed = json.loads(text)
+            by_id = {str(it.get("video_id", "")): it for it in (parsed.get("items") or [])}
+            for o in top_slice:
+                if o["video_id"] in by_id:
+                    o["analysis"] = by_id[o["video_id"]]
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        print(f"[competitors] Gemini analysis warning (continuing): {last_exc}", flush=True)
     return outliers
 
 

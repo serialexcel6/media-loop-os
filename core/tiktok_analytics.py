@@ -286,9 +286,10 @@ def parse_tiktok_csv_text(
         gender_map: dict[str, float] = {}
         for row in rows:
             g = str(_pick_col(row, "gender") or "").strip()
-            val = _parse_number(_pick_col(row, "distribution"))
+            raw_dist = _pick_col(row, "distribution")
+            val = _parse_number(raw_dist)
             if g:
-                pct = round(val * 100, 1) if 0 < val <= 1.0 else round(val, 1)
+                pct = round(val, 1) if "%" in str(raw_dist or "") else (round(val * 100, 1) if 0 < val <= 1.0 else round(val, 1))
                 gender_map[g] = pct
         if gender_map:
             audience_patch["gender_pct"] = gender_map
@@ -299,9 +300,10 @@ def parse_tiktok_csv_text(
         terr: list[dict[str, Any]] = []
         for row in rows:
             code = str(_pick_col(row, "top territories", "territories", "country") or "").strip()
-            val = _parse_number(_pick_col(row, "distribution"))
+            raw_dist = _pick_col(row, "distribution")
+            val = _parse_number(raw_dist)
             if code and val > 0:
-                pct = round(val * 100, 1) if 0 < val <= 1.0 else round(val, 1)
+                pct = round(val, 1) if "%" in str(raw_dist or "") else (round(val * 100, 1) if 0 < val <= 1.0 else round(val, 1))
                 terr.append({"code": code, "pct": pct})
         terr.sort(key=lambda x: x["pct"], reverse=True)
         if terr:

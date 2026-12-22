@@ -8,6 +8,7 @@ import { getActiveBrand } from "./brands.js";
 import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js";
 import { getInstagramConfig } from "./instagram.js";
 import { getThreadsConfig } from "./threads.js";
+import { getTikTokAccount } from "./tiktok.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
@@ -51,7 +52,7 @@ function formatYtModeLabel(mode) {
 
 export async function buildLimitsReport(env) {
   const todayRows = await env.DB.prepare(
-    `SELECT status, video_meta_json FROM jobs WHERE date(created_at) = date('now') OR date(updated_at) = date('now')`
+    `SELECT status, video_meta_json FROM jobs WHERE date(created_at) = date('now')`
   ).all();
 
   let todayJobs = 0;
@@ -117,8 +118,8 @@ export async function buildLimitsReport(env) {
     monthSearchEst = Number(mpRow?.cnt || 0) * 6;
   } catch {}
   try {
-    const ttRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_oauth_tokens'`).first();
-    ttConnected = Boolean(ttRow?.value);
+    const ttAcc = await getTikTokAccount(env, activeBrand);
+    ttConnected = Boolean(ttAcc?.access_token);
   } catch {}
 
   const thCfg = await getThreadsConfig(env, activeBrand).catch(() => null);
@@ -137,11 +138,11 @@ export async function buildLimitsReport(env) {
   const gsPct = Math.round((gsLeft / gsTotal) * 100);
 
   return [
-    "📊 <b>Лимиты на сегодня (2026)</b>",
+    `📊 <b>Лимиты на сегодня (${new Date().getUTCFullYear()})</b>`,
     "",
     `YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (insert/search)`,
     `Tavily Web: ${env.TAVILY_API_KEY ? "🟩🟩🟩🟩🟩🟩 <b>1 000/м ($0)</b>" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `Gemini Search: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
+    `${env.TAVILY_API_KEY ? "Search Grounding" : "Gemini Search"}: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
     `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
     `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
     `CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,

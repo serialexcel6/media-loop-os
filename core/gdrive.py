@@ -397,19 +397,37 @@ MEDIA_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm", ".m4v")
 
 
 def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, str]]:
-    """Lists non-folder files inside a Google Drive folder (requires drive.readonly for manual uploads)."""
+    """Lists all non-folder files inside a Google Drive folder with full pagination."""
     q = f"'{folder_id}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false"
-    params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType,createdTime)", "pageSize": "100"})
-    res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{params}")
-    return list(res.get("files", []))
+    out: list[dict[str, str]] = []
+    page_token = ""
+    for _ in range(20):
+        qp = {"q": q, "fields": "nextPageToken,files(id,name,mimeType,createdTime)", "pageSize": "100"}
+        if page_token:
+            qp["pageToken"] = page_token
+        res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{urllib.parse.urlencode(qp)}")
+        out.extend(res.get("files", []))
+        page_token = str(res.get("nextPageToken") or "")
+        if not page_token:
+            break
+    return out
 
 
 def list_subfolders_in_folder(access_token: str, folder_id: str) -> list[dict[str, str]]:
-    """Lists direct child folders inside a Google Drive folder."""
+    """Lists all direct child folders inside a Google Drive folder with full pagination."""
     q = f"'{folder_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
-    params = urllib.parse.urlencode({"q": q, "fields": "files(id,name,mimeType)", "pageSize": "100"})
-    res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{params}")
-    return list(res.get("files", []))
+    out: list[dict[str, str]] = []
+    page_token = ""
+    for _ in range(20):
+        qp = {"q": q, "fields": "nextPageToken,files(id,name,mimeType)", "pageSize": "100"}
+        if page_token:
+            qp["pageToken"] = page_token
+        res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{urllib.parse.urlencode(qp)}")
+        out.extend(res.get("files", []))
+        page_token = str(res.get("nextPageToken") or "")
+        if not page_token:
+            break
+    return out
 
 
 def ensure_flow_inbox_folder(access_token: str, brand_slug: str, job_id: str) -> dict[str, str]:

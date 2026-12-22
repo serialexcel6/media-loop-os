@@ -100,7 +100,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.8.0";
+const OS_VERSION = "5.8.1";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -113,7 +113,7 @@ async function sendContentHub(env, chatId) {
         : `\n🟢 <b>Ближайшие 48ч в календаре закрыты.</b>`;
   } catch {}
   const text = [
-    `📡 <b>Контент</b> (<code>${active}</code>)${gapLine}`,
+    `📡 <b>Контент</b> (<code>${escapeHtml(active)}</code>)${gapLine}`,
     "",
     "Закрой ближайший пустой слот, открой Календарь 2.0, подбери 3 темы или запусти свою через <code>/new</code>.",
   ].join("\n");
@@ -139,7 +139,7 @@ async function sendContentHub(env, chatId) {
 async function sendAiHqHub(env, chatId) {
   const active = await getActiveBrand(env);
   const text = [
-    `🏛 <b>Штаб ИИ и Разведка</b> (<code>${active}</code>)`,
+    `🏛 <b>Штаб ИИ и Разведка</b> (<code>${escapeHtml(active)}</code>)`,
     "",
     "Совет 5 агентов, твоя аналитика YouTube/TikTok и разведка конкурентов с поиском малых прорывов.",
   ].join("\n");
@@ -171,7 +171,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
     t(lang, "sys_title"),
     "",
     `• 🧬 Версия OS: <code>v${OS_VERSION}</code>`,
-    `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
+    `• ${t(lang, "sys_brand")}: <code>${escapeHtml(active)}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
     "",
     "<b>📡 Режимы публикаций:</b>",
@@ -220,7 +220,7 @@ async function sendFoldersMessage(env, chatId) {
   const repo = env.GITHUB_REPO || "media-loop-os";
   const active = await getActiveBrand(env);
   const msg = [
-    `📁 <b>Google Drive & Links</b> (<code>${active}</code>)`,
+    `📁 <b>Google Drive & Links</b> (<code>${escapeHtml(active)}</code>)`,
     "",
     `• <a href="https://drive.google.com/drive/my-drive">🎛 Brand Passport & Design: PROJECTS/${active}/01-BRAND/</a>`,
     `• <a href="https://drive.google.com/drive/my-drive">🎵 Channel Music: PROJECTS/${active}/04-MUSIC/</a>`,
@@ -242,15 +242,6 @@ async function sendFoldersMessage(env, chatId) {
 async function deliverMorningBriefing(env, opts = {}) {
   const kyiv = getKyivDateParts(new Date());
   const todayKyiv = kyiv.ymd;
-  await env.DB.prepare(
-    `CREATE TABLE IF NOT EXISTS morning_pages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      digest_date TEXT NOT NULL,
-      summary_text TEXT NOT NULL,
-      sent_at TEXT NOT NULL DEFAULT (datetime('now'))
-    )`
-  ).run().catch(() => {});
-
   if (!opts.force) {
     const already = await env.DB.prepare(
       `SELECT id FROM morning_pages WHERE digest_date = ? LIMIT 1`
@@ -364,7 +355,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     const active = await getActiveBrand(env);
     const help = [
       t(lang, "menu_title"),
-      `${t(lang, "menu_active")}: <code>${active}</code>`,
+      `${t(lang, "menu_active")}: <code>${escapeHtml(active)}</code>`,
       "",
       t(lang, "menu_hint"),
     ].join("\n");
@@ -394,7 +385,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
 
 
 
-    if (trimmed.startsWith("/tt_verify")) {
+  if (trimmed.startsWith("/tt_verify")) {
     const val = trimmed.replace(/^\/tt_verify(@\S+)?\s*/i, "").trim();
     if (!val) {
       await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "Формат: /tt_verify tiktok-developers-site-verification=...");
@@ -501,7 +492,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
   if (isKeyboardMatch(trimmed, "kb_new")) {
     const active = await getActiveBrand(env);
     const msg = [
-      `🎬 <b>${t(lang, "kb_new")}</b> (<code>${active}</code>)`,
+      `🎬 <b>${t(lang, "kb_new")}</b> (<code>${escapeHtml(active)}</code>)`,
       "",
       "Send a topic:",
       "<code>/new your topic idea</code>",
@@ -1047,6 +1038,9 @@ export default {
     if (url.pathname === "/api/jobs/register" && request.method === "POST") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const body = await request.json().catch(() => ({}));
+      if (!String(body?.job_id || "").trim()) {
+        return Response.json({ ok: false, error: "Missing required job_id" }, { status: 400 });
+      }
       await env.DB.prepare(
         `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -1118,24 +1112,32 @@ export default {
   async scheduled(event, env) {
     const cron = String(event?.cron || "");
 
-    // Phase 1 (04:30 UTC): Heavy Layer-1 analytics + competitor sync isolated under 50-subrequest Free Plan cap
+    // Phase 1A (04:30 UTC): Own-channel analytics sync (well under 50-subrequest Free Tier cap)
     if (cron === "30 4 * * *") {
+      const active = await getActiveBrand(env);
+      await Promise.all([
+        syncTelegramAnalytics(env, active).catch(() => null),
+        syncInstagramAnalytics(env, active).catch(() => null),
+        syncThreadsAnalytics(env, active).catch(() => null),
+        syncXAnalytics(env, active).catch(() => null),
+      ]);
+      return;
+    }
+
+    // Phase 1B (04:40 UTC): Competitor radar + GitHub Actions analytics/strategy dispatch
+    if (cron === "40 4 * * *") {
       const active = await getActiveBrand(env);
       if (new Date().getUTCDate() % 2 === 1) {
         await dispatchWorkflow(env, RENDER_WORKFLOW, {
           brand: active,
           topic: "weekly_strategy_cron",
-          voice: "Algenib",
+          voice: env.DEFAULT_VOICE || "Algenib",
           job_id: makeJobId(),
           mode: "weekly_strategy",
           tier: "t4",
         }).catch(() => {});
       }
       await Promise.all([
-        syncTelegramAnalytics(env, active).catch(() => null),
-        syncInstagramAnalytics(env, active).catch(() => null),
-        syncThreadsAnalytics(env, active).catch(() => null),
-        syncXAnalytics(env, active).catch(() => null),
         scanTelegramCompetitors(env, active).catch(() => null),
         scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
       ]);
@@ -1163,7 +1165,7 @@ export default {
     // Every 5 minutes (*/5 * * * *): Vault scheduled publications + Calendar reminders + Morning Briefing self-healing catch-up
     try {
       const kyivNow = getKyivDateParts(new Date());
-      if (kyivNow.hour >= 7 && kyivNow.hour < 14) {
+      if (kyivNow.hour >= 7 && kyivNow.hour < 14 && kyivNow.minute % 30 < 5) {
         await deliverMorningBriefing(env, { runWeekly: new Date().getUTCDay() === 1 });
       }
     } catch (err) {
