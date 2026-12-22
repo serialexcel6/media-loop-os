@@ -65,10 +65,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WORKER_URL: ${{ secrets.WORKER_URL }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
-          GOOGLE_CLIENT_ID: ${{ [invalid URL]_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ [invalid URL]_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ [invalid URL]_REFRESH_TOKEN }}
-          YT_REFRESH_TOKEN: ${{ [invalid URL]_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
@@ -79,4 +79,4 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          curl -s -X POST "[invalid URL]" -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=⚠️ Ошибка рендера (Job: ${{ github.event.inputs.job_id }}). Логи: [invalid URL] github.repository }}/actions/runs/${{ [invalid URL]_id }}"
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=⚠️ Ошибка рендера (Job: ${{ github.event.inputs.job_id }}). Логи: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
