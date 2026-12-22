@@ -25,12 +25,24 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
-          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          GH_DISPATCH_TOKEN: ${{ [invalid URL]_DISPATCH_TOKEN }}
+          TG_CHANNEL_ID: ${{ [invalid URL]_CHANNEL_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
           TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
           TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          THREADS_APP_ID: ${{ secrets.THREADS_APP_ID }}
+          THREADS_APP_SECRET: ${{ secrets.THREADS_APP_SECRET }}
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+          X_USERNAME: ${{ secrets.X_USERNAME }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          DEFAULT_UI_LANG: ${{ secrets.DEFAULT_UI_LANG }}
         run: |
           python3 - << 'EOF'
           import hashlib
@@ -44,7 +56,7 @@ jobs:
           import urllib.request
 
           def run(cmd, input_text=None, allow_fail=False):
-              res = subprocess.run(cmd, input=input_text, text=True, capture_output=True)
+              res = [invalid URL](cmd, input=input_text, text=True, capture_output=True)
               if res.returncode != 0 and not allow_fail:
                   print(res.stdout)
                   print(res.stderr)
@@ -81,18 +93,20 @@ jobs:
               "ALTER TABLE analytics_videos ADD COLUMN spike_alerted_at TEXT;",
           ]
           for sql in migrations:
-              run(
+              out = run(
                   ["wrangler", "d1", "execute", "media-loop-os-db", "--remote", f"--command={sql}", "--config=worker/wrangler.toml"],
                   allow_fail=True,
               )
+              if "error" in out.lower() and "duplicate column name" not in out.lower():
+                  print(f"[d1-migration-warn] {sql}\n{out}")
 
           deploy_out = run(["wrangler", "deploy", "--config=worker/wrangler.toml"])
           clean_out = re.sub(r"\x1b\[[0-9;]*m", "", deploy_out)
-          matches = re.findall(r"https://media-loop-os-hub\.[a-zA-Z0-9-]+\.workers\.dev", clean_out)
+          matches = re.findall(r"[invalid URL]", clean_out)
           if not matches:
-              matches = re.findall(r"https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev", clean_out)
+              matches = re.findall(r"[invalid URL]", clean_out)
           if not matches:
-              raise RuntimeError(f"Could not detect workers.dev URL:\n{clean_out}")
+              raise RuntimeError(f"Could not detect [invalid URL] URL:\n{clean_out}")
           worker_url = matches[-1].rstrip("/")
           print(f"Worker deployed: {worker_url}")
 
@@ -108,7 +122,13 @@ jobs:
               "GH_DISPATCH_TOKEN": os.environ["GH_DISPATCH_TOKEN"].strip(),
               "WORKER_PUBLIC_URL": worker_url,
           }
-          for opt in ("TG_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY", "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"):
+          for opt in (
+              "TG_CHANNEL_ID", "TELEGRAM_CHANNEL_ID", "WORKER_API_SECRET", "GEMINI_API_KEY",
+              "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TAVILY_API_KEY",
+              "INSTAGRAM_ACCESS_TOKEN", "THREADS_ACCESS_TOKEN", "THREADS_APP_ID", "THREADS_APP_SECRET",
+              "X_BEARER_TOKEN", "X_USERNAME", "PEXELS_API_KEY", "PIXABAY_API_KEY", "UNSPLASH_ACCESS_KEY",
+              "DEFAULT_UI_LANG",
+          ):
               val = os.environ.get(opt, "").strip()
               if val:
                   secret_values[opt] = val
@@ -123,7 +143,7 @@ jobs:
                           raise
                       time.sleep(2)
 
-          tg_url = f"https://api.telegram.org/bot{bot_token}/setWebhook"
+          tg_url = f"[invalid URL]"
           payload = json.dumps({
               "url": f"{worker_url}/telegram/webhook",
               "secret_token": webhook_secret,
@@ -135,14 +155,14 @@ jobs:
               try:
                   req = urllib.request.Request(tg_url, data=payload, headers={"Content-Type": "application/json"})
                   with urllib.request.urlopen(req, timeout=30) as resp:
-                      tg_resp = json.loads(resp.read().decode("utf-8"))
+                      tg_resp = json.loads([invalid URL]().decode("utf-8"))
                   print("Telegram setWebhook:", tg_resp)
                   if tg_resp.get("ok"):
                       last_err = None
                       break
                   last_err = RuntimeError(f"Telegram setWebhook not ok: {tg_resp}")
               except urllib.error.HTTPError as e:
-                  body = e.read().decode("utf-8", "replace")
+                  body = [invalid URL]().decode("utf-8", "replace")
                   print(f"Telegram setWebhook HTTP {e.code} (attempt {attempt + 1}): {body}")
                   last_err = RuntimeError(f"Telegram HTTP {e.code}: {body}")
               except Exception as e:
