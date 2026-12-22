@@ -1782,14 +1782,22 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     if (!candidates.length) {
       const noun = slotIsCarousel ? "карусели (T2)" : (slotIsPost || slotIsStories) ? "карточки (T1)" : "видео (T3–T5)";
-      const fallbackBtn = slotIsVideo
-        ? { text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3" }
-        : { text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` };
+      const fbRows = slotIsVideo
+        ? [[{ text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3" }]]
+        : slotIsCarousel
+          ? [
+              [{ text: "🎠 Новая тема под карусель (T2)", callback_data: "discover_signals:3" }],
+              [{ text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }],
+            ]
+          : [
+              [{ text: "🃏 Новая тема под карточку (T1)", callback_data: "discover_signals:3" }],
+              [{ text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }],
+            ];
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
         text: `📦 Подходящие ${noun} из Хранилища уже стоят в сетке <b>${escapeHtml(PLATFORMS[s.platform]?.name || s.platform)}</b> или их пока нет в банке.`,
         parse_mode: "HTML",
-        reply_markup: { inline_keyboard: [[fallbackBtn]] },
+        reply_markup: { inline_keyboard: fbRows },
       });
       return true;
     }

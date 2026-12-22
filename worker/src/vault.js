@@ -90,14 +90,17 @@ async function sendSingleIdeaCard(env, chatId, jobId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🎞 T4 Монтаж", callback_data: `tier_t4:${j.job_id}` },
+          { text: "🃏 T1 Карточка", callback_data: `tier_t1:${j.job_id}` },
           { text: "🎠 T2 Карусель", callback_data: `tier_t2:${j.job_id}` },
         ],
         [
+          { text: "🎞 T4 Монтаж", callback_data: `tier_t4:${j.job_id}` },
           { text: "🔥 T5 Flow", callback_data: `tier_t5:${j.job_id}` },
-          { text: "🗑 Удалить", callback_data: `idea_del:${j.job_id}` },
         ],
-        [{ text: "⬅️ К идеям", callback_data: "open_ideas:list" }],
+        [
+          { text: "🗑 Удалить", callback_data: `idea_del:${j.job_id}` },
+          { text: "⬅️ К идеям", callback_data: "open_ideas:list" },
+        ],
       ],
     },
   });
