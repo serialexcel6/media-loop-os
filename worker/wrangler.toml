@@ -10,8 +10,9 @@ DEFAULT_VOICE = "Algenib"
 
 [triggers]
 # */5 * * * *  = check scheduled Vault publications every 5 minutes
-# 0 5 * * *    = 07:00 Kyiv (EET) / 08:00 Kyiv (EEST) Morning Page
-crons = ["*/5 * * * *", "0 5 * * *"]
+# 30 4 * * *   = 06:30 Kyiv (EET) / 07:30 Kyiv (EEST) Analytics & Competitor Sync
+# 0 5 * * *    = 07:00 Kyiv (EET) / 08:00 Kyiv (EEST) Morning Page & Weekly Playbook
+crons = ["*/5 * * * *", "30 4 * * *", "0 5 * * *"]
 
 [[d1_databases]]
 binding = "DB"

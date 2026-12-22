@@ -5,7 +5,7 @@
  * directly back into /signals and /new prompts, and powers /analytics & /log_tt.
  */
 
-import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
+import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, getKyivDateParts, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getTikTokAccount, handleTikTokSetupCommand } from "./tiktok.js";
 import { getInstagramConfig, getInstagramStats, syncInstagramAnalytics } from "./instagram.js";
@@ -59,8 +59,7 @@ const CONVEYOR_SLOTS = {
 };
 
 export function getTodayConveyorHint(now = new Date()) {
-  const kyiv = new Date(now.getTime() + 2 * 3600 * 1000);
-  const dow = kyiv.getUTCDay();
+  const { dow } = getKyivDateParts(now);
   return CONVEYOR_SLOTS[dow] || CONVEYOR_SLOTS[1];
 }
 
@@ -123,19 +122,27 @@ export async function upsertAnalytics(env, payload) {
   const spikes = [];
   const nowMs = Date.now();
 
+  const existingMap = new Map();
+  if (videos.length > 0) {
+    try {
+      const existingRows = await env.DB.prepare(
+        `SELECT platform, video_id, views, prev_views, published_at, spike_alerted_at,
+                retention_json, traffic_sources_json, demographics_json, source
+         FROM analytics_videos WHERE brand_slug = ?`
+      ).bind(brandSlug).all();
+      for (const r of existingRows?.results || []) {
+        existingMap.set(`${r.platform}:${r.video_id}`, r);
+      }
+    } catch {}
+  }
+
+  const batchStmts = [];
   for (const v of videos) {
     const platform = String(v?.platform || "youtube").trim().toLowerCase();
     const videoId = String(v?.video_id || "").trim();
     if (!videoId) continue;
 
-    const existing = await env.DB.prepare(
-      `SELECT views, prev_views, published_at, spike_alerted_at,
-              retention_json, traffic_sources_json, demographics_json, source
-       FROM analytics_videos WHERE brand_slug = ? AND platform = ? AND video_id = ?`
-    )
-      .bind(brandSlug, platform, videoId)
-      .first()
-      .catch(() => null);
+    const existing = existingMap.get(`${platform}:${videoId}`) || null;
 
     const newViews = Math.max(0, Number(v.views) || 0);
     const oldViews = existing ? Math.max(0, Number(existing.views) || 0) : 0;
@@ -171,7 +178,7 @@ export async function upsertAnalytics(env, payload) {
     const mergedSource =
       existing?.source && existing.source !== incomingSource ? "hybrid" : incomingSource;
 
-    await env.DB.prepare(
+    batchStmts.push(env.DB.prepare(
       `INSERT INTO analytics_videos (
          brand_slug, platform, video_id, title, url, published_at,
          duration_sec, views, likes, comments, shares, saves, voice, tier,
@@ -227,7 +234,7 @@ export async function upsertAnalytics(env, payload) {
         prevViews,
         spikeAlertedAt
       )
-      .run();
+    );
     upsertedVideos += 1;
   }
 
@@ -235,17 +242,17 @@ export async function upsertAnalytics(env, payload) {
   if (daily && typeof daily === "object") {
     const platform = String(daily.platform || "youtube").trim().toLowerCase();
     const metricDate = String(daily.metric_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
-    await env.DB.prepare(
-      `INSERT INTO analytics_daily (brand_slug, platform, metric_date, views, likes, shares, comments, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(brand_slug, platform, metric_date) DO UPDATE SET
-         views = excluded.views,
-         likes = excluded.likes,
-         shares = excluded.shares,
-         comments = excluded.comments,
-         updated_at = datetime('now')`
-    )
-      .bind(
+    batchStmts.push(
+      env.DB.prepare(
+        `INSERT INTO analytics_daily (brand_slug, platform, metric_date, views, likes, shares, comments, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(brand_slug, platform, metric_date) DO UPDATE SET
+           views = excluded.views,
+           likes = excluded.likes,
+           shares = excluded.shares,
+           comments = excluded.comments,
+           updated_at = datetime('now')`
+      ).bind(
         brandSlug,
         platform,
         metricDate,
@@ -254,7 +261,11 @@ export async function upsertAnalytics(env, payload) {
         Math.max(0, Number(daily.shares) || 0),
         Math.max(0, Number(daily.comments) || 0)
       )
-      .run();
+    );
+  }
+
+  for (let i = 0; i < batchStmts.length; i += 40) {
+    await env.DB.batch(batchStmts.slice(i, i + 40));
   }
 
   const ch = payload?.channel;

@@ -425,35 +425,55 @@ export async function upsertCompetitorScan(env, payload) {
   const channels = Array.isArray(payload?.channels) ? payload.channels : [];
   const outliers = Array.isArray(payload?.outliers) ? payload.outliers : [];
 
+  const batchStmts = [];
+  let updatedChannels = 0;
   for (const ch of channels) {
     if (!ch?.handle) continue;
-    await addCompetitor(env, brandSlug, ch.handle, {
-      channel_id: ch.channel_id || "",
-      channel_title: ch.channel_title || "",
-      subscribers: ch.subscribers || 0,
-      median_views: ch.median_views || 0,
-    });
+    const parsed = parseCompetitorInput(ch.handle, ch.platform || "");
+    if (!parsed.handle) continue;
+    batchStmts.push(
+      env.DB.prepare(
+        `INSERT INTO competitors (brand_slug, platform, handle, channel_id, channel_title, subscribers, median_views, status, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', datetime('now'))
+         ON CONFLICT(brand_slug, platform, handle) DO UPDATE SET
+           channel_id = CASE WHEN excluded.channel_id != '' THEN excluded.channel_id ELSE competitors.channel_id END,
+           channel_title = CASE WHEN excluded.channel_title != '' THEN excluded.channel_title ELSE competitors.channel_title END,
+           subscribers = CASE WHEN excluded.subscribers > 0 THEN excluded.subscribers ELSE competitors.subscribers END,
+           median_views = CASE WHEN excluded.median_views > 0 THEN excluded.median_views ELSE competitors.median_views END,
+           status = 'active',
+           updated_at = datetime('now')`
+      ).bind(
+        brandSlug,
+        parsed.platform,
+        parsed.handle,
+        String(ch.channel_id || ""),
+        String(ch.channel_title || ""),
+        Math.max(0, Number(ch.subscribers) || 0),
+        Math.max(0, Number(ch.median_views) || 0)
+      )
+    );
+    updatedChannels += 1;
   }
 
   let savedOutliers = 0;
   for (const o of outliers) {
     const vid = String(o?.video_id || "").trim();
     if (!vid) continue;
-    await env.DB.prepare(
-      `INSERT INTO competitor_outliers (
-         brand_slug, platform, handle, video_id, title, url, published_at,
-         duration_sec, views, likes, comments, median_views, outlier_score, analysis_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
-         views = excluded.views,
-         likes = excluded.likes,
-         comments = excluded.comments,
-         median_views = excluded.median_views,
-         outlier_score = excluded.outlier_score,
-         analysis_json = CASE WHEN excluded.analysis_json != '{}' THEN excluded.analysis_json ELSE competitor_outliers.analysis_json END,
-         updated_at = datetime('now')`
-    )
-      .bind(
+    batchStmts.push(
+      env.DB.prepare(
+        `INSERT INTO competitor_outliers (
+           brand_slug, platform, handle, video_id, title, url, published_at,
+           duration_sec, views, likes, comments, median_views, outlier_score, analysis_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
+           views = excluded.views,
+           likes = excluded.likes,
+           comments = excluded.comments,
+           median_views = excluded.median_views,
+           outlier_score = excluded.outlier_score,
+           analysis_json = CASE WHEN excluded.analysis_json != '{}' THEN excluded.analysis_json ELSE competitor_outliers.analysis_json END,
+           updated_at = datetime('now')`
+      ).bind(
         brandSlug,
         String(o.platform || "youtube"),
         normalizeHandle(o.handle || ""),
@@ -469,11 +489,15 @@ export async function upsertCompetitorScan(env, payload) {
         Number(o.outlier_score) || 1.0,
         JSON.stringify(o.analysis || {})
       )
-      .run();
+    );
     savedOutliers += 1;
   }
 
-  return { ok: true, brand_slug: brandSlug, updated_channels: channels.length, saved_outliers: savedOutliers };
+  for (let i = 0; i < batchStmts.length; i += 40) {
+    await env.DB.batch(batchStmts.slice(i, i + 40));
+  }
+
+  return { ok: true, brand_slug: brandSlug, updated_channels: updatedChannels, saved_outliers: savedOutliers };
 }
 
 export async function getTopCompetitorOutliers(env, brandSlug, limit = 8) {
@@ -740,15 +764,18 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
   }
 
   if (action === "comp_scan" || action === "comp_discover") {
+    const mode = action === "comp_scan" ? "sync_competitors" : "discover_competitors";
+    const msgKey = action === "comp_scan" ? "comp_scan_started" : "comp_discover_started";
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: action === "comp_scan" ? "🔍 Сканирую конкурентов..." : "🔭 Ищу конкурентов...",
+    });
     if (action === "comp_scan") {
       await Promise.all([
         scanTelegramCompetitors(env, active).catch(() => null),
         scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
       ]);
     }
-    const mode = action === "comp_scan" ? "sync_competitors" : "discover_competitors";
-    const msgKey = action === "comp_scan" ? "comp_scan_started" : "comp_discover_started";
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
       topic: mode,

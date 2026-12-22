@@ -139,6 +139,13 @@ function formatSlotTag(platform, format) {
   return `${p.icon} ${p.short} ${f}`;
 }
 
+function makeSlotId() {
+  const raw = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`.slice(0, 12);
+  return `cal_${raw}`;
+}
+
 function trimShort(str, maxLen = 40) {
   const s = String(str || "").replace(/\s+/g, " ").trim();
   if (s.length <= maxLen) return s;
@@ -318,7 +325,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       mBody = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
       mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
     }
-    const slotId = `cal_${makeJobId().slice(-10)}m`;
+    const slotId = makeSlotId();
     await env.DB.prepare(
       `INSERT OR IGNORE INTO calendar_slots
         (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, reminder_sent, source, template_key)
@@ -444,7 +451,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
           (item.platform === "tiktok" && o.platform === "tiktok" && (o.format === "video" || o.format === "carousel"))
       );
       if (alreadyCovered) continue;
-      const slotId = `cal_${ymd.replace(/-/g, "").slice(2)}${item.id.slice(0, 6)}${Math.random().toString(36).slice(2, 5)}`;
+      const slotId = makeSlotId();
       batchStmts.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO calendar_slots
@@ -1477,13 +1484,17 @@ export async function runCalendarReminders(env) {
         "→ Открой канал → прикрепи видео + подпись (без сжатия при желании)",
         "→ Опубликуй → проверь обложку в ленте",
       ],
+      "threads/text": [
+        "→ Открой Threads → «+» → вставь текст (до 500 символов, без лишних ссылок)",
+        "→ Опубликуй → ответь 1-м комментарием с вопросом для вовлечения",
+      ],
     };
     const steps = checklistMap[`${s.platform}/${s.format}`];
     if (steps && steps.length) {
       lines.push("", `<b>🧭 Чек-лист перед публикацией:</b>`, ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
     }
 
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    const sendRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: String(env.TELEGRAM_CHAT_ID),
       text: lines.join("\n"),
       parse_mode: "HTML",
@@ -1501,9 +1512,11 @@ export async function runCalendarReminders(env) {
       },
     });
 
-    await env.DB.prepare(
-      `UPDATE calendar_slots SET reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-    ).bind(s.slot_id).run();
+    if (sendRes?.ok && sendRes?.result?.message_id) {
+      await env.DB.prepare(
+        `UPDATE calendar_slots SET reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+      ).bind(s.slot_id).run();
+    }
   }
 }
 
@@ -1860,7 +1873,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
         }
         actualSchedUtc = candUtc;
-        const slotId = `cal_${makeJobId().slice(-9)}${step.platform.slice(0, 2)}`;
+        const slotId = makeSlotId();
         await env.DB.prepare(
           `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source)
            VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread')`
@@ -1922,7 +1935,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ).bind(jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "", emptySlot.slot_id).run();
         return { skipped: false, slotId: emptySlot.slot_id, schedUtc: emptySlot.scheduled_utc };
       }
-      const sid = `cal_${makeJobId().slice(-9)}${plat.slice(0, 2)}`;
+      const sid = makeSlotId();
       await env.DB.prepare(
         `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, source)
          VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, 'spread')`
@@ -2173,7 +2186,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const todayYmd = getKyivParts(new Date()).ymd;
       const ymd = addDaysYmd(todayYmd, Number(offsetStr || 0));
       const schedUtc = kyivYmdTimeToUtcIso(ymd, hhmm);
-      const slotId = `cal_${makeJobId().slice(-10)}m`;
+      const slotId = makeSlotId();
       await env.DB.prepare(
         `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, source)
          VALUES (?, ?, ?, ?, ?, 'empty', 'manual')`

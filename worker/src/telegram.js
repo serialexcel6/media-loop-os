@@ -106,11 +106,55 @@ export function parseJsonBlock(rawText) {
   return JSON.parse(text);
 }
 
+export function getKyivDateParts(dateObj = new Date()) {
+  const fmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Kyiv",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    weekday: "short",
+    hour12: false,
+  });
+  const map = {};
+  for (const p of fmt.formatToParts(dateObj)) {
+    map[p.type] = p.value;
+  }
+  const hh = map.hour === "24" ? "00" : map.hour;
+  const dowJsMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return {
+    ymd: `${map.year}-${map.month}-${map.day}`,
+    hhmm: `${hh}:${map.minute}`,
+    year: Number(map.year),
+    dow: dowJsMap[map.weekday] ?? 1,
+  };
+}
+
+export function kyivLocalToUtcIso(ymd, hhmm) {
+  const guess = new Date(`${ymd}T${hhmm}:00Z`);
+  if (Number.isNaN(guess.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Kyiv",
+    timeZoneName: "shortOffset",
+    hour: "2-digit",
+  }).formatToParts(guess);
+  const tzPart = parts.find((p) => p.type === "timeZoneName")?.value || "GMT+2";
+  const m = tzPart.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+  let offsetMin = 120;
+  if (m) {
+    const sign = m[1] === "-" ? -1 : 1;
+    offsetMin = sign * (Number(m[2]) * 60 + Number(m[3] || 0));
+  }
+  return new Date(guess.getTime() - offsetMin * 60_000).toISOString();
+}
+
 export function formatKyivFromIso(isoStr) {
   try {
     const d = new Date(isoStr);
-    const kyiv = new Date(d.getTime() + 2 * 3600 * 1000);
-    return kyiv.toISOString().slice(0, 16).replace("T", " ") + " (Киев)";
+    if (Number.isNaN(d.getTime())) return isoStr || "";
+    const p = getKyivDateParts(d);
+    return `${p.ymd} ${p.hhmm} (Киев)`;
   } catch {
     return isoStr || "";
   }

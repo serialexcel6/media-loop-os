@@ -9,6 +9,8 @@ import {
   dispatchWorkflow,
   escapeHtml,
   formatKyivFromIso,
+  getKyivDateParts,
+  kyivLocalToUtcIso,
   nowIso,
   sendText,
   tgApi,
@@ -176,10 +178,19 @@ export async function sendVaultTab(env, chatId, tab) {
   const isQueue = tab === "scheduled";
   const rows = await env.DB.prepare(
     isQueue
-      ? `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC LIMIT 10`
+      ? `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC`
       : `SELECT * FROM jobs WHERE status = 'vaulted' ORDER BY updated_at DESC LIMIT 10`
   ).all();
-  const list = rows?.results || [];
+  let list = rows?.results || [];
+  if (isQueue && list.length > 1) {
+    list = [...list].sort((a, b) => {
+      let ta = Number.POSITIVE_INFINITY;
+      let tb = Number.POSITIVE_INFINITY;
+      try { const ma = JSON.parse(a.video_meta_json || "{}"); if (ma.scheduled_utc) ta = Date.parse(ma.scheduled_utc) || ta; } catch {}
+      try { const mb = JSON.parse(b.video_meta_json || "{}"); if (mb.scheduled_utc) tb = Date.parse(mb.scheduled_utc) || tb; } catch {}
+      return ta - tb;
+    }).slice(0, 10);
+  }
   if (!list.length) {
     await sendText(
       token,
@@ -337,9 +348,15 @@ async function sendManualPublishReminder(env, j, meta, manualTargets) {
 
 export async function runScheduledPublications(env) {
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC LIMIT 10`
+    `SELECT * FROM jobs WHERE status = 'scheduled'`
   ).all();
-  const list = rows?.results || [];
+  const list = (rows?.results || []).sort((a, b) => {
+    let ta = Number.POSITIVE_INFINITY;
+    let tb = Number.POSITIVE_INFINITY;
+    try { const ma = JSON.parse(a.video_meta_json || "{}"); if (ma.scheduled_utc) ta = Date.parse(ma.scheduled_utc) || ta; } catch {}
+    try { const mb = JSON.parse(b.video_meta_json || "{}"); if (mb.scheduled_utc) tb = Date.parse(mb.scheduled_utc) || tb; } catch {}
+    return ta - tb;
+  });
   if (!list.length) return;
 
   const ytMode = await getYoutubePrivacy(env);
@@ -422,14 +439,14 @@ export async function handleScheduleCommand(env, chatId, trimmed) {
     await sendText(token, chatId, `Задача ${targetJobId} не найдена.`);
     return;
   }
-  const utcMs = Date.parse(`${dateStr}T${timeStr}:00+02:00`);
-  if (Number.isNaN(utcMs)) {
+  const utcIso = kyivLocalToUtcIso(dateStr, timeStr);
+  if (!utcIso) {
     await sendText(token, chatId, "Неверный формат даты/времени.");
     return;
   }
   let meta = {};
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
-  meta.scheduled_utc = new Date(utcMs).toISOString();
+  meta.scheduled_utc = utcIso;
   delete meta.manual_reminder_sent;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
@@ -450,9 +467,9 @@ export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
   const targetJobId = String(row?.value || "").trim();
   if (!targetJobId) return false;
 
-  const nowKyiv = new Date(Date.now() + 2 * 3600 * 1000);
-  const curYear = nowKyiv.getUTCFullYear();
-  const todayStr = nowKyiv.toISOString().slice(0, 10);
+  const nowKyivParts = getKyivDateParts(new Date());
+  const curYear = nowKyivParts.year;
+  const todayStr = nowKyivParts.ymd;
 
   let dateStr = "";
   let timeStr = "";
@@ -476,8 +493,8 @@ export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
     return false;
   }
 
-  const utcMs = Date.parse(`${dateStr}T${timeStr}:00+02:00`);
-  if (Number.isNaN(utcMs)) return false;
+  const utcIso = kyivLocalToUtcIso(dateStr, timeStr);
+  if (!utcIso) return false;
 
   const job = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
   await env.DB.prepare(`DELETE FROM settings WHERE key = 'pending_schedule_job'`).run();
@@ -487,7 +504,7 @@ export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
   }
   let meta = {};
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
-  meta.scheduled_utc = new Date(utcMs).toISOString();
+  meta.scheduled_utc = utcIso;
   delete meta.manual_reminder_sent;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`

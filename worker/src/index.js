@@ -174,7 +174,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
     "<b>📡 Режимы публикаций:</b>",
     `• 📺 YT: <code>${modes.youtube === "manual" ? "вручную" : modes.youtube}</code> · 🎵 TT: <code>${modes.tiktok === "manual" ? "вручную" : "черновики"}</code>`,
     `• 📸 IG: <code>${fmtM(modes.instagram)}</code> · 💬 TG: <code>${fmtM(modes.telegram)}</code>`,
-    `• 𝕏 X: <code>${fmtM(modes.x)}</code>`,
+    `• 🧵 TH: <code>${fmtM(modes.threads)}</code> · 𝕏 X: <code>${fmtM(modes.x)}</code>`,
   ].join("\n");
 
   const method = editMsgId ? "editMessageText" : "sendMessage";
@@ -738,7 +738,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.7.0" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.7.1" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -1008,6 +1008,79 @@ export default {
   },
 
   async scheduled(event, env) {
+    const cron = String(event?.cron || "");
+
+    // Phase 1 (04:30 UTC): Heavy Layer-1 analytics + competitor sync isolated under 50-subrequest Free Plan cap
+    if (cron === "30 4 * * *") {
+      const active = await getActiveBrand(env);
+      if (new Date().getUTCDate() % 2 === 1) {
+        await dispatchWorkflow(env, RENDER_WORKFLOW, {
+          brand: active,
+          topic: "weekly_strategy_cron",
+          voice: "Algenib",
+          job_id: makeJobId(),
+          mode: "weekly_strategy",
+          tier: "t4",
+        }).catch(() => {});
+      }
+      await Promise.all([
+        syncTelegramAnalytics(env, active).catch(() => null),
+        syncInstagramAnalytics(env, active).catch(() => null),
+        syncThreadsAnalytics(env, active).catch(() => null),
+        syncXAnalytics(env, active).catch(() => null),
+        scanTelegramCompetitors(env, active).catch(() => null),
+        scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
+      ]);
+      await dispatchWorkflow(env, RENDER_WORKFLOW, {
+        brand: active,
+        topic: "sync_analytics_cron",
+        voice: env.DEFAULT_VOICE || "Algenib",
+        job_id: `cron_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+        mode: "sync_analytics",
+        tier: "t4",
+      }).catch(() => {});
+      return;
+    }
+
+    // Phase 2 (05:00 UTC): Weekly Playbook/Adaptive Timing + Morning Page using fresh D1 data
+    if (cron === "0 5 * * *") {
+      const active = await getActiveBrand(env);
+      if (new Date().getUTCDay() === 1) {
+        await runWeeklyAdaptiveTiming(env, active).catch(() => null);
+        await runWeeklyPlaybookUpdate(env, active).catch(() => null);
+      }
+      const trendScout = await runMorningTrendScout(env, active).catch(() => null);
+      const summary = await buildMorningPage(env, trendScout);
+      const today = new Date().toISOString().slice(0, 10);
+      await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
+        .bind(today, summary)
+        .run();
+      const chatId = String(env.TELEGRAM_CHAT_ID);
+      const lang = await getUiLang(env);
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: summary,
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
+              { text: "📅 Календарь", callback_data: "cal_view:today" },
+            ],
+            [
+              { text: "💡 Банк идей", callback_data: "open_ideas:list" },
+              { text: "📡 3 питча", callback_data: "discover_signals:3" },
+            ],
+            [
+              { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
+            ],
+          ],
+        },
+      });
+      return;
+    }
+
+    // Every 5 minutes (*/5 * * * *): Vault scheduled publications + Calendar reminders
     try {
       await runScheduledPublications(env);
     } catch (err) {
@@ -1018,71 +1091,5 @@ export default {
     } catch (err) {
       console.error("[cron] runCalendarReminders error:", String(err));
     }
-    if (!event?.cron || event.cron !== "0 5 * * *") {
-      return;
-    }
-    const active = await getActiveBrand(env);
-    // Every 48 hours (odd UTC days: 1, 3, 5, 7...) Multi-Agent AI Council debate & audit
-    if (new Date().getUTCDate() % 2 === 1) {
-      await dispatchWorkflow(env, RENDER_WORKFLOW, {
-        brand: active,
-        topic: "weekly_strategy_cron",
-        voice: "Algenib",
-        job_id: makeJobId(),
-        mode: "weekly_strategy",
-        tier: "t4",
-      });
-    }
-    // Daily automated Layer-1 analytics sync (Telegram + Instagram + Threads + X + YouTube + TikTok + Inbox)
-    await Promise.all([
-      syncTelegramAnalytics(env, active).catch(() => null),
-      syncInstagramAnalytics(env, active).catch(() => null),
-      syncThreadsAnalytics(env, active).catch(() => null),
-      syncXAnalytics(env, active).catch(() => null),
-      scanTelegramCompetitors(env, active).catch(() => null),
-      scanThreadsTrendsAndCompetitors(env, active).catch(() => null),
-    ]);
-    await dispatchWorkflow(env, RENDER_WORKFLOW, {
-      brand: active,
-      topic: "sync_analytics_cron",
-      voice: env.DEFAULT_VOICE || "Algenib",
-      job_id: `cron_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
-      mode: "sync_analytics",
-      tier: "t4",
-    }).catch(() => {});
-
-    // Monday morning (UTC day 1): autonomous weekly Adaptive Timing check with guardrails
-    if (new Date().getUTCDay() === 1) {
-      await runWeeklyAdaptiveTiming(env, active).catch(() => null);
-      await runWeeklyPlaybookUpdate(env, active).catch(() => null);
-    }
-    const trendScout = await runMorningTrendScout(env, active).catch(() => null);
-    const summary = await buildMorningPage(env, trendScout);
-    const today = new Date().toISOString().slice(0, 10);
-    await env.DB.prepare(`INSERT INTO morning_pages (digest_date, summary_text) VALUES (?, ?)`)
-      .bind(today, summary)
-      .run();
-    const chatId = String(env.TELEGRAM_CHAT_ID);
-    const lang = await getUiLang(env);
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: summary,
-      parse_mode: "HTML",
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
-            { text: "📅 Календарь", callback_data: "cal_view:today" },
-          ],
-          [
-            { text: "💡 Банк идей", callback_data: "open_ideas:list" },
-            { text: "📡 3 питча", callback_data: "discover_signals:3" },
-          ],
-          [
-            { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
-          ],
-        ],
-      },
-    });
   },
 };
