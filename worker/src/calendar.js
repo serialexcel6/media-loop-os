@@ -117,6 +117,38 @@ function needsManualVisual(platform, format) {
 let _calTableReady = false;
 const _lastSyncTs = new Map();
 
+export function sanitizeTelegramHtml(raw) {
+  let txt = String(raw || "").trim();
+  if (!txt) return "";
+  // Safety net: convert accidental Markdown bold to HTML bold
+  txt = txt.replace(/\*\*([^\n*]+?)\*\*/g, "<b>$1</b>");
+  // Escape all HTML entities first, then restore only paired safe Telegram tags
+  txt = txt.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  txt = txt.replace(/&lt;blockquote&gt;([\s\S]*?)&lt;\/blockquote&gt;/gi, "<blockquote>$1</blockquote>");
+  txt = txt.replace(/&lt;b&gt;([\s\S]*?)&lt;\/b&gt;/gi, "<b>$1</b>");
+  txt = txt.replace(/&lt;i&gt;([\s\S]*?)&lt;\/i&gt;/gi, "<i>$1</i>");
+  return txt;
+}
+
+async function publishTelegramChannelPost(env, tgChatId, rawText) {
+  const htmlText = sanitizeTelegramHtml(rawText);
+  let res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: String(tgChatId),
+    text: htmlText,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  });
+  if (!res?.ok && /parse entities|can't parse/i.test(String(res?.description || ""))) {
+    const plain = String(rawText || "").replace(/<\/?(?:b|i|blockquote)>/gi, "").trim();
+    res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: String(tgChatId),
+      text: plain,
+      disable_web_page_preview: true,
+    });
+  }
+  return res;
+}
+
 function clampXText(raw, maxLen = 268) {
   const txt = String(raw || "").trim();
   if (txt.length <= maxLen) return txt;
@@ -1079,7 +1111,12 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 
   const formatSpecs = {
     "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang}. STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
-    "telegram/post": `Write a high-signal Telegram channel post in ${lang}. Strong first sentence (works as push notification preview), 3-4 crisp short paragraphs with clear takeaways, closing question for comments. No fluff.`,
+    "telegram/post": `Write an editorial, visually clean Telegram channel post in ${lang} using ONLY safe Telegram HTML tags (<b>, <i>, <blockquote>) sparingly and organically:
+1) Line 1: a sharp bold headline/thesis wrapped in <b>...</b> (also works as a push-notification preview, max 90 chars).
+2) 2-3 airy short paragraphs (2-3 sentences each) with at most 1-2 short key phrases highlighted in <b> or <i> (never bold whole paragraphs, no emoji clutter, no bullet lists unless truly needed).
+3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest psychological insight, law, or aphorism of the post (1-2 sentences).
+4) Final line: a short, natural closing question in <i>...</i> to invite comments.
+Keep it refined, understated, and human — never spammy or over-formatted.`,
     "threads/text": `Write ONE conversational, reply-provoking Threads post in ${lang}. STRICTLY <= 460 characters total including spaces and line breaks (hard limit 500). Strong opening hook, crisp relatable insight, closing question that sparks discussion. No hashtag spam, no links.`,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write a 3-frame Instagram Stories sequence in ${lang}: Frame 1 (hook/question), Frame 2 (core insight), Frame 3 (interactive poll/reaction CTA). Format clearly as "1️⃣ ... 2️⃣ ... 3️⃣ ...".`,
@@ -1304,7 +1341,11 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
   if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
   if (s.drive_url) lines.push(`📂 <a href="${escapeHtml(s.drive_url)}">Открыть файл на Google Диске</a>`);
   if (s.body_text) {
-    lines.push("", `<b>Текст / сценарий (тап — скопировать):</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+    if (s.platform === "telegram" && s.format === "post") {
+      lines.push("", `<b>Превью поста в Telegram:</b>`, sanitizeTelegramHtml(s.body_text.slice(0, 1800)));
+    } else {
+      lines.push("", `<b>Текст / сценарий (тап — скопировать):</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+    }
   }
   if (s.extra_text) {
     lines.push("", `<b>Подпись / описание / 1-й ответ:</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
@@ -1433,11 +1474,7 @@ export async function runCalendarReminders(env) {
         ).bind(s.slot_id).run();
         if (!(claim?.meta?.changes > 0)) continue;
 
-        const postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-          chat_id: String(tgCfg.chat_id),
-          text: s.body_text,
-          disable_web_page_preview: true,
-        });
+        const postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text);
         if (postRes?.ok) {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
@@ -2176,15 +2213,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         await sendText(token, chatId, "⚠️ TG-канал не привязан (/set_tg_channel @канал).");
         return true;
       }
-      const res = await tgApi(token, "sendMessage", {
-        chat_id: String(tgCfg.chat_id),
-        text: s.body_text,
-        disable_web_page_preview: true,
-      });
+      const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text);
       if (res?.ok) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
         ).bind(s.slot_id).run();
+        if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
         await sendText(token, chatId, `✅ Опубликовано в 💬 Telegram: ${s.title || s.slot_id}`);
       } else {
         await env.DB.prepare(
