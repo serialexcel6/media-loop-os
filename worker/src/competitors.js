@@ -8,7 +8,7 @@ import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgA
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getUiLang, t } from "./i18n.js";
 
-const COMP_PLAT_ICONS = { youtube: "📺", telegram: "💬", threads: "🧵", tiktok: "🎵", instagram: "📸" };
+const COMP_PLAT_ICONS = { youtube: "📺", tiktok: "🎵", instagram: "📸", telegram: "💬", threads: "🧵", x: "𝕏" };
 
 const COMP_GEMINI_ATTEMPTS = [
   { model: "gemini-flash-latest", timeoutMs: 11000 },
@@ -21,10 +21,15 @@ function parseCompetitorInput(raw, explicitPlatform = "") {
   let platform = String(explicitPlatform || "").trim().toLowerCase();
   if (!s) return { platform: platform || "youtube", handle: "" };
 
-  const prefMatch = s.match(/^(tg|telegram|th|threads|yt|youtube):\s*(.+)$/i);
+  const prefMatch = s.match(/^(tg|telegram|th|threads|yt|youtube|tt|tiktok|ig|instagram|x|twitter):\s*(.+)$/i);
   if (prefMatch) {
     const p = prefMatch[1].toLowerCase();
-    platform = p.startsWith("tg") || p === "telegram" ? "telegram" : (p.startsWith("th") ? "threads" : "youtube");
+    if (p === "tg" || p === "telegram") platform = "telegram";
+    else if (p === "th" || p === "threads") platform = "threads";
+    else if (p === "tt" || p === "tiktok") platform = "tiktok";
+    else if (p === "ig" || p === "instagram") platform = "instagram";
+    else if (p === "x" || p === "twitter") platform = "x";
+    else platform = "youtube";
     s = prefMatch[2].trim();
   } else if (/^https?:\/\/(www\.)?(t\.me|telegram\.me)\//i.test(s)) {
     platform = "telegram";
@@ -32,6 +37,15 @@ function parseCompetitorInput(raw, explicitPlatform = "") {
   } else if (/^https?:\/\/(www\.)?threads\.(net|com)\//i.test(s)) {
     platform = "threads";
     s = s.replace(/^https?:\/\/(www\.)?threads\.(net|com)\//i, "").split(/[/?#]/)[0].trim();
+  } else if (/^https?:\/\/(www\.)?tiktok\.com\//i.test(s)) {
+    platform = "tiktok";
+    s = s.replace(/^https?:\/\/(www\.)?tiktok\.com\//i, "").split(/[/?#]/)[0].trim();
+  } else if (/^https?:\/\/(www\.)?instagram\.com\//i.test(s)) {
+    platform = "instagram";
+    s = s.replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").split(/[/?#]/)[0].trim();
+  } else if (/^https?:\/\/(www\.)?(x\.com|twitter\.com)\//i.test(s)) {
+    platform = "x";
+    s = s.replace(/^https?:\/\/(www\.)?(x\.com|twitter\.com)\//i, "").split(/[/?#]/)[0].trim();
   } else if (/^https?:\/\/(www\.)?youtube\.com\//i.test(s)) {
     platform = "youtube";
     s = s.replace(/^https?:\/\/(www\.)?youtube\.com\//i, "").split(/[/?#]/)[0].trim();
@@ -219,26 +233,37 @@ export async function scanTelegramCompetitors(env, brandSlug) {
 
 export async function scanThreadsTrendsAndCompetitors(env, brandSlug) {
   const apiKey = env.GEMINI_API_KEY;
-  if (!apiKey) return { ok: false, outliers: 0 };
+  if (!apiKey) return { ok: false, outliers: 0, by_platform: {} };
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile?.language || "uk";
   const niche = String(profile?.config?.niche || profile?.config?.description || profile?.design_md || "").slice(0, 500);
-  const thComps = (await listCompetitors(env, brandSlug)).filter((c) => c.platform === "threads").map((c) => c.handle);
+  const allComps = await listCompetitors(env, brandSlug);
+  const trackedByPlat = (p) => allComps.filter((c) => c.platform === p).map((c) => c.handle).join(", ");
   const today = new Date().toISOString().slice(0, 10);
 
-  const prompt = `Use Google Search to find 3 currently viral or high-discussion public Threads topics, hooks, or debates (${today}) relevant to this brand's niche (${lang}):
+  const prompt = `Use Google Search to scan CURRENT (${today}) viral breakouts, small-creator spikes, and high-retention hook techniques across 4 social platforms for this brand's niche (${lang}):
 Niche: ${niche || "Intellectual psychology, boundaries, human behavior"}
-${thComps.length ? `Tracked Threads accounts to check too: ${thComps.join(", ")}` : ""}
+Tracked handles (check if relevant):
+- TikTok: ${trackedByPlat("tiktok") || "(discover rising small creators)"}
+- Instagram Reels: ${trackedByPlat("instagram") || "(discover rising small creators)"}
+- Threads: ${trackedByPlat("threads") || "(discover viral debates & hooks)"}
+- X: ${trackedByPlat("x") || "(discover viral threads & sharp takes)"}
+
+Find 2 strong, concrete examples per platform (8 total) focusing on:
+1) What topic/angle broke out (especially from small/mid creators)
+2) The exact psychological hook or storytelling technique used
+3) How to adapt it originally for our brand
 
 Return ONLY valid JSON (no markdown fences):
 {
-  "trends": [
+  "items": [
     {
-      "handle": "@threads_trend_or_author",
-      "title": "Concise hook/topic in ${lang} (6-12 words)",
-      "hook_pattern": "Why this angle triggers replies (short Russian phrase)",
+      "platform": "tiktok" | "instagram" | "threads" | "x",
+      "handle": "@creator_or_trend",
+      "title": "Concise topic/hook in ${lang} (6-12 words)",
+      "hook_pattern": "Exact hook/retention technique used (short Russian phrase)",
       "adaptation_angle": "How to adapt originally for our brand (short Russian phrase)",
-      "url": "https://www.threads.net/... or empty string"
+      "url": "https://... or empty string"
     }
   ]
 }`;
@@ -246,7 +271,7 @@ Return ONLY valid JSON (no markdown fences):
   let parsed = null;
   for (const att of COMP_GEMINI_ATTEMPTS) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), att.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), att.timeoutMs + 4000);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const resp = await fetch(url, {
@@ -255,7 +280,7 @@ Return ONLY valid JSON (no markdown fences):
         signal: controller.signal,
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 900 },
+          generationConfig: { temperature: 0.7, maxOutputTokens: 1600 },
           tools: [{ google_search: {} }],
         }),
       });
@@ -273,20 +298,25 @@ Return ONLY valid JSON (no markdown fences):
     }
   }
 
-  const trends = Array.isArray(parsed?.trends) ? parsed.trends.slice(0, 3) : [];
+  const allowedPlats = new Set(["tiktok", "instagram", "threads", "x"]);
+  const items = Array.isArray(parsed?.items) ? parsed.items.slice(0, 8) : [];
   let saved = 0;
-  for (let i = 0; i < trends.length; i++) {
-    const tr = trends[i];
+  const byPlat = { tiktok: 0, instagram: 0, threads: 0, x: 0 };
+
+  for (let i = 0; i < items.length; i++) {
+    const tr = items[i];
+    const plat = String(tr?.platform || "").trim().toLowerCase();
+    if (!allowedPlats.has(plat)) continue;
     const title = String(tr?.title || "").trim();
     if (!title) continue;
-    const handle = normalizeHandle(tr?.handle || "@threads_radar") || "@threads_radar";
-    const vid = `thtrend_${today.replace(/-/g, "")}_${i + 1}`;
+    const handle = normalizeHandle(tr?.handle || `@${plat}_radar`) || `@${plat}_radar`;
+    const vid = `radar_${plat}_${today.replace(/-/g, "")}_${i + 1}`;
     const urlStr = /^https?:\/\//i.test(String(tr?.url || "").trim()) ? String(tr.url).trim() : "";
     await env.DB.prepare(
       `INSERT INTO competitor_outliers (
          brand_slug, platform, handle, video_id, title, url, published_at,
          duration_sec, views, likes, comments, median_views, outlier_score, analysis_json, updated_at
-       ) VALUES (?, 'threads', ?, ?, ?, ?, datetime('now'), 0, 1000, 0, 0, 400, 2.5, ?, datetime('now'))
+       ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 0, 1000, 0, 0, 400, 2.5, ?, datetime('now'))
        ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
          title = excluded.title,
          url = excluded.url,
@@ -294,18 +324,20 @@ Return ONLY valid JSON (no markdown fences):
          updated_at = datetime('now')`
     ).bind(
       brandSlug,
+      plat,
       handle,
       vid,
       title.slice(0, 220),
       urlStr.slice(0, 300),
       JSON.stringify({
-        hook_pattern: String(tr?.hook_pattern || "").slice(0, 160),
-        adaptation_angle: String(tr?.adaptation_angle || "").slice(0, 160),
+        hook_pattern: String(tr?.hook_pattern || "").slice(0, 180),
+        adaptation_angle: String(tr?.adaptation_angle || "").slice(0, 180),
       })
     ).run();
     saved += 1;
+    byPlat[plat] = (byPlat[plat] || 0) + 1;
   }
-  return { ok: true, outliers: saved };
+  return { ok: true, outliers: saved, by_platform: byPlat };
 }
 
 export async function upsertCompetitorScan(env, payload) {
@@ -400,7 +432,7 @@ export async function getCompetitorInsightsForPrompt(env, brandSlug) {
 export async function buildCompetitorsDashboard(env, brandSlug, lang) {
   const profile = await getBrandProfile(env, brandSlug);
   const comps = await listCompetitors(env, profile.slug);
-  const outliers = await getTopCompetitorOutliers(env, profile.slug, 5);
+  const outliers = await getTopCompetitorOutliers(env, profile.slug, 8);
 
   if (!comps.length) {
     return {
@@ -489,7 +521,7 @@ export async function handleCompetitorsCommand(env, chatId) {
       inline_keyboard: [
         [
           { text: t(lang, "btn_scan_comp"), callback_data: "comp_scan:run" },
-          { text: "🧵 Радар TG + TH", callback_data: "comp_social_scan:run" },
+          { text: "🌐 Радар 6 соцсетей", callback_data: "comp_social_scan:run" },
         ],
         [
           { text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" },
@@ -566,7 +598,7 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `${t(lang, "comp_usage")}\n\n<i>Примеры для всех площадок:</i>\n• YouTube: <code>/add_comp @channel</code>\n• Telegram: <code>/add_comp https://t.me/channel</code>\n• Threads: <code>/add_comp th:@account</code>`,
+      text: `${t(lang, "comp_usage")}\n\n<i>Примеры для всех площадок:</i>\n• YouTube: <code>/add_comp @channel</code>\n• TikTok: <code>/add_comp tt:@account</code>\n• Instagram: <code>/add_comp ig:@account</code>\n• Telegram: <code>/add_comp https://t.me/channel</code>\n• Threads: <code>/add_comp th:@account</code>\n• X: <code>/add_comp x:@account</code>`,
       parse_mode: "HTML",
     });
     return true;
@@ -592,16 +624,24 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
   }
 
   if (action === "comp_social_scan") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Сканирую TG и тренды Threads..." });
-    const [tgRes, thRes] = await Promise.all([
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🌐 Сканирую все соцсети..." });
+    const [tgRes, radarRes] = await Promise.all([
       scanTelegramCompetitors(env, active).catch(() => ({ scanned: 0, outliers: 0 })),
-      scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0 })),
+      scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {} })),
     ]);
-    await sendText(
-      token,
-      chatId,
-      `✅ Радар TG + Threads завершён:\n• 💬 Telegram-каналов проверено: ${tgRes.scanned || 0} (прорывов: ${tgRes.outliers || 0})\n• 🧵 Трендов Threads сохранено: ${thRes.outliers || 0}\n\nНовые прорывы сразу попали в базу обучения Календаря и Playbook.`
-    );
+    const bp = radarRes.by_platform || {};
+    await tgApi(token, "sendMessage", {
+      chat_id: chatId,
+      parse_mode: "HTML",
+      text: [
+        "✅ <b>Мультиплатформенный радар прорывов завершён:</b>",
+        `• 💬 Telegram: проверено каналов ${tgRes.scanned || 0}, прорывов: ${tgRes.outliers || 0}`,
+        `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
+        `• 🧵 Threads: ${bp.threads || 0} · 𝕏 X: ${bp.x || 0}`,
+        "",
+        "<i>Все темы, хуки и приёмы сохранены в базу прорывов и сразу участвуют в Playbook и Календаре. Для точного скана YouTube нажми «🔄 Сканировать».</i>",
+      ].join("\n"),
+    });
     return true;
   }
 
