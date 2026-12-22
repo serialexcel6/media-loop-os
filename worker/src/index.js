@@ -101,7 +101,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.9.2";
+const OS_VERSION = "5.9.3";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -209,10 +209,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
           { text: "🧹 Очистить", callback_data: "sys_open:clean_pitches" },
         ],
         [
-          { text: "🎵 TikTok OAuth", callback_data: "sys_open:tiktok" },
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
-        ],
-        [
           { text: t(lang, "sys_btn_hide"), callback_data: "sys_open:hide" },
         ],
       ],
@@ -688,6 +685,23 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       await sendTrashList(env, chatId);
     } else if (jobId === "lang") {
       await handleLangCommand(env, chatId, "/lang");
+    } else if (jobId === "tg_channel_help") {
+      const active = await getActiveBrand(env);
+      const tgCfg = await getTelegramChannelConfig(env, active).catch(() => null);
+      const curCh = tgCfg?.chat_id ? (tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id) : "не привязан";
+      await sendText(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        [
+          `📢 Привязка Telegram-канала (бренд: ${active})`,
+          `Сейчас: ${curCh}`,
+          "",
+          "1. Добавь этого бота администратором в свой канал (с правом публикации сообщений).",
+          "2. Отправь сюда команду:",
+          "/set_tg_channel @твой_канал",
+          "(или числовой ID канала: /set_tg_channel -1001234567890)",
+        ].join("\n")
+      );
     } else if (jobId === "backup") {
       const active = await getActiveBrand(env);
       await dispatchWorkflow(env, RENDER_WORKFLOW, {

@@ -9,7 +9,7 @@ import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js"
 import { getInstagramConfig } from "./instagram.js";
 import { getThreadsConfig } from "./threads.js";
 import { getTavilyMonthlyUsage } from "./tavily.js";
-import { getTikTokAccount } from "./tiktok.js";
+import { getTikTokAccount, getWorkerBaseUrl } from "./tiktok.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
@@ -392,17 +392,23 @@ export async function handleTtModeCommand(env, chatId, trimmed, editMsgId = null
     return;
   }
   const cur = await getTikTokPublishMode(env);
+  const active = await getActiveBrand(env);
+  const ttAcc = await getTikTokAccount(env, active).catch(() => null);
+  const ttAccLine = ttAcc?.access_token
+    ? `\nАккаунт: ${ttAcc.display_name || ttAcc.username || "подключён"} (OAuth активен)`
+    : "\nАккаунт: не подключён (нажми кнопку ниже)";
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
     ...(editMsgId ? { message_id: editMsgId } : {}),
-    text: `🎵 Режим публикации TikTok\nСейчас: ${formatTtModeLabel(cur)}\n\nВыбери режим:`,
+    text: `🎵 Режим публикации TikTok\nСейчас: ${formatTtModeLabel(cur)}${ttAccLine}\n\nВыбери режим:`,
     reply_markup: {
       inline_keyboard: [
         [
           { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
           { text: "🛑 Вручную", callback_data: "tt_mode_set:manual" },
         ],
+        [{ text: ttAcc?.access_token ? "🔑 TikTok OAuth (статус / переподкл.)" : "🔗 Подключить TikTok OAuth", callback_data: "sys_open:tiktok" }],
         [{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }],
       ],
     },
@@ -505,12 +511,14 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
   }
   const cur = await getPlatformPublishMode(env, platform);
   let extraLine = "";
+  const connectRows = [];
   if (platform === "telegram") {
     const active = await getActiveBrand(env);
     const tgCfg = await getTelegramChannelConfig(env, active);
     extraLine = tgCfg?.chat_id
       ? `\nКанал: ${tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id}`
       : "\nКанал: не привязан (/set_tg_channel @канал)";
+    connectRows.push([{ text: tgCfg?.chat_id ? "📢 Сменить Telegram-канал" : "📢 Привязать Telegram-канал", callback_data: "sys_open:tg_channel_help" }]);
   } else if (platform === "instagram") {
     const active = await getActiveBrand(env);
     const igCfg = await getInstagramConfig(env, active);
@@ -522,7 +530,9 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
     const thCfg = await getThreadsConfig(env, active);
     extraLine = thCfg?.access_token
       ? `\nАккаунт: ${thCfg.username ? `@${thCfg.username}` : "подключён (авто-продление 25д)"}`
-      : "\nАккаунт: не подключён (/auth/threads/start)";
+      : "\nАккаунт: не подключён";
+    const thUrl = `${getWorkerBaseUrl(env)}/auth/threads/start?brand=${encodeURIComponent(active)}`;
+    connectRows.push([{ text: thCfg?.access_token ? "🔄 Переподключить Threads OAuth" : "🔗 Подключить Threads OAuth", url: thUrl }]);
   }
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
@@ -535,6 +545,7 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
           { text: "🚀 Автопостинг", callback_data: `plat_mode_set:${platform}|auto` },
           { text: "🛑 Вручную", callback_data: `plat_mode_set:${platform}|manual` },
         ],
+        ...connectRows,
         [{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }],
       ],
     },
@@ -689,7 +700,7 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
       if (await markOnce(tc.key)) {
         alerts.push(
           daysLeft <= 0
-            ? `🔑 <b>${tc.name} токен истёк</b> — переподключи в ⚙ Система → Платформы.`
+            ? `🔑 <b>${tc.name} токен истёк</b> — переподключи в ⚙️ Система → 📡 Режим публикаций.`
             : `🔑 <b>${tc.name} токен истекает через ${daysLeft} дн.</b> — обнови заранее, чтобы не прервать автопубликацию.`
         );
       }

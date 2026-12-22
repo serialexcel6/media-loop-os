@@ -65,4 +65,8 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(pitchSrc.includes('action === "edit_menu"'));
   const ttSrc = fs.readFileSync(new URL("../src/tiktok.js", import.meta.url), "utf8");
   assert.ok(!ttSrc.includes("serial-excel-6e.workers.dev"));
+  const repSrc = fs.readFileSync(new URL("../src/reports.js", import.meta.url), "utf8");
+  assert.ok(repSrc.includes("sys_open:tiktok"));
+  assert.ok(repSrc.includes("sys_open:tg_channel_help"));
+  assert.ok(repSrc.includes("/auth/threads/start"));
 });
