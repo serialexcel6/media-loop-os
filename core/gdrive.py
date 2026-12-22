@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import http.client
 import json
 import os
 from pathlib import Path
 import random
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +48,42 @@ def make_project_folder_name(title: str, job_id: str) -> str:
     return f"{base} [{short_id}]"
 
 
+def _urlopen_read_with_retry(
+    req: urllib.request.Request,
+    *,
+    timeout: int = 60,
+    attempts: int = 4,
+) -> bytes:
+    """Executes urllib request with exponential backoff on transient socket/5xx/429 errors."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt >= attempts:
+                raise
+            last_exc = exc
+            delay = min(12.0, 1.5 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.5)
+            print(
+                f"[gdrive] HTTP {exc.code} on {req.full_url[:80]}, retrying in {delay:.1f}s ({attempt}/{attempts})",
+                flush=True,
+            )
+            time.sleep(delay)
+        except (urllib.error.URLError, ConnectionResetError, TimeoutError, http.client.HTTPException, OSError) as exc:
+            if attempt >= attempts:
+                raise
+            last_exc = exc
+            delay = min(12.0, 1.5 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.5)
+            print(
+                f"[gdrive] Transient network error ({exc}), retrying in {delay:.1f}s ({attempt}/{attempts})",
+                flush=True,
+            )
+            time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
+
+
 def get_google_access_token(refresh_token_env: str = "GOOGLE_REFRESH_TOKEN") -> str | None:
     """Exchanges a Google OAuth2 refresh token env var for a fresh access token. Returns None if not configured."""
     client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
@@ -71,9 +109,9 @@ def get_google_access_token(refresh_token_env: str = "GOOGLE_REFRESH_TOKEN") -> 
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return str(data["access_token"])
+        raw = _urlopen_read_with_retry(req, timeout=30)
+        data = json.loads(raw.decode("utf-8"))
+        return str(data["access_token"])
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Google OAuth token refresh HTTP {exc.code}: {err[:400]}") from exc
@@ -89,8 +127,8 @@ def _drive_json(access_token: str, url: str, payload: dict[str, Any] | None = No
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        raw = _urlopen_read_with_retry(req, timeout=60)
+        return json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Google Drive HTTP {exc.code}: {err[:400]}") from exc
@@ -177,14 +215,14 @@ def upload_file_to_folder(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            info = json.loads(resp.read().decode("utf-8"))
-            print(f"[gdrive] Uploaded '{remote_name}' -> id={info['id']}", flush=True)
-            return {
-                "id": str(info["id"]),
-                "name": remote_name,
-                "webViewLink": str(info.get("webViewLink", f"https://drive.google.com/file/d/{info['id']}/view")),
-            }
+        raw = _urlopen_read_with_retry(req, timeout=180)
+        info = json.loads(raw.decode("utf-8"))
+        print(f"[gdrive] Uploaded '{remote_name}' -> id={info['id']}", flush=True)
+        return {
+            "id": str(info["id"]),
+            "name": remote_name,
+            "webViewLink": str(info.get("webViewLink", f"https://drive.google.com/file/d/{info['id']}/view")),
+        }
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Google Drive upload HTTP {exc.code}: {err[:400]}") from exc
@@ -218,14 +256,14 @@ def upsert_file_in_folder(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            info = json.loads(resp.read().decode("utf-8"))
-            print(f"[gdrive] Updated '{remote_name}' -> id={info['id']}", flush=True)
-            return {
-                "id": str(info["id"]),
-                "name": remote_name,
-                "webViewLink": str(info.get("webViewLink", f"https://drive.google.com/file/d/{info['id']}/view")),
-            }
+        raw = _urlopen_read_with_retry(req, timeout=180)
+        info = json.loads(raw.decode("utf-8"))
+        print(f"[gdrive] Updated '{remote_name}' -> id={info['id']}", flush=True)
+        return {
+            "id": str(info["id"]),
+            "name": remote_name,
+            "webViewLink": str(info.get("webViewLink", f"https://drive.google.com/file/d/{info['id']}/view")),
+        }
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Google Drive update HTTP {exc.code}: {err[:400]}") from exc
@@ -346,8 +384,7 @@ def download_file(access_token: str, file_id: str, dest_path: Path) -> Path:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            dest_path.write_bytes(resp.read())
+        dest_path.write_bytes(_urlopen_read_with_retry(req, timeout=180))
         print(f"[gdrive] Downloaded {file_id} -> {dest_path.name} ({dest_path.stat().st_size} bytes)", flush=True)
         return dest_path
     except urllib.error.HTTPError as exc:
@@ -591,8 +628,8 @@ def export_google_doc_text(access_token: str, file_id: str, mime_type: str = "")
             "User-Agent": "MediaLoopOS/3.1",
         },
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return resp.read().decode("utf-8", errors="replace").lstrip("\ufeff")
+    raw = _urlopen_read_with_retry(req, timeout=60)
+    return raw.decode("utf-8", errors="replace").lstrip("\ufeff")
 
 
 def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
@@ -774,8 +811,8 @@ def move_file_to_folder(access_token: str, file_id: str, src_folder_id: str, dst
             "User-Agent": "MediaLoopOS/4.2",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    raw = _urlopen_read_with_retry(req, timeout=30)
+    return json.loads(raw.decode("utf-8"))
 
 
 def list_drive_sfx_catalog(
