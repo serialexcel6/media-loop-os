@@ -514,9 +514,10 @@ export async function getTelegramChannelConfig(env, brandSlug) {
       }
     }
   } catch {}
-  if (env.TELEGRAM_CHANNEL_ID) {
-    return normalizeTgChannelInput(env.TELEGRAM_CHANNEL_ID) || {
-      chat_id: String(env.TELEGRAM_CHANNEL_ID).trim(),
+  const envTgChan = String(env.TG_CHANNEL_ID || env.TELEGRAM_CHANNEL_ID || "").trim();
+  if (envTgChan) {
+    return normalizeTgChannelInput(envTgChan) || {
+      chat_id: envTgChan,
       username: "",
     };
   }

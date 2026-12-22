@@ -7,9 +7,50 @@
  */
 
 import { getActiveBrand } from "./brands.js";
+import { escapeHtml, sendText } from "./telegram.js";
 import { upsertAnalytics } from "./analytics.js";
 
 const TH_API_BASE = "https://graph.threads.net/v1.0";
+
+function clampThreadsText(raw, maxSlots = 500) {
+  const str = String(raw || "").trim();
+  const enc = new TextEncoder();
+  let slots = 0;
+  let out = "";
+  for (const ch of str) {
+    const bLen = enc.encode(ch).length;
+    const cost = bLen >= 4 ? bLen : 1; // Threads counts 4-byte emojis by UTF-8 bytes
+    if (slots + cost > maxSlots) break;
+    out += ch;
+    slots += cost;
+  }
+  return out.trim();
+}
+
+async function signThreadsState(env, brandSlug, ts) {
+  const secret = String(env.WORKER_API_SECRET || env.TELEGRAM_WEBHOOK_SECRET || env.THREADS_APP_SECRET || "");
+  const data = new TextEncoder().encode(`th:${brandSlug}:${ts}:${secret}`);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  const hex = Array.from(new Uint8Array(hash))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 24);
+  return `${brandSlug}.${ts}.${hex}`;
+}
+
+async function verifyThreadsState(env, rawState) {
+  const parts = String(rawState || "").split(".");
+  if (parts.length !== 3) return null;
+  const [brandSlug, tsStr] = parts;
+  const ts = Number(tsStr);
+  if (!brandSlug || !Number.isFinite(ts)) return null;
+  if (Math.abs(Date.now() - ts) > 30 * 60 * 1000) return null;
+  const expected = await signThreadsState(env, brandSlug, ts);
+  if (expected.length !== rawState.length) return null;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ rawState.charCodeAt(i);
+  return diff === 0 ? brandSlug : null;
+}
 
 export async function getThreadsConfig(env, brandSlug) {
   const slug = String(brandSlug || "").trim();
@@ -95,6 +136,23 @@ export async function refreshThreadsTokenIfNeeded(env, brandSlug) {
       };
       await saveThreadsOAuth(env, brandSlug, updated);
       return updated;
+    }
+    const errMsg = String(data?.error?.message || `HTTP ${res.status}`);
+    if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
+      const today = new Date().toISOString().slice(0, 10);
+      const alertKey = `th_refresh_alert_${brandSlug}`;
+      const prev = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(alertKey).first().catch(() => null);
+      if (prev?.value !== today) {
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+        ).bind(alertKey, today).run().catch(() => {});
+        await sendText(
+          env.TELEGRAM_BOT_TOKEN,
+          String(env.TELEGRAM_CHAT_ID),
+          `⚠️ Не удалось продлить токен Threads (${brandSlug}): ${errMsg}. Переподключи через /auth/threads/start.`
+        ).catch(() => {});
+      }
     }
   } catch {}
   return cfg;
@@ -208,7 +266,7 @@ export async function publishThreadsPost(env, brandSlug, { text = "" }) {
   if (!cfg?.access_token) {
     return { ok: false, error: "Threads не подключён (/auth/threads/start)" };
   }
-  const cleanText = String(text || "").trim().slice(0, 500);
+  const cleanText = clampThreadsText(text, 500);
   if (!cleanText) return { ok: false, error: "пустой текст поста" };
 
   let userId = cfg.user_id;
@@ -256,14 +314,18 @@ export async function handleThreadsOAuthStart(request, env) {
       { status: 500, headers: { "Content-Type": "text/html; charset=utf-8" } }
     );
   }
-  const origin = new URL(request.url).origin;
+  const reqUrl = new URL(request.url);
+  const origin = reqUrl.origin;
+  const brandSlug = String(reqUrl.searchParams.get("brand") || (await getActiveBrand(env))).trim();
+  const state = await signThreadsState(env, brandSlug, Date.now());
   const redirectUri = `${origin}/auth/threads/callback`;
   const scope = "threads_basic,threads_manage_insights,threads_content_publish";
   const authUrl =
     `https://threads.net/oauth/authorize?client_id=${encodeURIComponent(appId)}` +
     `&redirect_uri=${encodeURIComponent(redirectUri)}` +
     `&scope=${encodeURIComponent(scope)}` +
-    `&response_type=code`;
+    `&response_type=code` +
+    `&state=${encodeURIComponent(state)}`;
   return Response.redirect(authUrl, 302);
 }
 
@@ -271,10 +333,18 @@ export async function handleThreadsOAuthCallback(request, env) {
   const url = new URL(request.url);
   const err = url.searchParams.get("error_description") || url.searchParams.get("error");
   if (err) {
-    return new Response(`<h3>Threads OAuth error</h3><p>${err}</p>`, {
+    return new Response(`<h3>Threads OAuth error</h3><p>${escapeHtml(err)}</p>`, {
       status: 400,
       headers: { "Content-Type": "text/html; charset=utf-8" },
     });
+  }
+  const rawState = String(url.searchParams.get("state") || "").trim();
+  const verifiedBrand = await verifyThreadsState(env, rawState);
+  if (!verifiedBrand) {
+    return new Response(
+      "<h3>Invalid or expired OAuth state</h3><p>Open <code>/auth/threads/start</code> again to authorize Threads.</p>",
+      { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
   }
   const code = String(url.searchParams.get("code") || "").replace(/#_$/, "").trim();
   const appId = String(env.THREADS_APP_ID || "").trim();
@@ -302,7 +372,7 @@ export async function handleThreadsOAuthCallback(request, env) {
   const tokData = await tokRes.json().catch(() => ({}));
   if (!tokRes.ok || !tokData?.access_token) {
     return new Response(
-      `<h3>Token exchange failed</h3><pre>${JSON.stringify(tokData, null, 2)}</pre>`,
+      `<h3>Token exchange failed</h3><pre>${escapeHtml(JSON.stringify(tokData, null, 2))}</pre>`,
       { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
     );
   }
@@ -323,7 +393,7 @@ export async function handleThreadsOAuthCallback(request, env) {
     }
   } catch {}
 
-  const active = await getActiveBrand(env);
+  const active = verifiedBrand;
   const nowIso = new Date().toISOString();
   await saveThreadsOAuth(env, active, {
     access_token: finalToken,
@@ -349,7 +419,7 @@ export async function handleThreadsOAuthCallback(request, env) {
 </style></head><body>
 <h2>✅ Threads подключён!</h2>
 <div class="card">
-  <p>🧵 Аккаунт: <b>${handle}</b></p>
+  <p>🧵 Аккаунт: <b>${escapeHtml(handle)}</b></p>
   <p>👥 Подписчиков: <b>${subs}</b></p>
   <p>📝 Считано постов: <b>${posts}</b></p>
   <p>🔄 Авто-продление токена каждые 25 дней включено.</p>

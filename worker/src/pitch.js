@@ -656,11 +656,25 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       .run();
 
     if (hasDriveMaster) {
+      const prevStatus = String(existing.status || "pending_approval");
+      const claim = await env.DB.prepare(
+        `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status NOT IN ('publishing', 'published')`
+      ).bind(jobId).run();
+      if (!(claim?.meta?.changes > 0)) {
+        await tgApi(token, "answerCallbackQuery", {
+          callback_query_id: cb.id,
+          text: "⚠️ Уже публикуется или опубликовано",
+        });
+        return true;
+      }
       const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
         job_id: jobId,
         only: "all",
       });
       if (!dispatch.ok) {
+        await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ? AND status = 'publishing'`)
+          .bind(prevStatus, jobId)
+          .run();
         await tgApi(token, "answerCallbackQuery", {
           callback_query_id: cb.id,
           text: "⚠️ Ошибка запуска публикации",
@@ -671,10 +685,6 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
         });
         return true;
       }
-
-      await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
-        .bind(jobId)
-        .run();
       await tgApi(token, "answerCallbackQuery", {
         callback_query_id: cb.id,
         text: "🚀 Публикую!",

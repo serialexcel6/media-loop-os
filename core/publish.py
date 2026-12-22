@@ -88,14 +88,24 @@ def main() -> int:
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     tg_channel = os.environ.get("TG_CHANNEL_ID", "").strip()
     yt_privacy = os.environ.get("YOUTUBE_PRIVACY_STATUS", "").strip().lower()
-    if yt_privacy not in ("public", "unlisted"):
+    if yt_privacy not in ("public", "unlisted", "manual", "off"):
         try:
             st = _worker_request("GET", "/api/settings/youtube_privacy")
-            yt_privacy = str(st.get("youtube_privacy") or "unlisted").strip().lower()
+            yt_privacy = str(st.get("youtube_privacy") or "manual").strip().lower()
         except Exception:
-            yt_privacy = "unlisted"
-    if yt_privacy not in ("public", "unlisted"):
-        yt_privacy = "unlisted"
+            # Fail-closed: never auto-upload to YouTube if settings fetch fails
+            yt_privacy = "manual"
+    if yt_privacy not in ("public", "unlisted", "manual", "off"):
+        yt_privacy = "manual"
+
+    tg_mode = "manual"
+    try:
+        st_tg = _worker_request("GET", "/api/settings/telegram_mode")
+        tg_mode = str(st_tg.get("telegram_mode") or "manual").strip().lower()
+    except Exception:
+        tg_mode = "manual"
+    if tg_mode not in ("auto", "manual"):
+        tg_mode = "manual"
 
     job = _worker_request("GET", f"/api/jobs/{job_id}")
     script = json.loads(job.get("script_json") or "{}")
@@ -117,7 +127,9 @@ def main() -> int:
         carousel_drive_url = str(video_meta.get("carousel_drive_url") or video_meta.get("drive_url") or "")
 
         if only in ("all", "telegram"):
-            if tg_channel and g_token and carousel_file_ids:
+            if only == "all" and tg_mode != "auto":
+                published_targets.append("📎 Telegram-канал (вручную): автопостинг отключён в настройках")
+            elif tg_channel and g_token and carousel_file_ids:
                 try:
                     slide_paths: list[Path] = []
                     for idx, fid in enumerate(carousel_file_ids, start=1):
@@ -161,7 +173,9 @@ def main() -> int:
             master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
 
         if only in ("all", "telegram"):
-            if tg_channel and master_mp4:
+            if only == "all" and tg_mode != "auto":
+                published_targets.append("📎 Telegram-канал (вручную): автопостинг отключён в настройках")
+            elif tg_channel and master_mp4:
                 try:
                     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
                     tg_video = _ensure_telegram_size_limit(master_mp4)
@@ -174,6 +188,8 @@ def main() -> int:
                     errors.append(("tg", f"Telegram-канал: {exc}"))
             elif not tg_channel:
                 errors.append(("tg", "Telegram-канал: не задан секрет TG_CHANNEL_ID"))
+            else:
+                errors.append(("tg", "Telegram-канал: не найден видеофайл на Google Drive"))
 
         if only in ("all", "youtube"):
             if only == "all" and yt_privacy in ("manual", "off"):
@@ -205,9 +221,10 @@ def main() -> int:
             if only == "all":
                 try:
                     st_tt = _worker_request("GET", "/api/settings/tiktok_mode")
-                    tt_mode = str(st_tt.get("tiktok_mode") or "inbox").strip().lower()
+                    tt_mode = str(st_tt.get("tiktok_mode") or "manual").strip().lower()
                 except Exception:
-                    tt_mode = "inbox"
+                    # Fail-closed: never upload to TikTok Inbox if settings fetch fails
+                    tt_mode = "manual"
             if only == "all" and tt_mode in ("manual", "off"):
                 if video_meta.get("tiktok_kit_sent"):
                     published_targets.append("📎 TikTok (вручную): Publish Kit уже отправлен в чат")
@@ -231,10 +248,16 @@ def main() -> int:
                 if master_mp4:
                     try:
                         tt_info = upload_video_to_tiktok_inbox(brand_slug, master_mp4)
-                        tt_uploaded = True
-                        published_targets.append(
-                            f"✅ TikTok Черновики (Inbox): загружено ({tt_info['size_mb']} MB) — проверь пуш в приложении TikTok!"
-                        )
+                        tt_uploaded = bool(tt_info.get("ok"))
+                        tt_st = str(tt_info.get("status") or "UNKNOWN")
+                        if tt_uploaded:
+                            published_targets.append(
+                                f"✅ TikTok Черновики (Inbox): загружено ({tt_info['size_mb']} MB, {tt_st}) — проверь пуш в TikTok!"
+                            )
+                        else:
+                            errors.append(
+                                ("tt", f"TikTok Черновики: загрузка не подтверждена ({tt_st}, publish_id={tt_info.get('publish_id', '')})")
+                            )
                         # Send copy-ready caption + hashtags for 1-tap paste in TikTok
                         seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
                         tags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or []).strip()
@@ -281,13 +304,18 @@ def main() -> int:
     send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
 
     cur_status = str(job.get("status") or "").strip().lower()
-    if only == "tiktok" and cur_status in ("vault", "scheduled"):
+    if only == "tiktok" and cur_status in ("vault", "vaulted", "scheduled"):
         # Keep video available in Vault / Queue for YouTube & Telegram publishing
         pass
     else:
-        final_status = "published" if not errors else "partial_error"
+        if not errors and published_targets:
+            final_status = "published"
+        elif published_targets:
+            final_status = "partial_error"
+        else:
+            final_status = "failed"
         _worker_request("POST", f"/api/jobs/{job_id}/status", {"status": final_status})
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

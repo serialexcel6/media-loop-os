@@ -1307,6 +1307,11 @@ export async function runCalendarReminders(env) {
       if (!tgCfg?.chat_id) {
         autoFailReason = "не задан TG-канал (/set_tg_channel)";
       } else {
+        const claim = await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+        ).bind(s.slot_id).run();
+        if (!(claim?.meta?.changes > 0)) continue;
+
         const postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
           chat_id: String(tgCfg.chat_id),
           text: s.body_text,
@@ -1323,6 +1328,9 @@ export async function runCalendarReminders(env) {
           );
           continue;
         }
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+        ).bind(s.slot_id).run();
         autoFailReason = String(postRes?.description || "ошибка API Telegram");
       }
     }
@@ -1331,6 +1339,11 @@ export async function runCalendarReminders(env) {
       if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
         continue;
       }
+      const claim = await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+      ).bind(s.slot_id).run();
+      if (!(claim?.meta?.changes > 0)) continue;
+
       const thRes = await publishThreadsPost(env, s.brand_slug, { text: s.body_text });
       if (thRes?.ok) {
         await env.DB.prepare(
@@ -1343,6 +1356,9 @@ export async function runCalendarReminders(env) {
         );
         continue;
       }
+      await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+      ).bind(s.slot_id).run();
       autoFailReason = String(thRes?.error || "ошибка Threads API");
     }
 
@@ -1956,23 +1972,37 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Слот или текст не найден" });
       return true;
     }
-    if (s.platform === "threads") {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Публикую в Threads..." });
-      const res = await publishThreadsPost(env, s.brand_slug || brandSlug, { text: s.body_text });
-      if (res?.ok) {
-        await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-        ).bind(s.slot_id).run();
-        await sendText(token, chatId, `✅ Опубликовано в 🧵 Threads: ${s.title || s.slot_id}`);
-      } else {
-        await sendText(token, chatId, `⚠️ Не удалось опубликовать в Threads: ${res?.error || "ошибка API"}`);
+    if (s.platform === "threads" || s.platform === "telegram") {
+      const prevSt = String(s.status || "ready");
+      const claim = await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status NOT IN ('publishing', 'published')`
+      ).bind(s.slot_id).run();
+      if (!(claim?.meta?.changes > 0)) {
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Уже публикуется или опубликовано" });
+        return true;
       }
-      return true;
-    }
-    if (s.platform === "telegram") {
+      if (s.platform === "threads") {
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Публикую в Threads..." });
+        const res = await publishThreadsPost(env, s.brand_slug || brandSlug, { text: s.body_text });
+        if (res?.ok) {
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(s.slot_id).run();
+          await sendText(token, chatId, `✅ Опубликовано в 🧵 Threads: ${s.title || s.slot_id}`);
+        } else {
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+          ).bind(prevSt, s.slot_id).run();
+          await sendText(token, chatId, `⚠️ Не удалось опубликовать в Threads: ${res?.error || "ошибка API"}`);
+        }
+        return true;
+      }
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💬 Публикую в Telegram..." });
       const tgCfg = await getTelegramChannelConfig(env, s.brand_slug || brandSlug);
       if (!tgCfg?.chat_id) {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+        ).bind(prevSt, s.slot_id).run();
         await sendText(token, chatId, "⚠️ TG-канал не привязан (/set_tg_channel @канал).");
         return true;
       }
@@ -1987,6 +2017,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ).bind(s.slot_id).run();
         await sendText(token, chatId, `✅ Опубликовано в 💬 Telegram: ${s.title || s.slot_id}`);
       } else {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+        ).bind(prevSt, s.slot_id).run();
         await sendText(token, chatId, `⚠️ Не удалось опубликовать в Telegram: ${res?.description || "ошибка API"}`);
       }
       return true;

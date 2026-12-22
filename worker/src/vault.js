@@ -236,7 +236,7 @@ export async function sendVaultTab(env, chatId, tab) {
           inline_keyboard: [
             [
               { text: "🌐 По сетке", callback_data: `cal_spread:${j.job_id}` },
-              { text: "✍️ Пост TH / TG", callback_data: `cal_derive:${j.job_id}` },
+              { text: "✍️ Пост TH/TG/X", callback_data: `cal_derive:${j.job_id}` },
             ],
             [
               { text: "⏰ В 1 слот", callback_data: `vault_sched_menu:${j.job_id}` },
@@ -375,24 +375,30 @@ export async function runScheduledPublications(env) {
     // +60s grace buffer prevents Cloudflare cron jitter (e.g. 19:29:59.9) from skipping an exact-minute slot
     if (targetMs > nowMs + 60_000) continue;
 
+    // Atomic claim-before-dispatch prevents double publishing on concurrent cron ticks
+    const claim = await env.DB.prepare(
+      `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status = 'scheduled'`
+    ).bind(j.job_id).run();
+    if (!(claim?.meta?.changes > 0)) continue;
+
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: j.job_id,
       only: "all",
     });
-    if (dispatch.ok) {
-      await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
+    if (!dispatch.ok) {
+      await env.DB.prepare(`UPDATE jobs SET status = 'scheduled', updated_at = datetime('now') WHERE job_id = ? AND status = 'publishing'`)
         .bind(j.job_id)
         .run();
       await sendText(
         env.TELEGRAM_BOT_TOKEN,
         String(env.TELEGRAM_CHAT_ID),
-        `⏰ Авто-публикация по расписанию запущена (Job: ${j.job_id})!`
+        `⚠️ Не удалось запустить авто-публикацию (Job: ${j.job_id}): ${dispatch.error || "unknown error"}`
       );
     } else {
       await sendText(
         env.TELEGRAM_BOT_TOKEN,
         String(env.TELEGRAM_CHAT_ID),
-        `⚠️ Не удалось запустить авто-публикацию (Job: ${j.job_id}): ${dispatch.error || "unknown error"}`
+        `⏰ Авто-публикация по расписанию запущена (Job: ${j.job_id})!`
       );
     }
   }
@@ -845,6 +851,17 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
       return true;
     }
+    const prevStatus = String(existingJob.status || "vaulted");
+    const claim = await env.DB.prepare(
+      `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status NOT IN ('publishing', 'published')`
+    ).bind(jobId).run();
+    if (!(claim?.meta?.changes > 0)) {
+      await tgApi(token, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: "⚠️ Уже публикуется или опубликовано",
+      });
+      return true;
+    }
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: jobId,
       only: "all",
@@ -853,10 +870,12 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
       callback_query_id: cb.id,
       text: dispatch.ok ? "🚀 Публикую из Хранилища!" : "⚠️ Ошибка запуска",
     });
-    if (dispatch.ok) {
-      await env.DB.prepare(`UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ?`)
-        .bind(jobId)
+    if (!dispatch.ok) {
+      await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ? AND status = 'publishing'`)
+        .bind(prevStatus, jobId)
         .run();
+    }
+    if (dispatch.ok) {
       await tgApi(token, "editMessageReplyMarkup", {
         chat_id: chatId,
         message_id: cb.message.message_id,

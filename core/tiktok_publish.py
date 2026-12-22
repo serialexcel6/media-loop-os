@@ -178,9 +178,10 @@ def upload_video_to_tiktok_inbox(
     if final_status == "FAILED":
         raise RuntimeError(f"TikTok отклонил черновик: {fail_reason or 'FAILED'}")
 
-    print(f"[tiktok:publish] Draft uploaded! publish_id={publish_id}, status={final_status}", flush=True)
+    confirmed = final_status in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE")
+    print(f"[tiktok:publish] Draft status={final_status} confirmed={confirmed} publish_id={publish_id}", flush=True)
     return {
-        "ok": True,
+        "ok": confirmed,
         "publish_id": publish_id,
         "status": final_status,
         "size_mb": round(video_size / (1024 * 1024), 2),

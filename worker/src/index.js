@@ -738,7 +738,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.3.8" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.7.0" });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints
@@ -796,6 +796,12 @@ export default {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const ttMode = await getTikTokPublishMode(env);
       return Response.json({ ok: true, tiktok_mode: ttMode });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/settings/telegram_mode") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const tgMode = await getPlatformPublishMode(env, "telegram");
+      return Response.json({ ok: true, telegram_mode: tgMode });
     }
 
     if (request.method === "GET" && url.pathname === "/api/brands") {
