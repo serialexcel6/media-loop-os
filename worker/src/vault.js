@@ -1,4 +1,4 @@
-import { bindScheduledJobToCalendar, ensureCalendarTables, getJobCrossPostLine } from "./calendar.js";
+import { bindScheduledJobToCalendar, ensureCalendarTables, getJobCrossPostLine, sendCalendarView } from "./calendar.js";
 /**
  * MediaLoop OS — Vault, Trash, Scheduler & Zero-Waste Repair Commands
  */
@@ -18,44 +18,89 @@ import {
 import { getScheduledJobsForBrand, pickBestSlotForJob, resolveBrandScheduleConfig, toUtcIsoFromLocal } from "./queue.js";
 import { getTikTokPublishMode, getYoutubePrivacy } from "./reports.js";
 
-export async function sendIdeasList(env, chatId) {
+function shortBtnTitle(raw, maxLen = 28) {
+  const s = String(raw || "").replace(/\s+/g, " ").trim();
+  return s.length <= maxLen ? s : `${s.slice(0, maxLen - 1)}…`;
+}
+
+function tierEmoji(tier) {
+  const t = String(tier || "t4").toLowerCase();
+  if (t === "t2") return "🎠";
+  if (t === "t1") return "🃏";
+  if (t === "t5") return "🔥";
+  return "🎬";
+}
+
+function driveLinkLabel(tier) {
+  const t = String(tier || "t4").toLowerCase();
+  if (t === "t2") return "Открыть слайды на Google Drive";
+  if (t === "t1") return "Открыть карточку на Google Drive";
+  return "Открыть видео на Google Drive";
+}
+
+export async function sendIdeasList(env, chatId, editMsgId = null) {
   const token = env.TELEGRAM_BOT_TOKEN;
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'idea' ORDER BY updated_at DESC LIMIT 10`
+    `SELECT * FROM jobs WHERE status = 'idea' ORDER BY updated_at DESC LIMIT 12`
   ).all();
   const list = rows?.results || [];
   if (!list.length) {
-    await sendText(
-      token,
-      chatId,
-      "💡 Банк идей пока пуст.\n\nНажми «💡 В идеи» под любым сигналом из «📡 Темы дня» или «/new», чтобы отложить тему на потом."
-    );
+    const text = "💡 <b>Банк идей пуст</b>\n\nНажми «💡 В идеи» под любой темой из «📡 Контент», чтобы сохранить на потом.";
+    const kb = { inline_keyboard: [[{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }]] };
+    const method = editMsgId ? "editMessageText" : "sendMessage";
+    await tgApi(token, method, { chat_id: chatId, ...(editMsgId ? { message_id: editMsgId } : {}), text, parse_mode: "HTML", reply_markup: kb });
     return;
   }
-  await sendText(token, chatId, `💡 Банк идей (${list.length}):`);
-  for (const j of list) {
-    let script = {};
-    try { script = JSON.parse(j.script_json || "{}"); } catch {}
-    const title = script.title || j.topic || j.job_id;
-    const hook = script.hook ? `\n🎣 ${script.hook}` : "";
-    const summary = script.pitch_summary ? `\n📌 ${script.pitch_summary}` : "";
-    await tgApi(token, "sendMessage", {
-      chat_id: chatId,
-      text: `💡 ${title}${summary}${hook}`,
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "🎞 T4 Про-монтаж", callback_data: `tier_t4:${j.job_id}` },
-            { text: "🎠 T2 Карусель", callback_data: `tier_t2:${j.job_id}` },
-          ],
-          [
-            { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${j.job_id}` },
-            { text: "🗑 Удалить", callback_data: `idea_del:${j.job_id}` },
-          ],
-        ],
-      },
-    });
+
+  const lines = [`💡 <b>Банк идей (${list.length})</b> — нажми на тему, чтобы открыть:`];
+  const kb = [];
+  list.forEach((j, idx) => {
+    let sc = {};
+    try { sc = JSON.parse(j.script_json || "{}"); } catch {}
+    const title = String(sc.title || j.topic || j.job_id).trim();
+    lines.push(`${idx + 1}. ${escapeHtml(shortBtnTitle(title, 54))}`);
+    kb.push([{ text: `${idx + 1}. 💡 ${shortBtnTitle(title, 30)}`, callback_data: `idea_open:${j.job_id}` }]);
+  });
+  kb.push([{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }]);
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(token, method, {
+    chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
+    text: lines.join("\n"),
+    parse_mode: "HTML",
+    reply_markup: { inline_keyboard: kb },
+  });
+}
+
+async function sendSingleIdeaCard(env, chatId, jobId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+  if (!j) {
+    await sendText(token, chatId, "Идея не найдена.");
+    return;
   }
+  let script = {};
+  try { script = JSON.parse(j.script_json || "{}"); } catch {}
+  const title = script.title || j.topic || j.job_id;
+  const hook = script.hook ? `\n🎣 ${script.hook}` : "";
+  const summary = script.pitch_summary ? `\n📌 ${script.pitch_summary}` : "";
+  await tgApi(token, "sendMessage", {
+    chat_id: chatId,
+    text: `💡 ${title}${summary}${hook}`,
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "🎞 T4 Монтаж", callback_data: `tier_t4:${j.job_id}` },
+          { text: "🎠 T2 Карусель", callback_data: `tier_t2:${j.job_id}` },
+        ],
+        [
+          { text: "🔥 T5 Flow", callback_data: `tier_t5:${j.job_id}` },
+          { text: "🗑 Удалить", callback_data: `idea_del:${j.job_id}` },
+        ],
+        [{ text: "⬅️ К идеям", callback_data: "open_ideas:list" }],
+      ],
+    },
+  });
 }
 
 async function sendVaultCard(env, chatId, job, captionHtml, replyMarkup) {
@@ -115,186 +160,267 @@ async function sendVaultCard(env, chatId, job, captionHtml, replyMarkup) {
   });
 }
 
-export async function sendVaultList(env, chatId) {
+export async function sendVaultList(env, chatId, editMsgId = null) {
   const token = env.TELEGRAM_BOT_TOKEN;
   await ensureCalendarTables(env).catch(() => {});
-  const schedRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'scheduled'`).first();
-  const readyRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted'`).first();
-  const ideaRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first();
-  const cutoffIso = new Date(Date.now() - 15 * 60_000).toISOString();
-  const calRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'ready' AND scheduled_utc >= ?`
-  ).bind(cutoffIso).first().catch(() => ({ cnt: 0 }));
+  // Auto-archive any finished jobs so counters stay 100% honest
+  await env.DB.prepare(
+    `UPDATE jobs SET status = 'published', updated_at = datetime('now')
+     WHERE status IN ('vaulted', 'scheduled')
+       AND EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status = 'published')
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing'))`
+  ).run().catch(() => {});
 
-  const schedCount = Number(schedRow?.cnt || 0);
-  const readyCount = Number(readyRow?.cnt || 0);
-  const ideaCount = Number(ideaRow?.cnt || 0);
+  const cutoffIso = new Date(Date.now() - 15 * 60_000).toISOString();
+  const [calRow, newRow, ideaRow, archRow] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'ready' AND scheduled_utc >= ?`
+    ).bind(cutoffIso).first().catch(() => ({ cnt: 0 })),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM jobs j
+       WHERE j.status = 'vaulted'
+         AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))`
+    ).first().catch(() => ({ cnt: 0 })),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea'`).first().catch(() => ({ cnt: 0 })),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published'`).first().catch(() => ({ cnt: 0 })),
+  ]);
+
   const calReadyCount = Number(calRow?.cnt || 0);
+  const newCount = Number(newRow?.cnt || 0);
+  const ideaCount = Number(ideaRow?.cnt || 0);
+  const archCount = Number(archRow?.cnt || 0);
 
   const lines = [
     `📦 <b>Хранилище</b>`,
     ``,
     `• 📅 В календаре (🟢): <b>${calReadyCount}</b>`,
-  ];
-  if (schedCount > 0) {
-    lines.push(`• ⏰ Старая очередь: <b>${schedCount}</b>`);
-  }
-  lines.push(
-    `• 📦 Готовые в банке: <b>${readyCount}</b>`,
-    `• 💡 Банк идей: <b>${ideaCount}</b>`,
+    `• 📦 Новые (не в сетке): <b>${newCount}</b>`,
+    `• 💡 Идеи: <b>${ideaCount}</b>`,
+    `• ✅ Архив (вышло): <b>${archCount}</b>`,
     ``,
-    `Выбери раздел:`
-  );
+    `Выбери раздел:`,
+  ];
 
   const kb = [
     [
       { text: `📅 Календарь (${calReadyCount})`, callback_data: "cal_view:today" },
-      { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
+      { text: `📦 Новые (${newCount})`, callback_data: "vault_tab:new" },
     ],
+    [
+      { text: `💡 Идеи (${ideaCount})`, callback_data: "open_ideas:list" },
+      { text: `✅ Архив (${archCount})`, callback_data: "vault_tab:archive" },
+    ],
+    [{ text: "🗑 Мусорка", callback_data: "sys_open:trash" }],
   ];
-  if (schedCount > 0) {
-    kb.push([
-      { text: `⏰ Очередь (${schedCount})`, callback_data: "vault_tab:scheduled" },
-      { text: `💡 Идеи (${ideaCount})`, callback_data: "open_ideas:list" },
-    ]);
-    kb.push([{ text: "🗑 Мусорка", callback_data: "sys_open:trash" }]);
-  } else {
-    kb.push([
-      { text: `💡 Идеи (${ideaCount})`, callback_data: "open_ideas:list" },
-      { text: "🗑 Мусорка", callback_data: "sys_open:trash" },
-    ]);
-  }
 
-  await tgApi(token, "sendMessage", {
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(token, method, {
     chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
     text: lines.join("\n"),
     parse_mode: "HTML",
     reply_markup: { inline_keyboard: kb },
   });
 }
 
-export async function sendVaultTab(env, chatId, tab) {
+export async function sendVaultTab(env, chatId, tab, editMsgId = null) {
   const token = env.TELEGRAM_BOT_TOKEN;
-  const isQueue = tab === "scheduled";
-  const rows = await env.DB.prepare(
-    isQueue
-      ? `SELECT * FROM jobs WHERE status = 'scheduled' ORDER BY updated_at ASC`
-      : `SELECT * FROM jobs WHERE status = 'vaulted' ORDER BY updated_at DESC LIMIT 10`
-  ).all();
-  let list = rows?.results || [];
-  if (isQueue && list.length > 1) {
-    list = [...list].sort((a, b) => {
-      let ta = Number.POSITIVE_INFINITY;
-      let tb = Number.POSITIVE_INFINITY;
-      try { const ma = JSON.parse(a.video_meta_json || "{}"); if (ma.scheduled_utc) ta = Date.parse(ma.scheduled_utc) || ta; } catch {}
-      try { const mb = JSON.parse(b.video_meta_json || "{}"); if (mb.scheduled_utc) tb = Date.parse(mb.scheduled_utc) || tb; } catch {}
-      return ta - tb;
-    }).slice(0, 10);
-  }
-  if (!list.length) {
-    await sendText(
-      token,
-      chatId,
-      isQueue
-        ? "⏰ Очередь публикаций пока пуста.\n\nОткрой «📦 Готовые» и нажми «⏰ Запланировать» под нужным видео."
-        : "📦 Банк готовых роликов пока пуст.\n\nЧтобы отложить готовый ролик — нажми «📦 В хранилище» под любым превью."
-    );
+  await ensureCalendarTables(env).catch(() => {});
+
+  // Legacy 'scheduled' tab now routes directly to the single unified Calendar
+  if (tab === "scheduled") {
+    await sendCalendarView(env, chatId, "today", editMsgId);
     return;
   }
 
-  await sendText(
-    token,
-    chatId,
-    isQueue ? `⏰ Очередь публикаций (${list.length}):` : `📦 Готовые ролики (${list.length}):`
-  );
+  const isArchive = tab === "archive";
+  const rows = isArchive
+    ? await env.DB.prepare(
+        `SELECT * FROM jobs WHERE status = 'published' ORDER BY updated_at DESC LIMIT 10`
+      ).all()
+    : await env.DB.prepare(
+        `SELECT * FROM jobs j
+         WHERE j.status = 'vaulted'
+           AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))
+         ORDER BY j.updated_at DESC LIMIT 10`
+      ).all();
 
-  for (const j of list) {
-    let script = {};
+  const list = rows?.results || [];
+  if (!list.length) {
+    const emptyText = isArchive
+      ? "✅ <b>Архив пока пуст</b>\n\nКогда ролик выйдет на всех площадках в Календаре, он автоматически попадёт сюда."
+      : "📦 <b>Новых материалов нет</b>\n\nВсё готовое уже разложено в 📅 Календарь! Сделай новый ролик в «📡 Контент».";
+    const kb = {
+      inline_keyboard: [
+        [{ text: "📅 Открыть Календарь", callback_data: "cal_view:today" }],
+        [{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }],
+      ],
+    };
+    const method = editMsgId ? "editMessageText" : "sendMessage";
+    await tgApi(token, method, {
+      chat_id: chatId,
+      ...(editMsgId ? { message_id: editMsgId } : {}),
+      text: emptyText,
+      parse_mode: "HTML",
+      reply_markup: kb,
+    });
+    return;
+  }
+
+  const header = isArchive
+    ? `✅ <b>Архив — вышедшие (${list.length})</b>\n<i>Нажми на пункт, чтобы открыть 1 карточку:</i>`
+    : `📦 <b>Новые — ждут раскладки (${list.length})</b>\n<i>Нажми на пункт, чтобы открыть 1 карточку:</i>`;
+  const lines = [header, ""];
+  const kb = [];
+  list.forEach((j, idx) => {
+    let sc = {};
     let meta = {};
-    try { script = JSON.parse(j.script_json || "{}"); } catch {}
+    try { sc = JSON.parse(j.script_json || "{}"); } catch {}
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    const title = String(script.title || j.topic || j.job_id);
+    const title = String(sc.title || j.topic || j.job_id).trim();
     const tier = String(meta.tier || "t4").toUpperCase();
-    const icon = isQueue ? "⏰" : "🎬";
-    const schedLine =
-      isQueue && meta.scheduled_utc
-        ? `\n📅 <b>${escapeHtml(formatKyivFromIso(meta.scheduled_utc))}</b>`
-        : "";
-    const driveLine = meta.drive_url
-      ? `\n🔗 <a href="${escapeHtml(meta.drive_url)}">Открыть видео на Google Drive</a>`
-      : "";
-    const crossLine = await getJobCrossPostLine(env, j.job_id);
-    const captionHtml =
-      `${icon} <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>` +
-      `${schedLine}${driveLine}` +
-      (crossLine ? `\n${crossLine}` : "") +
-      `\n<code>Job: ${escapeHtml(j.job_id)}</code>`;
+    const icon = tierEmoji(tier);
+    lines.push(`${idx + 1}. ${icon} <b>[${escapeHtml(tier)}]</b> ${escapeHtml(shortBtnTitle(title, 48))}`);
+    kb.push([{ text: `${idx + 1}. ${icon} [${tier}] ${shortBtnTitle(title, 24)}`, callback_data: `vault_open:${j.job_id}` }]);
+  });
+  kb.push([{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }]);
 
-    const replyMarkup = isQueue
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(token, method, {
+    chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
+    text: lines.join("\n"),
+    parse_mode: "HTML",
+    reply_markup: { inline_keyboard: kb },
+  });
+}
+
+async function sendSingleVaultItem(env, chatId, jobId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+  if (!j) {
+    await sendText(token, chatId, "Материал не найден.");
+    return;
+  }
+  let script = {};
+  let meta = {};
+  try { script = JSON.parse(j.script_json || "{}"); } catch {}
+  try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+  const title = String(script.title || j.topic || j.job_id);
+  const tier = String(meta.tier || "t4").toUpperCase();
+  const icon = tierEmoji(tier);
+  const driveLine = meta.drive_url
+    ? `\n🔗 <a href="${escapeHtml(meta.drive_url)}">${driveLinkLabel(tier)}</a>`
+    : "";
+  const crossLine = await getJobCrossPostLine(env, j.job_id);
+  const captionHtml =
+    `${icon} <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>` +
+    `${driveLine}` +
+    (crossLine ? `\n${crossLine}` : "") +
+    `\n<code>Job: ${escapeHtml(j.job_id)}</code>`;
+
+  const isArchived = String(j.status || "") === "published";
+  const hasCal = Boolean(crossLine && (crossLine.includes("🟢") || crossLine.includes("🟡")));
+  const replyMarkup = isArchived
+    ? {
+        inline_keyboard: [
+          [
+            { text: "✍️ Пост TH/TG/X", callback_data: `cal_derive:${j.job_id}` },
+            { text: "🌐 Повторить", callback_data: `cal_spread:${j.job_id}` },
+          ],
+          [{ text: "⬅️ К архиву", callback_data: "vault_tab:archive" }],
+        ],
+      }
+    : hasCal
       ? {
           inline_keyboard: [
             [
-              { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
-              { text: "⏰ Перенести", callback_data: `vault_sched_menu:${j.job_id}` },
+              { text: "📅 Календарь", callback_data: "cal_view:today" },
+              { text: "✍️ Пост TH/TG/X", callback_data: `cal_derive:${j.job_id}` },
             ],
             [
-              { text: "🎵 В черновики TikTok", callback_data: `vault_tiktok_draft:${j.job_id}` },
-              { text: "↩️ Снять с очереди", callback_data: `vault_unschedule:${j.job_id}` },
+              { text: "🧹 Снять слоты", callback_data: `cal_clear_job:${j.job_id}` },
+              { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
             ],
           ],
         }
       : {
           inline_keyboard: [
             [
-              { text: "🌐 По сетке", callback_data: `cal_spread:${j.job_id}` },
-              { text: "✍️ Пост TH/TG/X", callback_data: `cal_derive:${j.job_id}` },
-            ],
-            [
-              { text: "⏰ В 1 слот", callback_data: `vault_sched_menu:${j.job_id}` },
-              { text: "🚀 Опубликовать", callback_data: `vault_publish:${j.job_id}` },
-            ],
-            [
-              { text: "🧹 Сбросить слоты", callback_data: `cal_clear_job:${j.job_id}` },
+              { text: "🌐 В календарь", callback_data: `cal_spread:${j.job_id}` },
               { text: "🗑 В мусорку", callback_data: `vault_trash:${j.job_id}` },
+            ],
+            [
+              { text: "🚀 Выложить сейчас", callback_data: `vault_publish:${j.job_id}` },
+              { text: "⬅️ К списку", callback_data: "vault_tab:new" },
             ],
           ],
         };
 
-    await sendVaultCard(env, chatId, j, captionHtml, replyMarkup);
-  }
+  await sendVaultCard(env, chatId, j, captionHtml, replyMarkup);
 }
 
-export async function sendTrashList(env, chatId) {
+export async function sendTrashList(env, chatId, editMsgId = null) {
   const token = env.TELEGRAM_BOT_TOKEN;
   const rows = await env.DB.prepare(
     `SELECT * FROM jobs WHERE status = 'skipped' ORDER BY updated_at DESC LIMIT 8`
   ).all();
   const list = rows?.results || [];
   if (!list.length) {
-    await sendText(token, chatId, "🗑 Мусорка пуста.");
+    const kb = { inline_keyboard: [[{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }]] };
+    const method = editMsgId ? "editMessageText" : "sendMessage";
+    await tgApi(token, method, { chat_id: chatId, ...(editMsgId ? { message_id: editMsgId } : {}), text: "🗑 Мусорка пуста.", reply_markup: kb });
     return;
   }
-  await sendText(token, chatId, `🗑 Мусорка — последние пропущенные ролики (${list.length}):`);
-  for (const j of list) {
-    let script = {};
+  const lines = [`🗑 <b>Мусорка (${list.length})</b> — нажми, чтобы восстановить или стереть:`];
+  const kb = [];
+  list.forEach((j, idx) => {
+    let sc = {};
     let meta = {};
-    try { script = JSON.parse(j.script_json || "{}"); } catch {}
+    try { sc = JSON.parse(j.script_json || "{}"); } catch {}
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    const title = script.title || j.topic || j.job_id;
+    const title = String(sc.title || j.topic || j.job_id).trim();
     const tier = String(meta.tier || "t4").toUpperCase();
-    await tgApi(token, "sendMessage", {
-      chat_id: chatId,
-      text: `🗑 [${tier}] ${title}\nJob: ${j.job_id}`,
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "♻️ В хранилище", callback_data: `trash_restore:${j.job_id}` },
-            { text: "🔥 Убрать из списка", callback_data: `trash_purge:${j.job_id}` },
-          ],
-        ],
-      },
-    });
+    lines.push(`${idx + 1}. [${escapeHtml(tier)}] ${escapeHtml(shortBtnTitle(title, 48))}`);
+    kb.push([{ text: `${idx + 1}. 🗑 [${tier}] ${shortBtnTitle(title, 24)}`, callback_data: `trash_open:${j.job_id}` }]);
+  });
+  kb.push([{ text: "⬅️ Хранилище", callback_data: "vault_home:open" }]);
+  const method = editMsgId ? "editMessageText" : "sendMessage";
+  await tgApi(token, method, {
+    chat_id: chatId,
+    ...(editMsgId ? { message_id: editMsgId } : {}),
+    text: lines.join("\n"),
+    parse_mode: "HTML",
+    reply_markup: { inline_keyboard: kb },
+  });
+}
+
+async function sendSingleTrashCard(env, chatId, jobId) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+  if (!j) {
+    await sendText(token, chatId, "Запись не найдена.");
+    return;
   }
+  let sc = {};
+  let meta = {};
+  try { sc = JSON.parse(j.script_json || "{}"); } catch {}
+  try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
+  const title = sc.title || j.topic || j.job_id;
+  const tier = String(meta.tier || "t4").toUpperCase();
+  await tgApi(token, "sendMessage", {
+    chat_id: chatId,
+    text: `🗑 [${tier}] ${title}\nJob: ${j.job_id}`,
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "♻️ Восстановить", callback_data: `trash_restore:${j.job_id}` },
+          { text: "🔥 Стереть", callback_data: `trash_purge:${j.job_id}` },
+        ],
+        [{ text: "⬅️ Мусорка", callback_data: "sys_open:trash" }],
+      ],
+    },
+  });
 }
 
 async function sendManualPublishReminder(env, j, meta, manualTargets) {
@@ -722,16 +848,42 @@ export async function handleFixTextCommand(env, chatId, trimmed) {
 export async function handleVaultCallback(env, chatId, cb, action, jobId) {
   const token = env.TELEGRAM_BOT_TOKEN;
 
+  const msgId = cb?.message?.message_id || null;
+
+  if (action === "vault_home") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📦 Хранилище" });
+    await sendVaultList(env, chatId, msgId);
+    return true;
+  }
+
   if (action === "open_ideas") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💡 Банк идей" });
-    await sendIdeasList(env, chatId);
+    await sendIdeasList(env, chatId, msgId);
+    return true;
+  }
+
+  if (action === "idea_open") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💡 Идея" });
+    await sendSingleIdeaCard(env, chatId, jobId);
+    return true;
+  }
+
+  if (action === "vault_open") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📦 Открываю..." });
+    await sendSingleVaultItem(env, chatId, jobId);
+    return true;
+  }
+
+  if (action === "trash_open") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🗑 Корзина" });
+    await sendSingleTrashCard(env, chatId, jobId);
     return true;
   }
 
   if (action === "vault_tab") {
-    const label = jobId === "scheduled" ? "⏰ Очередь" : "📦 Готовые ролики";
+    const label = jobId === "archive" ? "✅ Архив" : jobId === "scheduled" ? "📅 Календарь" : "📦 Новые";
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: label });
-    await sendVaultTab(env, chatId, jobId);
+    await sendVaultTab(env, chatId, jobId, msgId);
     return true;
   }
 

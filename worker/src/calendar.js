@@ -274,6 +274,29 @@ export async function saveCalendarTemplate(env, brandSlug, tpl) {
   ).bind(key, JSON.stringify(tpl)).run();
 }
 
+export async function maybeArchiveJobIfComplete(env, jobId) {
+  const jid = String(jobId || "").trim();
+  if (!jid) return false;
+  try {
+    const counts = await env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS pub_cnt,
+         SUM(CASE WHEN status IN ('ready', 'draft', 'publishing') THEN 1 ELSE 0 END) AS pend_cnt
+       FROM calendar_slots WHERE job_id = ?`
+    ).bind(jid).first();
+    const pubCnt = Number(counts?.pub_cnt || 0);
+    const pendCnt = Number(counts?.pend_cnt || 0);
+    if (pubCnt > 0 && pendCnt === 0) {
+      const upd = await env.DB.prepare(
+        `UPDATE jobs SET status = 'published', updated_at = datetime('now')
+         WHERE job_id = ? AND status IN ('vaulted', 'scheduled')`
+      ).bind(jid).run();
+      return Boolean(upd?.meta?.changes > 0);
+    }
+  } catch {}
+  return false;
+}
+
 export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, opts = {}) {
   await ensureCalendarTables(env);
   if (!opts.skipSync) {
@@ -358,6 +381,14 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   }
   const now = new Date(nowMs);
   const expireCutoff = new Date(nowMs - 15 * 60_000).toISOString();
+
+  // 0. Auto-archive any vaulted/scheduled jobs whose calendar slots are all published (0 pending)
+  await env.DB.prepare(
+    `UPDATE jobs SET status = 'published', updated_at = datetime('now')
+     WHERE status IN ('vaulted', 'scheduled')
+       AND EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status = 'published')
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing'))`
+  ).run().catch(() => {});
 
   // 1. Silently retire expired empty slots so the calendar never becomes a wall of overdue red debt
   await env.DB.prepare(
@@ -1400,6 +1431,7 @@ export async function runCalendarReminders(env) {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
           ).bind(s.slot_id).run();
+          if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
@@ -1428,6 +1460,7 @@ export async function runCalendarReminders(env) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
         ).bind(s.slot_id).run();
+        if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
@@ -2132,15 +2165,19 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_done") {
+    const slotRow = await env.DB.prepare(`SELECT job_id FROM calendar_slots WHERE slot_id = ?`).bind(arg).first().catch(() => null);
     await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
     ).bind(arg).run();
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✅ Отмечено опубликованным" });
+    const archived = slotRow?.job_id ? await maybeArchiveJobIfComplete(env, slotRow.job_id) : false;
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: archived ? "✅ Всё вышло → в Архив!" : "✅ Отмечено опубликованным" });
     if (msgId) {
       await tgApi(token, "editMessageText", {
         chat_id: chatId,
         message_id: msgId,
-        text: "✅ Слот отмечен как опубликованный!",
+        text: archived
+          ? "✅ Слот опубликован! Все площадки этого ролика вышли — материал перенесён в Архив."
+          : "✅ Слот отмечен как опубликованный!",
         reply_markup: { inline_keyboard: [[{ text: "📅 Календарь", callback_data: "cal_view:today" }]] },
       });
     }

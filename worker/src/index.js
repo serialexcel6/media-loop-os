@@ -100,7 +100,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.7.8";
+const OS_VERSION = "5.7.9";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -125,12 +125,11 @@ async function sendContentHub(env, chatId) {
       inline_keyboard: [
         [
           { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
-          { text: "📅 Календарь 2.0", callback_data: "cal_view:today" },
+          { text: "📡 3 темы под видео", callback_data: "discover_signals:3" },
         ],
-        [{ text: "📡 3 темы под видео", callback_data: "discover_signals:3" }],
         [
-          { text: "💡 Банк идей", callback_data: "open_ideas:list" },
           { text: "🎬 Своя тема (/new)", callback_data: "sys_open:new_help" },
+          { text: "📅 Календарь", callback_data: "cal_view:today" },
         ],
       ],
     },

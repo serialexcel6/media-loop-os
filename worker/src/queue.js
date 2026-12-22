@@ -27,6 +27,7 @@ const STOP_WORDS = new Set([
   "как", "что", "это", "и", "в", "на", "к", "с", "из", "от", "о", "об", "для", "не", "ни",
   "но", "или", "когда", "почему", "кто", "где", "уже", "еще", "очень", "только", "через", "себе", "тебе", "людей",
   "the", "and", "for", "that", "this", "with", "from", "your", "you", "how", "why", "what", "when", "are", "not",
+  "анатомія", "ефект", "пастка", "секрет", "правило", "психологія", "стосунки", "стосунків", "відносини",
 ]);
 
 function safeParseJson(raw, fallback = {}) {
@@ -65,7 +66,7 @@ export function extractTopicTokens(job) {
   const tokens = new Set();
   for (const w of raw.split(/\s+/)) {
     if (w.length >= 4 && !STOP_WORDS.has(w)) {
-      tokens.add(w.slice(0, 6));
+      tokens.add(w.slice(0, 5));
     }
   }
   return {
