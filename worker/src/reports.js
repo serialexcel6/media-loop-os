@@ -81,7 +81,8 @@ export async function buildLimitsReport(env) {
     }
   }
 
-  const ytTotal = 6;
+  // YouTube Data API v3 (Jun 2026): 100/day videos.insert & 100/day search.list separate buckets
+  const ytTotal = 100;
   const ytLeft = Math.max(0, ytTotal - todayPub);
   const ytPct = Math.round((ytLeft / ytTotal) * 100);
 
@@ -98,13 +99,55 @@ export async function buildLimitsReport(env) {
   const cfAiLeft = Math.max(0, cfAiTotal - todayFluxScenes * 60);
   const cfAiPct = Math.round((cfAiLeft / cfAiTotal) * 100);
 
+  // Live Threads / IG / TikTok / Gemini Search Grounding (Tier 1: 5,000 free/month)
+  const activeBrand = await getActiveBrand(env);
+  let threadsToday = 0;
+  let monthSearchEst = 0;
+  let ttConnected = false;
+  try {
+    const thRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE platform = 'threads' AND status = 'published' AND date(updated_at) = date('now')`
+    ).first();
+    threadsToday = Number(thRow?.cnt || 0);
+  } catch {}
+  try {
+    const mpRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM morning_pages WHERE strftime('%Y-%m', digest_date) = strftime('%Y-%m', 'now')`
+    ).first();
+    monthSearchEst = Number(mpRow?.cnt || 0) * 6;
+  } catch {}
+  try {
+    const ttRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_oauth_tokens'`).first();
+    ttConnected = Boolean(ttRow?.value);
+  } catch {}
+
+  const thCfg = await getThreadsConfig(env, activeBrand).catch(() => null);
+  const igCfg = await getInstagramConfig(env, activeBrand).catch(() => null);
+  let thTokenNote = "⚪ не подкл.";
+  if (thCfg?.access_token) {
+    const expMs = thCfg.expires_at ? Date.parse(thCfg.expires_at) : 0;
+    const daysLeft = expMs ? Math.max(0, Math.round((expMs - Date.now()) / 86400000)) : null;
+    thTokenNote = daysLeft !== null ? `токен ${daysLeft}д` : "активен";
+  }
+
+  const thTotal = 250;
+  const thLeft = Math.max(0, thTotal - threadsToday);
+  const gsTotal = 5000;
+  const gsLeft = Math.max(0, gsTotal - monthSearchEst);
+  const gsPct = Math.round((gsLeft / gsTotal) * 100);
+
   return [
-    "📊 <b>Лимиты на сегодня (остаток)</b>",
+    "📊 <b>Лимиты на сегодня (2026)</b>",
     "",
-    `YouTube:    ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b> шт (${ytPct}%)`,
-    `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b> шт (${ttsPct}%)`,
+    `YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (insert/search)`,
+    `Gemini Search: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
+    `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
     `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
     `CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,
+    `Threads:    ${makeBar(thLeft, thTotal)} <b>${thLeft}/${thTotal}</b>/24ч (${thTokenNote})`,
+    `Instagram:  ${igCfg?.access_token ? "🟩🟩🟩🟩🟩🟩 <b>200 req/ч</b> (активен)" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
+    `TikTok API: ${ttConnected ? "🟩🟩🟩🟩🟩🟩 <b>OAuth активен</b>" : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
+    `CF Worker:  🟩🟩🟩🟩🟩🟩 <b>100K/д · 3/5 крон · 50 subreq</b>`,
     `Flow (T5):  🟩🟩🟩🟩🟩🟩 <b>50/д + 1000/м</b>`,
     `Drive:      🟩🟩🟩🟩🟩🟩 <b>2 ТБ</b>`,
     `GitHub/FF:  🟩🟩🟩🟩🟩🟩 <b>∞ ($0)</b>`,

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from core.http_retry import urlopen_with_retry
 
 from core.gdrive import download_file, get_google_access_token, make_readable_basename
 from core.telegram_handoff import (
@@ -39,7 +40,7 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{worker_url}{path}", data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urlopen_with_retry(req, timeout=30) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")

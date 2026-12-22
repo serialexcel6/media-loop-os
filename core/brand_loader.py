@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import urllib.error
 import urllib.request
+from core.http_retry import urlopen_with_retry
 from typing import Any
 
 KNOWLEDGE_FILES = (
@@ -164,7 +165,7 @@ def _fetch_brand_from_worker(brand_slug: str) -> dict[str, Any] | None:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urlopen_with_retry(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             brand = data.get("brand")
             if isinstance(brand, dict) and brand.get("is_synced"):

@@ -14,6 +14,7 @@ from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
+from core.http_retry import urlopen_with_retry
 
 TIKTOK_INBOX_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TIKTOK_STATUS_URL = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
@@ -32,7 +33,7 @@ def _worker_get_tiktok_token(brand_slug: str) -> tuple[str | None, str]:
         method="GET",
         headers={"X-Worker-Secret": worker_secret, "User-Agent": "MediaLoopOS/4.3"},
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data.get("connected"):
         return None, "TikTok не подключён (выполни /tiktok)"
@@ -54,7 +55,7 @@ def _tiktok_json_post(access_token: str, url: str, payload: dict[str, Any]) -> d
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with urlopen_with_retry(req, timeout=45) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
@@ -150,7 +151,7 @@ def upload_video_to_tiktok_inbox(
                 },
             )
             try:
-                with urllib.request.urlopen(put_req, timeout=180) as resp:
+                with urlopen_with_retry(put_req, timeout=180) as resp:
                     if resp.status not in (200, 201, 206):
                         raise RuntimeError(f"Unexpected upload status {resp.status}")
             except urllib.error.HTTPError as exc:

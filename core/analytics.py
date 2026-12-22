@@ -12,6 +12,7 @@ from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
+from core.http_retry import urlopen_with_retry
 
 from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
@@ -33,7 +34,7 @@ def _yt_get_json(access_token: str, endpoint: str, params: dict[str, Any]) -> di
             "User-Agent": "MediaLoopOS/4.2",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -48,7 +49,7 @@ def _yt_analytics_get_json(access_token: str, params: dict[str, Any]) -> dict[st
             "User-Agent": "MediaLoopOS/4.2",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -216,7 +217,12 @@ def fetch_youtube_deep_analytics(
         shares = int(m.get("shares") or 0)
         if avg_sec > 0 or avg_pct > 0:
             v["avg_watch_sec"] = round(avg_sec, 1)
-            v["full_watch_rate"] = round(avg_pct, 1)
+            v["average_view_pct"] = round(avg_pct, 1)
+            ret = v.get("retention_json")
+            if not isinstance(ret, dict):
+                ret = {}
+            ret["average_view_pct"] = round(avg_pct, 1)
+            v["retention_json"] = ret
             v["total_watch_sec"] = round(tot_sec, 1)
             if shares > 0:
                 v["shares"] = max(int(v.get("shares") or 0), shares)
@@ -302,7 +308,7 @@ def _push_analytics_to_worker(payload: dict[str, Any]) -> dict[str, Any] | None:
             "User-Agent": "MediaLoopOS/4.2",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -362,8 +368,10 @@ def build_self_learning_markdown(
         deep = []
         if v.get("avg_watch_sec"):
             deep.append(f"avg_watch={v['avg_watch_sec']}s")
+        if v.get("average_view_pct"):
+            deep.append(f"avg_pct={v['average_view_pct']}%")
         if v.get("full_watch_rate"):
-            deep.append(f"avg_pct={v['full_watch_rate']}%")
+            deep.append(f"full_watch={v['full_watch_rate']}%")
         if v.get("saves"):
             deep.append(f"saves={v['saves']}")
         deep_str = f" | {', '.join(deep)}" if deep else ""

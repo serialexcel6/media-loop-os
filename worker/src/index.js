@@ -99,6 +99,8 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
+const OS_VERSION = "5.7.2";
+
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
   let gapLine = "";
@@ -168,6 +170,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
   const text = [
     t(lang, "sys_title"),
     "",
+    `• 🧬 Версия OS: <code>v${OS_VERSION}</code>`,
     `• ${t(lang, "sys_brand")}: <code>${active}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
     "",
@@ -738,7 +741,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: "5.7.1" });
+      return Response.json({ ok: true, service: "media-loop-os-hub", stage: OS_VERSION });
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints

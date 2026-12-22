@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 import urllib.error
 import urllib.request
+from core.http_retry import urlopen_with_retry
 import uuid
 from typing import Any
 
@@ -76,7 +77,7 @@ def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, lab
             headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.4"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urlopen_with_retry(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")

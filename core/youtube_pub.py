@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import urllib.error
 import urllib.request
+from core.http_retry import urlopen_with_retry
 
 
 def upload_youtube_short(
@@ -48,7 +49,7 @@ def upload_youtube_short(
         },
     )
     try:
-        with urllib.request.urlopen(init_req, timeout=60) as init_resp:
+        with urlopen_with_retry(init_req, timeout=60) as init_resp:
             upload_url = init_resp.headers.get("Location")
             if not upload_url:
                 raise RuntimeError("YouTube resumable upload did not return Location header")
@@ -67,7 +68,7 @@ def upload_youtube_short(
         },
     )
     try:
-        with urllib.request.urlopen(put_req, timeout=240) as put_resp:
+        with urlopen_with_retry(put_req, timeout=240) as put_resp:
             info = json.loads(put_resp.read().decode("utf-8"))
             video_id = str(info["id"])
             url = f"https://youtube.com/shorts/{video_id}"

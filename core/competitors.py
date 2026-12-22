@@ -18,6 +18,7 @@ from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
+from core.http_retry import urlopen_with_retry
 
 from core.analytics import parse_iso8601_duration
 from core.gdrive import ensure_project_tree, get_google_access_token, upload_file_to_folder
@@ -99,7 +100,7 @@ def _send_tg_message(tg_token: str, tg_chat: str, text: str, keyboard: list[list
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
-    urllib.request.urlopen(req, timeout=20).read()
+    urlopen_with_retry(req, timeout=20).read()
 
 
 def _yt_get(access_token: str, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -112,7 +113,7 @@ def _yt_get(access_token: str, endpoint: str, params: dict[str, Any]) -> dict[st
             "User-Agent": "MediaLoopOS/4.1",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -126,7 +127,7 @@ def _worker_api(method: str, path: str, payload: dict[str, Any] | None = None) -
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{worker_url}{path}", data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -262,7 +263,7 @@ def analyze_outliers_with_gemini(
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with urlopen_with_retry(req, timeout=45) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         text = raw["candidates"][0]["content"]["parts"][0]["text"]
         parsed = json.loads(text)

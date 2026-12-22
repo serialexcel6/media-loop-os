@@ -619,11 +619,53 @@ def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, An
             f"Render QA failed: duration mismatch (video={actual_dur:.2f}s, audio={expected_duration:.2f}s)"
         )
 
+    # Silence check (volumedetect): reject muted/corrupted TTS audio tracks
+    max_volume_db: float | None = None
+    try:
+        vol_proc = subprocess.run(
+            ["ffmpeg", "-v", "info", "-i", str(video_path), "-af", "volumedetect", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        m_vol = re.search(r"max_volume:\s*([-+]?\d+(?:\.\d+)?)\s*dB", vol_proc.stderr or "")
+        if m_vol:
+            max_volume_db = float(m_vol.group(1))
+            if max_volume_db < -45.0:
+                raise RuntimeError(f"Render QA failed: audio track is silent (max_volume={max_volume_db:.1f} dB)")
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
+
+    # Black-frame check (blackdetect): reject broken/black video renders
+    black_duration_sec = 0.0
+    try:
+        blk_proc = subprocess.run(
+            ["ffmpeg", "-v", "info", "-i", str(video_path), "-vf", "blackdetect=d=1.5:pix_th=0.08", "-an", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        for m_blk in re.finditer(r"black_duration:(\d+(?:\.\d+)?)", blk_proc.stderr or ""):
+            black_duration_sec += float(m_blk.group(1))
+        max_allowed_black = max(2.0, actual_dur * 0.25)
+        if black_duration_sec > max_allowed_black:
+            raise RuntimeError(
+                f"Render QA failed: extended black frames ({black_duration_sec:.1f}s > {max_allowed_black:.1f}s)"
+            )
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
+
     return {
         "width": width,
         "height": height,
         "duration": round(actual_dur, 2),
         "size_bytes": video_path.stat().st_size,
+        "max_volume_db": max_volume_db,
+        "black_duration_sec": round(black_duration_sec, 2),
         "qa_passed": True,
     }
 

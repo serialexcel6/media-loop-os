@@ -19,6 +19,7 @@ from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
+from core.http_retry import urlopen_with_retry
 import zipfile
 
 from core.gdrive import (
@@ -45,7 +46,7 @@ def _worker_request(method: str, path: str, payload: dict[str, Any] | None = Non
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{worker_url}{path}", data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=40) as resp:
+    with urlopen_with_retry(req, timeout=40) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -58,7 +59,7 @@ def _tiktok_api(access_token: str, method: str, url: str, payload: dict[str, Any
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urlopen_with_retry(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -582,6 +583,7 @@ def ingest_drive_analytics_inbox(
     processed_count = 0
     csv_tables = 0
     error_count = 0
+    parsed_files: list[tuple[str, str]] = []
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
@@ -614,31 +616,45 @@ def ingest_drive_analytics_inbox(
                         if v:
                             audience_profile[k] = v
 
-                processed_count += 1
-                try:
-                    move_file_to_folder(access_token, fid, inbox_id, processed_id)
-                except Exception as move_exc:
-                    print(f"[tiktok:inbox] Move to processed/ skipped for {fname}: {move_exc}", flush=True)
+                parsed_files.append((fid, fname))
             except Exception as exc:
                 error_count += 1
                 print(f"[tiktok:inbox] Failed on {fname}: {exc}", flush=True)
 
     videos_to_push = list(merged_by_id.values())
     upserted = 0
+    sync_ok = True
     if videos_to_push:
         for i in range(0, len(videos_to_push), 25):
             chunk = videos_to_push[i : i + 25]
             payload: dict[str, Any] = {"brand_slug": brand_slug, "videos": chunk}
             if i == 0 and audience_profile:
                 payload["audience_profile"] = audience_profile
-            res = _worker_request("POST", "/api/analytics/sync", payload) or {}
+            res = _worker_request("POST", "/api/analytics/sync", payload)
+            if not isinstance(res, dict) or not res.get("ok"):
+                sync_ok = False
+                error_count += 1
+                print(f"[tiktok:inbox] Worker sync failed on chunk {i // 25 + 1}; keeping files in inbox/", flush=True)
+                break
             upserted += int(res.get("upserted_videos") or len(chunk))
     elif audience_profile:
-        _worker_request(
+        res = _worker_request(
             "POST",
             "/api/analytics/sync",
             {"brand_slug": brand_slug, "videos": [], "audience_profile": audience_profile},
         )
+        if not isinstance(res, dict) or not res.get("ok"):
+            sync_ok = False
+            error_count += 1
+            print("[tiktok:inbox] Worker audience sync failed; keeping files in inbox/", flush=True)
+
+    if sync_ok and parsed_files:
+        for fid, fname in parsed_files:
+            try:
+                move_file_to_folder(access_token, fid, inbox_id, processed_id)
+                processed_count += 1
+            except Exception as move_exc:
+                print(f"[tiktok:inbox] Move to processed/ skipped for {fname}: {move_exc}", flush=True)
 
     print(
         f"[tiktok:inbox] Processed {processed_count} files ({csv_tables} CSVs, {error_count} errors, {remaining} remaining) "

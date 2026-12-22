@@ -123,15 +123,31 @@ export async function upsertAnalytics(env, payload) {
   const nowMs = Date.now();
 
   const existingMap = new Map();
+  const jobMetaByVid = new Map();
+  const jobMetaByTitle = new Map();
   if (videos.length > 0) {
     try {
       const existingRows = await env.DB.prepare(
         `SELECT platform, video_id, views, prev_views, published_at, spike_alerted_at,
-                retention_json, traffic_sources_json, demographics_json, source
+                retention_json, traffic_sources_json, demographics_json, source, voice, tier
          FROM analytics_videos WHERE brand_slug = ?`
       ).bind(brandSlug).all();
       for (const r of existingRows?.results || []) {
         existingMap.set(`${r.platform}:${r.video_id}`, r);
+      }
+    } catch {}
+    try {
+      const jobRows = await env.DB.prepare(
+        `SELECT topic, voice, video_meta_json FROM jobs WHERE brand_slug = ? AND status IN ('published', 'scheduled', 'vaulted') ORDER BY updated_at DESC LIMIT 120`
+      ).bind(brandSlug).all();
+      for (const jr of jobRows?.results || []) {
+        const jm = safeParseJson(jr.video_meta_json, {});
+        const info = { voice: String(jr.voice || jm.voice || "").trim(), tier: String(jm.tier || "").trim().toLowerCase() };
+        if (!info.voice && !info.tier) continue;
+        if (jm.youtube_video_id) jobMetaByVid.set(String(jm.youtube_video_id).trim(), info);
+        if (jm.tiktok_publish_id) jobMetaByVid.set(String(jm.tiktok_publish_id).trim(), info);
+        const normT = String(jr.topic || jm.title || "").toLowerCase().replace(/[^a-z0-9а-яёіїєґ]+/gi, " ").trim().slice(0, 48);
+        if (normT && !jobMetaByTitle.has(normT)) jobMetaByTitle.set(normT, info);
       }
     } catch {}
   }
@@ -155,7 +171,8 @@ export async function upsertAnalytics(env, payload) {
       const pct = (delta / oldViews) * 100;
       const pubMs = existing.published_at ? Date.parse(existing.published_at) : 0;
       const ageHours = pubMs ? (nowMs - pubMs) / 3600000 : 999;
-      const lastAlertMs = spikeAlertedAt ? Date.parse(String(spikeAlertedAt).replace(" ", "T") + "Z") : 0;
+      const rawAlert = spikeAlertedAt ? String(spikeAlertedAt).trim() : "";
+      const lastAlertMs = rawAlert ? Date.parse(/Z|[+-]\d{2}:?\d{2}$/i.test(rawAlert) ? rawAlert : rawAlert.replace(" ", "T") + "Z") : 0;
       const hoursSinceAlert = lastAlertMs ? (nowMs - lastAlertMs) / 3600000 : 999;
 
       if (ageHours >= 48 && hoursSinceAlert >= 48 && ((delta >= 500 && pct >= 25) || delta >= 2000)) {
@@ -177,6 +194,10 @@ export async function upsertAnalytics(env, payload) {
     const incomingSource = String(v.source || "api").trim();
     const mergedSource =
       existing?.source && existing.source !== incomingSource ? "hybrid" : incomingSource;
+    const normTitle = String(v.title || "").toLowerCase().replace(/[^a-z0-9а-яёіїєґ]+/gi, " ").trim().slice(0, 48);
+    const matchedJob = jobMetaByVid.get(videoId) || (normTitle ? jobMetaByTitle.get(normTitle) : null);
+    const resolvedVoice = String(v.voice || existing?.voice || matchedJob?.voice || "").trim();
+    const resolvedTier = String(v.tier || existing?.tier || matchedJob?.tier || "").trim().toLowerCase();
 
     batchStmts.push(env.DB.prepare(
       `INSERT INTO analytics_videos (
@@ -196,6 +217,8 @@ export async function upsertAnalytics(env, payload) {
          comments = CASE WHEN excluded.comments > 0 THEN MAX(excluded.comments, analytics_videos.comments) ELSE analytics_videos.comments END,
          shares = CASE WHEN excluded.shares > 0 THEN MAX(excluded.shares, analytics_videos.shares) ELSE analytics_videos.shares END,
          saves = CASE WHEN excluded.saves > 0 THEN MAX(excluded.saves, analytics_videos.saves) ELSE analytics_videos.saves END,
+         voice = CASE WHEN excluded.voice != '' THEN excluded.voice ELSE analytics_videos.voice END,
+         tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE analytics_videos.tier END,
          avg_watch_sec = CASE WHEN excluded.avg_watch_sec > 0 THEN excluded.avg_watch_sec ELSE analytics_videos.avg_watch_sec END,
          total_watch_sec = CASE WHEN excluded.total_watch_sec > 0 THEN MAX(excluded.total_watch_sec, analytics_videos.total_watch_sec) ELSE analytics_videos.total_watch_sec END,
          full_watch_rate = CASE WHEN excluded.full_watch_rate > 0 THEN excluded.full_watch_rate ELSE analytics_videos.full_watch_rate END,
@@ -221,8 +244,8 @@ export async function upsertAnalytics(env, payload) {
         Math.max(0, Number(v.comments) || 0),
         Math.max(0, Number(v.shares) || 0),
         Math.max(0, Number(v.saves) || 0),
-        String(v.voice || ""),
-        String(v.tier || ""),
+        resolvedVoice,
+        resolvedTier,
         Math.max(0, Number(v.avg_watch_sec) || 0),
         Math.max(0, Number(v.total_watch_sec) || 0),
         Math.max(0, Number(v.full_watch_rate) || 0),

@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-**Version:** `v5.0.9` (2026-12-21)
+**Version:** `v5.7.2` (2026-12-22)
 **Active Focus:** T5 Human Cinema & Recurring Cast integration, dynamic scene-adapted wardrobe, Veo 3.1 Simple Physics prompts, compact iPhone Flow Kit, and T5 music hierarchy.
 
 ## Changes in `v5.0.9`
@@ -58,3 +58,17 @@
 
 ## Stage 5.3.6 — Platform-Specific Pre-Publish Arrow Checklists
 - `worker/src/calendar.js`: Replaced 1-line tips in 5-minute publish reminders with crisp arrow-step pre-publish checklists tailored to each platform & format (covering AI-content labels in TikTok/Instagram/YouTube, 'Not made for kids', high-quality upload toggle, IG 'Share to feed', and X first-reply rule).
+## Stage 5.7.0 — P0 Publish Safety, Atomic Locks & Threads OAuth Hardening (2026-12-22)
+- `core/publish.py` & `core/tiktok_publish.py`: Preserved YouTube `manual`/`off`, added fail-closed `/api/settings/telegram_mode`, flagged missing `master_mp4` on `only=telegram`, fixed `vault` -> `vaulted` typo, required TikTok `SEND_TO_USER_INBOX`/`PUBLISH_COMPLETE` for `ok=True`, returned non-zero exit code on errors.
+- `worker/src/vault.js`, `worker/src/pitch.js`, `worker/src/calendar.js`: Added atomic D1 claim-before-dispatch/send locks with rollback on failure to eliminate duplicate publishing.
+- `worker/src/threads.js` & `worker/src/analytics.js`: Signed SHA-256 OAuth `state` (30m TTL) against CSRF, `escapeHtml` on HTML responses against XSS, UTF-8 byte-aware `clampThreadsText` for 4-byte emojis, 1x/day Telegram alert on Threads token refresh failure, unified `TG_CHANNEL_ID || TELEGRAM_CHANNEL_ID`.
+
+## Stage 5.7.1 — P1 Calendar UUIDs, D1 Batching, Europe/Kyiv DST & Morning Cron Split (2026-12-22)
+- `worker/wrangler.toml` & `worker/src/index.js`: Split heavy morning sync (`30 4 * * *`) from Morning Page (`0 5 * * *`) to stay safely under Cloudflare Free Plan's 50-subrequest/invocation cap; added `🧵 TH` mode status in `sendSystemHub`.
+- `worker/src/analytics.js` & `worker/src/competitors.js`: Batched `upsertAnalytics` and `upsertCompetitorScan` via `env.DB.batch()` (40/chunk) + single pre-SELECT; moved `answerCallbackQuery` to start of `comp_scan`.
+- `worker/src/calendar.js`, `worker/src/vault.js`, `worker/src/telegram.js`: UUID `slot_id`, `reminder_sent=1` only on `ok && message_id`, `threads/text` checklist, due-time Vault sorting without premature `LIMIT 10`, unified dynamic `Europe/Kyiv` DST helpers (EET +2 / EEST +3).
+
+## Stage 5.7.2 — P1 Analytics Fidelity, Render QC, Shared HTTP Retries & 2026 Limits/Version UI (2026-12-22)
+- `worker/src/index.js` & `worker/src/reports.js`: Exposed unified `OS_VERSION` (`v5.7.2`) in `⚙️ Система` and `/health`; upgraded `📊 Лимиты` to 2026 quotas (YouTube v3 100/day, Gemini Search Grounding 5,000/mo, Threads 250/24h + token days left, Instagram 200 req/h, TikTok OAuth, Cloudflare Free).
+- `worker/src/analytics.js`, `worker/src/instagram.js`, `core/analytics.py`, `core/tiktok_analytics.py`: Fixed `spikeAlertedAt` double-`Z` parsing, linked `voice`/`tier` to `analytics_videos`, added Instagram `permalink` + `shares`, separated YouTube `average_view_pct` from `full_watch_rate`, moved TikTok inbox files to `processed/` only after Worker `ok`.
+- `core/render.py` & `core/http_retry.py`: Added `volumedetect` silence and `blackdetect` black-frame QC checks in `verify_render_qa()`; added shared `urlopen_with_retry()` across 9 Python network modules.
