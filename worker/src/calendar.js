@@ -130,8 +130,115 @@ export function sanitizeTelegramHtml(raw) {
   return txt;
 }
 
-async function publishTelegramChannelPost(env, tgChatId, rawText) {
+function isCleanPhotoUrl(u) {
+  const url = String(u || "").trim();
+  if (!/^https:\/\//i.test(url)) return false;
+  if (/\.(svg|ico|gif)(\?|$)/i.test(url)) return false;
+  if (/(logo|avatar|icon|favicon|badge|profile|sprite)/i.test(url)) return false;
+  return (
+    /images\.unsplash\.com\//i.test(url) ||
+    /images\.pexels\.com\//i.test(url) ||
+    /cdn\.pixabay\.com\//i.test(url) ||
+    /\.(jpe?g|png|webp)(\?|$)/i.test(url)
+  );
+}
+
+async function fetchBrandPostPhotos(env, rawQuery = "") {
+  const cleanQ = String(rawQuery || "").replace(/[^a-zA-Z0-9\s-]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  const queries = [cleanQ, "dark moody minimalist architecture"].filter(Boolean);
+
+  // 1. Optional Pexels API
+  const pexelsKey = String(env.PEXELS_API_KEY || "").trim();
+  if (pexelsKey) {
+    for (const q of queries) {
+      try {
+        const resp = await fetch(
+          `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&orientation=landscape&per_page=8&size=medium`,
+          { headers: { Authorization: pexelsKey }, signal: AbortSignal.timeout(5000) }
+        );
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        const urls = (data?.photos || []).map((p) => p?.src?.large || p?.src?.landscape || "").filter(Boolean);
+        if (urls.length) return urls;
+      } catch {}
+    }
+  }
+
+  // 2. Optional Unsplash API
+  const unsplashKey = String(env.UNSPLASH_ACCESS_KEY || "").trim();
+  if (unsplashKey) {
+    for (const q of queries) {
+      try {
+        const resp = await fetch(
+          `https://api.unsplash.com/search/photos?query=${encodeURIComponent(q)}&orientation=landscape&per_page=8`,
+          { headers: { Authorization: `Client-ID ${unsplashKey}` }, signal: AbortSignal.timeout(5000) }
+        );
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        const urls = (data?.results || []).map((p) => p?.urls?.regular || "").filter(Boolean);
+        if (urls.length) return urls;
+      } catch {}
+    }
+  }
+
+  // 3. Optional Pixabay API
+  const pixabayKey = String(env.PIXABAY_API_KEY || "").trim();
+  if (pixabayKey) {
+    for (const q of queries) {
+      try {
+        const resp = await fetch(
+          `https://pixabay.com/api/?key=${encodeURIComponent(pixabayKey)}&q=${encodeURIComponent(q)}&image_type=photo&orientation=horizontal&per_page=8`,
+          { signal: AbortSignal.timeout(5000) }
+        );
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        const urls = (data?.hits || []).map((p) => p?.largeImageURL || p?.webformatURL || "").filter(Boolean);
+        if (urls.length) return urls;
+      } catch {}
+    }
+  }
+
+  // 4. Zero-setup default via existing TAVILY_API_KEY (include_images: true on Unsplash/Pexels)
+  if (env.TAVILY_API_KEY) {
+    for (const q of queries) {
+      try {
+        const res = await tavilySearch(env, `${q} aesthetic photography`, {
+          includeImages: true,
+          includeDomains: ["unsplash.com", "pexels.com"],
+          maxResults: 5,
+          days: 365,
+          timeoutMs: 6000,
+        });
+        const urls = (res?.images || []).filter(isCleanPhotoUrl);
+        if (urls.length) return urls;
+      } catch {}
+    }
+  }
+  return [];
+}
+
+async function publishTelegramChannelPost(env, tgChatId, rawText, photoQuery = "") {
   const htmlText = sanitizeTelegramHtml(rawText);
+  const plainText = String(rawText || "").replace(/<\/?(?:b|i|blockquote)>/gi, "").trim();
+  const hasPhotoProvider = Boolean(
+    env.PEXELS_API_KEY || env.UNSPLASH_ACCESS_KEY || env.PIXABAY_API_KEY || env.TAVILY_API_KEY
+  );
+  if (hasPhotoProvider && plainText.length <= 1000) {
+    const candidates = await fetchBrandPostPhotos(env, photoQuery);
+    if (candidates.length) {
+      const start = Math.floor(Math.random() * candidates.length);
+      for (let i = 0; i < Math.min(2, candidates.length); i++) {
+        const photoUrl = candidates[(start + i) % candidates.length];
+        const photoRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendPhoto", {
+          chat_id: String(tgChatId),
+          photo: photoUrl,
+          caption: htmlText,
+          parse_mode: "HTML",
+        });
+        if (photoRes?.ok) return photoRes;
+      }
+    }
+  }
   let res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: String(tgChatId),
     text: htmlText,
@@ -139,10 +246,9 @@ async function publishTelegramChannelPost(env, tgChatId, rawText) {
     disable_web_page_preview: true,
   });
   if (!res?.ok && /parse entities|can't parse/i.test(String(res?.description || ""))) {
-    const plain = String(rawText || "").replace(/<\/?(?:b|i|blockquote)>/gi, "").trim();
     res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: String(tgChatId),
-      text: plain,
+      text: plainText,
       disable_web_page_preview: true,
     });
   }
@@ -1111,12 +1217,12 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 
   const formatSpecs = {
     "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang}. STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
-    "telegram/post": `Write an editorial, visually clean Telegram channel post in ${lang} using ONLY safe Telegram HTML tags (<b>, <i>, <blockquote>) sparingly and organically:
-1) Line 1: a sharp bold headline/thesis wrapped in <b>...</b> (also works as a push-notification preview, max 90 chars).
-2) 2-3 airy short paragraphs (2-3 sentences each) with at most 1-2 short key phrases highlighted in <b> or <i> (never bold whole paragraphs, no emoji clutter, no bullet lists unless truly needed).
-3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest psychological insight, law, or aphorism of the post (1-2 sentences).
+    "telegram/post": `Write an editorial, visually clean Telegram channel post in ${lang} (STRICTLY 550-850 characters total so it fits cleanly under a photo caption) using ONLY safe Telegram HTML tags (<b>, <i>, <blockquote>) sparingly and organically:
+1) Line 1: a sharp bold headline/thesis wrapped in <b>...</b> (also works as a push-notification preview, max 85 chars).
+2) 2-3 crisp, airy paragraphs (2 sentences each) with at most 1-2 short key phrases highlighted in <b> or <i> (never bold whole paragraphs, no emoji clutter).
+3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest insight, law, or aphorism of the post (1-2 sentences).
 4) Final line: a short, natural closing question in <i>...</i> to invite comments.
-Keep it refined, understated, and human — never spammy or over-formatted.`,
+5) In extra_text, put ONLY a 2-4 word English visual search query for a moody, atmospheric stock photo matching the brand's aesthetic and this post's theme (e.g. "dark minimalist marble shadow" or "moody silhouette window rain").`,
     "threads/text": `Write ONE conversational, reply-provoking Threads post in ${lang}. STRICTLY <= 460 characters total including spaces and line breaks (hard limit 500). Strong opening hook, crisp relatable insight, closing question that sparks discussion. No hashtag spam, no links.`,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write a 3-frame Instagram Stories sequence in ${lang}: Frame 1 (hook/question), Frame 2 (core insight), Frame 3 (interactive poll/reaction CTA). Format clearly as "1️⃣ ... 2️⃣ ... 3️⃣ ...".`,
@@ -1348,7 +1454,10 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
     }
   }
   if (s.extra_text) {
-    lines.push("", `<b>Подпись / описание / 1-й ответ:</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
+    const exTitle = (s.platform === "telegram" && s.format === "post")
+      ? "🖼 Фото-тема:"
+      : "Подпись / описание / 1-й ответ:";
+    lines.push("", `<b>${exTitle}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
   }
 
   const kb = [];
@@ -1474,7 +1583,7 @@ export async function runCalendarReminders(env) {
         ).bind(s.slot_id).run();
         if (!(claim?.meta?.changes > 0)) continue;
 
-        const postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text);
+        const postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
         if (postRes?.ok) {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
@@ -2213,7 +2322,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         await sendText(token, chatId, "⚠️ TG-канал не привязан (/set_tg_channel @канал).");
         return true;
       }
-      const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text);
+      const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
       if (res?.ok) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`

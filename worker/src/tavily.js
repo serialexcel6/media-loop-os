@@ -23,6 +23,7 @@ export async function tavilySearch(env, query, opts = {}) {
     topic: "general",
     days,
     include_answer: false,
+    ...(opts.includeImages ? { include_images: true } : {}),
   };
   if (Array.isArray(opts.includeDomains) && opts.includeDomains.length) {
     payload.include_domains = opts.includeDomains;
@@ -57,7 +58,16 @@ export async function tavilySearch(env, query, opts = {}) {
         content: String(r?.content || "").replace(/\s+/g, " ").trim().slice(0, 360),
       }))
       .filter((r) => /^https?:\/\//i.test(r.url) && r.title);
-    return { ok: results.length > 0, results, error: results.length ? "" : "Tavily returned 0 results" };
+    const rawImages = Array.isArray(data?.images) ? data.images : [];
+    const images = rawImages
+      .map((item) => (typeof item === "string" ? item : String(item?.url || "")).trim())
+      .filter((u) => /^https?:\/\//i.test(u));
+    return {
+      ok: results.length > 0 || images.length > 0,
+      results,
+      images,
+      error: results.length || images.length ? "" : "Tavily returned 0 results",
+    };
   } catch (e) {
     clearTimeout(timer);
     return { ok: false, results: [], error: `Tavily: ${String(e?.message || "timeout").slice(0, 60)}` };
