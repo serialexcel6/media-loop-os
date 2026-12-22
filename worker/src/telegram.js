@@ -126,6 +126,8 @@ export function getKyivDateParts(dateObj = new Date()) {
   return {
     ymd: `${map.year}-${map.month}-${map.day}`,
     hhmm: `${hh}:${map.minute}`,
+    hour: Number(hh),
+    minute: Number(map.minute),
     year: Number(map.year),
     dow: dowJsMap[map.weekday] ?? 1,
   };
