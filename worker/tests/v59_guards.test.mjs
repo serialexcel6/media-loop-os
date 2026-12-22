@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getKyivDateParts } from "../src/telegram.js";
@@ -42,4 +43,13 @@ test("Ukrainian purity guard triggers for Ukrainian language and skips English",
   assert.ok(ukRule.length > 40);
   const enRule = ukrainianPurityRule("English");
   assert.equal(enRule, "");
+});
+
+test("OS_VERSION in worker/src/index.js matches STATE.md version", () => {
+  const indexSrc = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  const stateSrc = fs.readFileSync(new URL("../../STATE.md", import.meta.url), "utf8");
+  const m1 = indexSrc.match(/const OS_VERSION = "([^"]+)"/);
+  const m2 = stateSrc.match(/\*\*Version:\*\* v([^\s(]+)/);
+  assert.ok(m1 && m2, "Version markers must exist in index.js and STATE.md");
+  assert.equal(m1[1], m2[1]);
 });
