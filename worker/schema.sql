@@ -1,4 +1,4 @@
--- MediaLoop OS operational D1 schema (11 tables, 100% brand-agnostic, Stage 4.2)
+-- MediaLoop OS operational D1 schema (12 tables, 100% brand-agnostic, Stage 5.7)
 
 CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
@@ -174,3 +174,5 @@ CREATE TABLE IF NOT EXISTS calendar_slots (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_slots_brand_sched ON calendar_slots(brand_slug, scheduled_utc);
+CREATE INDEX IF NOT EXISTS idx_analytics_videos_brand_plat ON analytics_videos(brand_slug, platform);
+CREATE INDEX IF NOT EXISTS idx_jobs_brand_status ON jobs(brand_slug, status);

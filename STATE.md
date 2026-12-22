@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-**Version:** `v5.7.3` (2026-12-22)
+**Version:** `v5.7.4` (2026-12-22)
 **Active Focus:** T5 Human Cinema & Recurring Cast integration, dynamic scene-adapted wardrobe, Veo 3.1 Simple Physics prompts, compact iPhone Flow Kit, and T5 music hierarchy.
 
 ## Changes in `v5.0.9`
@@ -77,3 +77,8 @@
 - `worker/src/tavily.js`: Added lightweight Tavily Search API helper (1,000 free basic searches/month, no credit card required, secret via `env.TAVILY_API_KEY`).
 - `worker/src/competitors.js` & `worker/src/calendar.js`: Routed 6-platform Radar and live Calendar search through Tavily + free Gemini JSON structuring when `TAVILY_API_KEY` is configured (falling back cleanly to Gemini native grounding otherwise).
 - `worker/src/reports.js` & `worker/src/index.js`: Added `Tavily Web` to `📊 Лимиты` and bumped `OS_VERSION` to `5.7.3`.
+
+## Stage 5.7.4 — P2 Automated Test Suite, Brand-Agnostic Guard & D1 Indexes (2026-12-22)
+- `tests/worker.test.mjs`, `tests/test_core.py`, `scripts/verify.sh`: Added zero-dependency Node + Python automated test suite covering all Worker JS & Core PY syntax checks, Europe/Kyiv DST, Tavily search, Threads UTF-8/XSS/OAuth guards, HTTP retries, publish safety invariants, D1 schema checks, and a strict brand-agnosticism guard.
+- `worker/schema.sql`: Added `idx_analytics_videos_brand_plat` and `idx_jobs_brand_status` D1 indexes and updated schema header to 12 tables (Stage 5.7).
+- `worker/src/index.js`: Bumped `OS_VERSION` to `5.7.4`.
