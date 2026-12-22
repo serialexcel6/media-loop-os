@@ -268,33 +268,75 @@ Return ONLY valid JSON (no markdown fences):
   ]
 }`;
 
-  let parsed = null;
-  for (const att of COMP_GEMINI_ATTEMPTS) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), att.timeoutMs + 4000);
+  function extractItemsJson(rawText) {
+    const cleaned = String(rawText || "")
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
+      const obj = JSON.parse(cleaned);
+      if (Array.isArray(obj?.items) && obj.items.length) return obj;
+    } catch {}
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      try {
+        const obj = JSON.parse(cleaned.slice(start, end + 1));
+        if (Array.isArray(obj?.items) && obj.items.length) return obj;
+      } catch {}
+    }
+    return null;
+  }
+
+  let parsed = null;
+  let lastErr = "";
+  let usedSearch = false;
+
+  // Pass 1: try with live Google Search grounding; Pass 2: fallback to strict JSON mode
+  const passes = [
+    { useSearch: true, timeoutExtra: 6000 },
+    { useSearch: false, timeoutExtra: 0 },
+  ];
+  for (const pass of passes) {
+    if (parsed) break;
+    for (const att of COMP_GEMINI_ATTEMPTS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), att.timeoutMs + pass.timeoutExtra);
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const bodyObj = {
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 1600 },
-          tools: [{ google_search: {} }],
-        }),
-      });
-      clearTimeout(timer);
-      if (!resp.ok) continue;
-      const data = await resp.json();
-      const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim() || "";
-      const m = raw.match(/\{[\s\S]*\}/);
-      if (m) {
-        parsed = JSON.parse(m[0]);
-        break;
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 1800,
+            ...(pass.useSearch ? {} : { responseMimeType: "application/json" }),
+          },
+          ...(pass.useSearch ? { tools: [{ google_search: {} }] } : {}),
+        };
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify(bodyObj),
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          lastErr = `${att.model}${pass.useSearch ? "+search" : ""}: HTTP ${resp.status}`;
+          continue;
+        }
+        const data = await resp.json();
+        const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim() || "";
+        const obj = extractItemsJson(raw);
+        if (obj) {
+          parsed = obj;
+          usedSearch = pass.useSearch;
+          break;
+        }
+        lastErr = `${att.model}${pass.useSearch ? "+search" : ""}: empty/non-JSON`;
+      } catch (e) {
+        clearTimeout(timer);
+        lastErr = `${att.model}: ${String(e?.message || "timeout").slice(0, 60)}`;
       }
-    } catch {
-      clearTimeout(timer);
     }
   }
 
@@ -302,6 +344,7 @@ Return ONLY valid JSON (no markdown fences):
   const items = Array.isArray(parsed?.items) ? parsed.items.slice(0, 8) : [];
   let saved = 0;
   const byPlat = { tiktok: 0, instagram: 0, threads: 0, x: 0 };
+  const preview = [];
 
   for (let i = 0; i < items.length; i++) {
     const tr = items[i];
@@ -336,8 +379,14 @@ Return ONLY valid JSON (no markdown fences):
     ).run();
     saved += 1;
     byPlat[plat] = (byPlat[plat] || 0) + 1;
+    preview.push({
+      platform: plat,
+      title: title.slice(0, 90),
+      hook: String(tr?.hook_pattern || "").slice(0, 80),
+      url: urlStr,
+    });
   }
-  return { ok: true, outliers: saved, by_platform: byPlat };
+  return { ok: saved > 0, outliers: saved, by_platform: byPlat, preview, used_search: usedSearch, error: saved > 0 ? "" : (lastErr || "no items") };
 }
 
 export async function upsertCompetitorScan(env, payload) {
@@ -511,7 +560,7 @@ export async function handleCompetitorsCommand(env, chatId) {
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
   const { count, text } = await buildCompetitorsDashboard(env, active, lang);
-  const manageLabel = count > 0 ? `${t(lang, "btn_manage_comp")} (${count})` : t(lang, "btn_manage_comp");
+  const manageLabel = count > 0 ? `📋 Список (${count})` : "📋 Список";
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text,
@@ -520,7 +569,7 @@ export async function handleCompetitorsCommand(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: t(lang, "btn_scan_comp"), callback_data: "comp_scan:run" },
+          { text: "🔍 Скан YouTube", callback_data: "comp_scan:run" },
           { text: "🌐 Радар 6 соцсетей", callback_data: "comp_social_scan:run" },
         ],
         [
@@ -630,17 +679,31 @@ export async function handleCompetitorsCallback(env, chatId, cb, action, arg) {
       scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {} })),
     ]);
     const bp = radarRes.by_platform || {};
+    const lines = [
+      radarRes.outliers > 0 || (tgRes.outliers || 0) > 0
+        ? `✅ <b>Радар прорывов завершён</b>${radarRes.used_search ? " (живой поиск)" : ""}:`
+        : "⚠️ <b>Радар вернул 0 прорывов:</b>",
+      `• 💬 Telegram: каналов ${tgRes.scanned || 0}, прорывов ${tgRes.outliers || 0}${tgRes.scanned ? "" : " (добавь через /add_comp https://t.me/канал)"}`,
+      `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
+      `• 🧵 Threads: ${bp.threads || 0} · 𝕏 X: ${bp.x || 0}`,
+    ];
+    if (radarRes.error) {
+      lines.push(`⚠️ Детали: <code>${escapeHtml(radarRes.error)}</code>`);
+    }
+    if (Array.isArray(radarRes.preview) && radarRes.preview.length) {
+      lines.push("", "🔥 <b>Найденные темы и приёмы:</b>");
+      for (const p of radarRes.preview.slice(0, 6)) {
+        const ico = COMP_PLAT_ICONS[p.platform] || "🌐";
+        const h = p.hook ? ` — <i>${escapeHtml(p.hook)}</i>` : "";
+        lines.push(`• ${ico} ${shortWordsLink(p.title, p.url, 5, 36)}${h}`);
+      }
+    }
+    lines.push("", "<i>Сохранено в базу прорывов для Playbook и Календаря.</i>");
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
       parse_mode: "HTML",
-      text: [
-        "✅ <b>Мультиплатформенный радар прорывов завершён:</b>",
-        `• 💬 Telegram: проверено каналов ${tgRes.scanned || 0}, прорывов: ${tgRes.outliers || 0}`,
-        `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
-        `• 🧵 Threads: ${bp.threads || 0} · 𝕏 X: ${bp.x || 0}`,
-        "",
-        "<i>Все темы, хуки и приёмы сохранены в базу прорывов и сразу участвуют в Playbook и Календаре. Для точного скана YouTube нажми «🔄 Сканировать».</i>",
-      ].join("\n"),
+      disable_web_page_preview: true,
+      text: lines.join("\n"),
     });
     return true;
   }
