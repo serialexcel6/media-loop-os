@@ -125,41 +125,53 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     "}",
   ].join("\n");
 
-  const attempts = [
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 9000 },
-    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 8000 },
-    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 5000 },
-  ];
   const attemptErrors = [];
 
-  for (const { model, useSearch, timeoutMs } of attempts) {
+  async function tryPitchModel({ model, useSearch, timeoutMs }) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const payload = {
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: isRepitch ? 0.85 : 0.6 },
+    const buildPayload = (disableThinking) => {
+      const p = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: isRepitch ? 0.85 : 0.6, maxOutputTokens: 1536 },
+      };
+      if (disableThinking) {
+        p.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+      if (useSearch) {
+        p.tools = [{ google_search: {} }];
+      } else {
+        p.generationConfig.responseMimeType = "application/json";
+      }
+      return p;
     };
-    if (useSearch) {
-      payload.tools = [{ google_search: {} }];
-    } else {
-      payload.generationConfig.responseMimeType = "application/json";
-    }
+
     try {
-      const res = await fetch(url, {
+      let res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs || 10000),
+        body: JSON.stringify(buildPayload(true)),
+        signal: AbortSignal.timeout(timeoutMs || 14000),
       });
+      if (res.status === 400) {
+        res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify(buildPayload(false)),
+          signal: AbortSignal.timeout(timeoutMs || 14000),
+        });
+      }
       if (!res.ok) {
-        attemptErrors.push(`${model}${useSearch ? "+s" : ""}:${res.status}`);
-        continue;
+        const err = `${model}${useSearch ? "+s" : ""}:${res.status}`;
+        attemptErrors.push(err);
+        throw new Error(err);
       }
       const data = await res.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const rawText = parts.map((p) => p.text || "").join("").trim();
       if (!rawText) {
-        attemptErrors.push(`${model}:empty`);
-        continue;
+        const err = `${model}:empty`;
+        attemptErrors.push(err);
+        throw new Error(err);
       }
       const parsed = parseJsonBlock(rawText);
       if (parsed && parsed.title && parsed.viewer_value) {
@@ -168,14 +180,33 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
         parsed._has_live_research = useSearch;
         return { pitch: parsed, error: "" };
       }
-      attemptErrors.push(`${model}:fields`);
+      const err = `${model}:fields`;
+      attemptErrors.push(err);
+      throw new Error(err);
     } catch (err) {
-      const msg = `${model}${useSearch ? "+s" : ""}:${String(err).slice(0, 60)}`;
-      attemptErrors.push(msg);
+      const rawMsg = err?.message || String(err);
+      const msg = rawMsg.startsWith(model) ? rawMsg : `${model}${useSearch ? "+s" : ""}:${rawMsg.slice(0, 60)}`;
+      if (!attemptErrors.includes(msg)) attemptErrors.push(msg);
       console.error(`[pitch:${model}] search=${useSearch} error:`, msg);
+      throw new Error(msg);
     }
   }
-  return { pitch: null, error: attemptErrors.join(" | ") || "Gemini timeout" };
+
+  const primaryBatch = [
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 14000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 14000 },
+  ];
+  try {
+    return await Promise.any(primaryBatch.map((cfg) => tryPitchModel(cfg)));
+  } catch {
+    // Fall back to gemini-3.8-flash with remaining budget
+  }
+
+  try {
+    return await tryPitchModel({ model: "gemini-3.8-flash", useSearch: false, timeoutMs: 10000 });
+  } catch {
+    return { pitch: null, error: attemptErrors.join(" | ") || "Gemini timeout" };
+  }
 }
 
 export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, isRepitch = false) {

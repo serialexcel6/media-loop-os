@@ -195,42 +195,54 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
     "}",
   ].join("\n");
 
-  // Worker ctx.waitUntil() has a 30s hard limit: use fast Flash models with tight timeouts
-  const attempts = [
-    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 9000 },
-    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 8000 },
-    { model: "gemini-3.8-flash", useSearch: false, timeoutMs: 5000 },
-  ];
+  // Worker ctx.waitUntil() has a 30s hard limit: disable thinking latency and race primary Flash models
   const attemptErrors = [];
 
-  for (const { model, useSearch, timeoutMs } of attempts) {
+  async function trySignalModel({ model, useSearch, timeoutMs }) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const payload = {
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.75 },
+    const buildPayload = (disableThinking) => {
+      const p = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.75, maxOutputTokens: 2048 },
+      };
+      if (disableThinking) {
+        p.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+      if (useSearch) {
+        p.tools = [{ google_search: {} }];
+      } else {
+        p.generationConfig.responseMimeType = "application/json";
+      }
+      return p;
     };
-    if (useSearch) {
-      payload.tools = [{ google_search: {} }];
-    } else {
-      payload.generationConfig.responseMimeType = "application/json";
-    }
+
     try {
-      const res = await fetch(url, {
+      let res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs || 10000),
+        body: JSON.stringify(buildPayload(true)),
+        signal: AbortSignal.timeout(timeoutMs || 14000),
       });
+      if (res.status === 400) {
+        res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify(buildPayload(false)),
+          signal: AbortSignal.timeout(timeoutMs || 14000),
+        });
+      }
       if (!res.ok) {
-        attemptErrors.push(`${model}${useSearch ? "+s" : ""}:${res.status}`);
-        continue;
+        const err = `${model}${useSearch ? "+s" : ""}:${res.status}`;
+        attemptErrors.push(err);
+        throw new Error(err);
       }
       const data = await res.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const rawText = parts.map((p) => p.text || "").join("").trim();
       if (!rawText) {
-        attemptErrors.push(`${model}:empty`);
-        continue;
+        const err = `${model}:empty`;
+        attemptErrors.push(err);
+        throw new Error(err);
       }
       const parsed = parseJsonArrayOrObject(rawText);
       const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.signals) ? parsed.signals : []);
@@ -251,15 +263,33 @@ export async function discoverDailySignals(env, brandSlug, count = 3) {
       if (valid.length > 0) {
         return { signals: valid, error: "", profile };
       }
-      attemptErrors.push(`${model}:0_valid`);
+      const err = `${model}:0_valid`;
+      attemptErrors.push(err);
+      throw new Error(err);
     } catch (err) {
-      const msg = `${model}${useSearch ? "+s" : ""}:${String(err).slice(0, 60)}`;
-      attemptErrors.push(msg);
+      const rawMsg = err?.message || String(err);
+      const msg = rawMsg.startsWith(model) ? rawMsg : `${model}${useSearch ? "+s" : ""}:${rawMsg.slice(0, 60)}`;
+      if (!attemptErrors.includes(msg)) attemptErrors.push(msg);
       console.error(`[signals:${model}] search=${useSearch} error:`, msg);
+      throw new Error(msg);
     }
   }
 
-  return { signals: [], error: attemptErrors.join(" | ") || "Gemini signals timeout", profile };
+  const primaryBatch = [
+    { model: "gemini-flash-latest", useSearch: false, timeoutMs: 14000 },
+    { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 14000 },
+  ];
+  try {
+    return await Promise.any(primaryBatch.map((cfg) => trySignalModel(cfg)));
+  } catch {
+    // Fall back to gemini-3.8-flash with remaining budget
+  }
+
+  try {
+    return await trySignalModel({ model: "gemini-3.8-flash", useSearch: false, timeoutMs: 10000 });
+  } catch {
+    return { signals: [], error: attemptErrors.join(" | ") || "Gemini signals timeout", profile };
+  }
 }
 
 export async function sendDailySignals(env, chatId, count = 3) {
