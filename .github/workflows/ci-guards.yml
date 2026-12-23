@@ -1,0 +1,25 @@
+name: CI — Guard Tests (Python + Worker)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Pillow for card guards
+        run: pip install -q pillow
+      - name: Run Python core guards
+        run: python3 -m unittest core/test_v59_guards.py -v
+      - name: Run Worker JS guards
+        run: node --test worker/tests/v59_guards.test.mjs
