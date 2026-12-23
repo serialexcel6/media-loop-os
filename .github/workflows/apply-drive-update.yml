@@ -189,7 +189,7 @@ jobs:
               if push_res.returncode != 0:
                   raise RuntimeError(f"git push failed:\n{push_res.stdout}\n{push_res.stderr}")
 
-                    arch_id = find_folder(token, "archive", sys_id)
+          arch_id = find_folder(token, "archive", sys_id)
           patch_url = f"https://www.googleapis.com/drive/v3/files/{zip_id}"
           if arch_id:
               patch_url += f"?addParents={arch_id}&removeParents={upd_id}"
