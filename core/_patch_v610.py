@@ -2299,7 +2299,7 @@ def _patch_all(root: Path) -> list[str]:
         '            self.assertTrue(any("попередити" in h["found"].lower() for h in hits))\n'
         '            from core.pipeline import _extract_preview_thumb_b64\n'
         '            self.assertTrue(len(_extract_preview_thumb_b64(t1_1["9x16"], td_p)) > 100)\n'
-        '            th_src = (ROOT / "core" / "telegram_handoff.py").read_text(encoding="utf-8")\n'
+        '            th_src = (Path(__file__).resolve().parent / "telegram_handoff.py").read_text(encoding="utf-8")\n'
         '            self.assertIn("<blockquote expandable>", th_src)\n'
         '            self.assertIn("🏛 Разбор ИИ", th_src)',
         "add v6.1.0 unit checks for uk_purity, Pillow thumb, and collapsible previews",
