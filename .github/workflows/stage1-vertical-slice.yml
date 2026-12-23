@@ -20,30 +20,42 @@ on:
         required: false
         default: ""
       mode:
-        description: "pitch | render | repair | remix_music | review_preview | t5_kit | t5_assemble | sync_brands | sync_analytics | sync_competitors | discover_competitors | weekly_strategy | breakout_hunter | breakout_council | agent_report | full"
+        description: "pitch | render | repair | remix_music | review_preview | t4_kit | t4_assemble | t5_kit | t5_assemble | sync_brands | sync_analytics | sync_competitors | discover_competitors | weekly_strategy | breakout_hunter | breakout_council | agent_report | d1_backup | full"
         required: false
         default: "full"
       tier:
-        description: "t1 | t2 | t3 | t4 | t5"
+        description: "t1 | t1_1 | t2 | t2_1 | t3 | t4 | t5"
         required: false
         default: "t3"
 
 jobs:
   render:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Cache pip & Whisper models
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/huggingface
+          key: ${{ runner.os }}-medialoop-ml-v1
+          restore-keys: |
+            ${{ runner.os }}-medialoop-ml-
       - name: Install system & Python dependencies
         run: |
           MODE="${{ github.event.inputs.mode || 'full' }}"
           TIER="${{ github.event.inputs.tier || 't3' }}"
           case "$MODE" in
-            render|repair|remix_music|t5_assemble|full)
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+            render|repair|remix_music|t4_assemble|t5_assemble|full)
+              if [ "$TIER" != "t1" ] && [ "$TIER" != "t1_1" ] && [ "$TIER" != "t2" ] && [ "$TIER" != "t2_1" ] || [ "$MODE" = "remix_music" ] || [ "$MODE" = "t4_assemble" ] || [ "$MODE" = "t5_assemble" ]; then
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+              fi
               ;;
           esac
           case "$MODE" in
@@ -52,8 +64,8 @@ jobs:
               ;;
           esac
           case "$MODE" in
-            render|repair|t5_assemble|full)
-              if [ "$TIER" != "t1" ] && [ "$TIER" != "t2" ]; then
+            render|repair|t4_assemble|t5_assemble|full)
+              if [ "$TIER" != "t1" ] && [ "$TIER" != "t1_1" ] && [ "$TIER" != "t2" ] && [ "$TIER" != "t2_1" ]; then
                 pip install -q faster-whisper
               fi
               ;;
