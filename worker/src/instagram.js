@@ -264,7 +264,7 @@ export async function syncInstagramAnalytics(env, brandSlug) {
   return { ok: true, ...statsObj };
 }
 
-export async function publishInstagramMedia(env, brandSlug, { format = "reels", mediaUrl = "", caption = "" }) {
+async function _ensureIgReadyConfig(env, brandSlug) {
   let cfg = await getInstagramConfig(env, brandSlug);
   if (!cfg?.access_token) {
     return { ok: false, error: "Instagram не подключён (добавь INSTAGRAM_ACCESS_TOKEN в Cloudflare Secrets)" };
@@ -275,49 +275,150 @@ export async function publishInstagramMedia(env, brandSlug, { format = "reels", 
     cfg = { ...cfg, api_mode: resolved.api_mode, user_id: resolved.user_id, username: resolved.username };
     await saveInstagramMeta(env, brandSlug, cfg);
   }
-  if (!mediaUrl || !/^https:\/\//i.test(mediaUrl)) {
-    return { ok: false, error: "нужен прямой публичный HTTPS-файл для IG API" };
+  return {
+    ok: true,
+    cfg,
+    apiBase: cfg.api_mode === "unified" ? IG_UNIFIED_BASE : IG_LEGACY_BASE,
+  };
+}
+
+export async function finishInstagramContainer(env, brandSlug, containerId) {
+  const cid = String(containerId || "").trim();
+  if (!cid) return { ok: false, error: "missing container_id" };
+  const ready = await _ensureIgReadyConfig(env, brandSlug);
+  if (!ready.ok) return ready;
+  const { cfg, apiBase } = ready;
+
+  const stRes = await fetch(
+    `${apiBase}/${encodeURIComponent(cid)}?fields=status_code,status&access_token=${encodeURIComponent(cfg.access_token)}`
+  );
+  const stData = await stRes.json().catch(() => ({}));
+  const statusCode = String(stData?.status_code || "").toUpperCase();
+  if (statusCode === "ERROR" || statusCode === "EXPIRED") {
+    return { ok: false, error: `IG container ${statusCode}${stData?.status ? `: ${stData.status}` : ""}` };
+  }
+  if (statusCode && statusCode !== "FINISHED") {
+    return { ok: true, pending: true, status: statusCode, container_id: cid };
   }
 
-  const apiBase = cfg.api_mode === "unified" ? IG_UNIFIED_BASE : IG_LEGACY_BASE;
-  const params = new URLSearchParams({ access_token: cfg.access_token });
-  if (caption && format !== "stories") params.set("caption", caption);
-
-  if (format === "reels") {
-    params.set("media_type", "REELS");
-    params.set("video_url", mediaUrl);
-  } else if (format === "stories") {
-    params.set("media_type", "STORIES");
-    if (/\.(mp4|mov)(\?|$)/i.test(mediaUrl)) params.set("video_url", mediaUrl);
-    else params.set("image_url", mediaUrl);
-  } else {
-    params.set("image_url", mediaUrl);
-  }
-
-  const createRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
-    method: "POST",
-    body: params,
+  const pubParams = new URLSearchParams({
+    creation_id: cid,
+    access_token: cfg.access_token,
   });
-  const createData = await createRes.json().catch(() => ({}));
-  if (!createRes.ok || !createData?.id) {
-    return { ok: false, error: String(createData?.error?.message || `container HTTP ${createRes.status}`) };
+  const pubRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media_publish`, {
+    method: "POST",
+    body: pubParams,
+  });
+  const pubData = await pubRes.json().catch(() => ({}));
+  if (!pubRes.ok || !pubData?.id) {
+    return { ok: false, error: String(pubData?.error?.message || `publish HTTP ${pubRes.status}`) };
+  }
+  return { ok: true, published: true, media_id: pubData.id };
+}
+
+export async function publishInstagramMedia(
+  env,
+  brandSlug,
+  { format = "reels", mediaUrl = "", mediaUrls = [], caption = "", isVideo = false, asyncContainer = false } = {}
+) {
+  const ready = await _ensureIgReadyConfig(env, brandSlug);
+  if (!ready.ok) return ready;
+  const { cfg, apiBase } = ready;
+
+  const fmt = String(format || "reels").toLowerCase();
+  const validUrls = (Array.isArray(mediaUrls) ? mediaUrls : [])
+    .map((u) => String(u || "").trim())
+    .filter((u) => /^https:\/\//i.test(u))
+    .slice(0, 10);
+  const singleUrl = /^https:\/\//i.test(String(mediaUrl || "").trim()) ? String(mediaUrl).trim() : "";
+
+  let containerId = "";
+
+  if (fmt === "carousel") {
+    if (validUrls.length < 2) {
+      return { ok: false, error: "для карусели Instagram нужно минимум 2 публичных HTTPS-слайда" };
+    }
+    const childIds = [];
+    for (const imgU of validUrls) {
+      const cParams = new URLSearchParams({
+        image_url: imgU,
+        is_carousel_item: "true",
+        access_token: cfg.access_token,
+      });
+      const cRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
+        method: "POST",
+        body: cParams,
+      });
+      const cData = await cRes.json().catch(() => ({}));
+      if (!cRes.ok || !cData?.id) {
+        return { ok: false, error: String(cData?.error?.message || `carousel item HTTP ${cRes.status}`) };
+      }
+      childIds.push(String(cData.id));
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+    const parentParams = new URLSearchParams({
+      media_type: "CAROUSEL",
+      children: childIds.join(","),
+      access_token: cfg.access_token,
+    });
+    if (caption) parentParams.set("caption", caption);
+    const pRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
+      method: "POST",
+      body: parentParams,
+    });
+    const pData = await pRes.json().catch(() => ({}));
+    if (!pRes.ok || !pData?.id) {
+      return { ok: false, error: String(pData?.error?.message || `carousel container HTTP ${pRes.status}`) };
+    }
+    containerId = String(pData.id);
+  } else {
+    const targetUrl = singleUrl || validUrls[0] || "";
+    if (!targetUrl) {
+      return { ok: false, error: "нужен прямой публичный HTTPS-файл для IG API" };
+    }
+    const params = new URLSearchParams({ access_token: cfg.access_token });
+    if (caption && fmt !== "stories") params.set("caption", caption);
+    const treatAsVideo = isVideo || /\.(mp4|mov)(\?|$)/i.test(targetUrl);
+    if (fmt === "reels") {
+      params.set("media_type", "REELS");
+      params.set("video_url", targetUrl);
+      params.set("share_to_feed", "true");
+    } else if (fmt === "stories") {
+      params.set("media_type", "STORIES");
+      if (treatAsVideo) params.set("video_url", targetUrl);
+      else params.set("image_url", targetUrl);
+    } else {
+      params.set("image_url", targetUrl);
+    }
+    const createRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
+      method: "POST",
+      body: params,
+    });
+    const createData = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !createData?.id) {
+      return { ok: false, error: String(createData?.error?.message || `container HTTP ${createRes.status}`) };
+    }
+    containerId = String(createData.id);
   }
 
-  const containerId = createData.id;
+  const maxPolls = asyncContainer ? 2 : 6;
   let lastStatus = "";
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < maxPolls; i++) {
     const stRes = await fetch(
-      `${apiBase}/${encodeURIComponent(containerId)}?fields=status_code&access_token=${encodeURIComponent(cfg.access_token)}`
+      `${apiBase}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(cfg.access_token)}`
     );
     const stData = await stRes.json().catch(() => ({}));
-    lastStatus = String(stData?.status_code || "");
+    lastStatus = String(stData?.status_code || "").toUpperCase();
     if (lastStatus === "FINISHED") break;
     if (lastStatus === "ERROR" || lastStatus === "EXPIRED") {
-      return { ok: false, error: `IG container ${lastStatus}` };
+      return { ok: false, error: `IG container ${lastStatus}${stData?.status ? `: ${stData.status}` : ""}` };
     }
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, 2200));
   }
   if (lastStatus && lastStatus !== "FINISHED") {
+    if (asyncContainer) {
+      return { ok: true, pending: true, status: lastStatus, container_id: containerId };
+    }
     return { ok: false, error: `IG container not ready: ${lastStatus}` };
   }
 
@@ -333,5 +434,5 @@ export async function publishInstagramMedia(env, brandSlug, { format = "reels", 
   if (!pubRes.ok || !pubData?.id) {
     return { ok: false, error: String(pubData?.error?.message || `publish HTTP ${pubRes.status}`) };
   }
-  return { ok: true, media_id: pubData.id };
+  return { ok: true, published: true, media_id: pubData.id, media_type: fmt.toUpperCase() };
 }

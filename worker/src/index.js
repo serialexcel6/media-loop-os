@@ -67,7 +67,7 @@ import {
   upsertCompetitorScan,
 } from "./competitors.js";
 import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
-import { syncInstagramAnalytics } from "./instagram.js";
+import { finishInstagramContainer, publishInstagramMedia, syncInstagramAnalytics } from "./instagram.js";
 import { handleThreadsOAuthCallback, handleThreadsOAuthStart, publishThreadsPost, syncThreadsAnalytics } from "./threads.js";
 import { syncXAnalytics } from "./x.js";
 import {
@@ -101,7 +101,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.3.1";
+const OS_VERSION = "6.4.0";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -964,6 +964,35 @@ export default {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const thMode = await getPlatformPublishMode(env, "threads");
       return Response.json({ ok: true, threads_mode: thMode });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/settings/instagram_mode") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const igMode = await getPlatformPublishMode(env, "instagram");
+      return Response.json({ ok: true, instagram_mode: igMode });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/instagram/publish") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => ({}));
+      const brand = String(body.brand_slug || (await getActiveBrand(env))).trim();
+      const res = await publishInstagramMedia(env, brand, {
+        format: String(body.format || "reels"),
+        mediaUrl: String(body.media_url || ""),
+        mediaUrls: Array.isArray(body.media_urls) ? body.media_urls : [],
+        caption: String(body.caption || ""),
+        isVideo: Boolean(body.is_video),
+        asyncContainer: Boolean(body.async_container),
+      });
+      return Response.json(res, { status: res.ok ? 200 : 400 });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/instagram/finish") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => ({}));
+      const brand = String(body.brand_slug || (await getActiveBrand(env))).trim();
+      const res = await finishInstagramContainer(env, brand, String(body.container_id || ""));
+      return Response.json(res, { status: res.ok ? 200 : 400 });
     }
 
     if (request.method === "POST" && url.pathname === "/api/threads/publish") {

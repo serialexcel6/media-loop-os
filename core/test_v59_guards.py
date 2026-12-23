@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.3.1" in line for line in lines))
+        self.assertTrue(any("v6.4.0" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -239,7 +239,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertIn("def _call_pass2_with_failover", br_src2)
             self.assertGreaterEqual(br_src2.count("_call_pass2_with_failover("), 4)
             pub_src2 = (Path(__file__).resolve().parent / "publish.py").read_text(encoding="utf-8")
-            self.assertIn('if only in ("tiktok", "telegram")', pub_src2)
+            self.assertIn('if only in ("tiktok", "telegram", "instagram")', pub_src2)
 
     def test_v592_ux_and_security_invariants(self):
         repo_root = Path(__file__).resolve().parent.parent

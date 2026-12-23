@@ -447,7 +447,7 @@ const EXTRA_PLATFORM_MODES = {
     key: "ig_publish_mode",
     icon: "📸",
     name: "Instagram",
-    autoLabel: "🚀 Автопубликация (при подключённом API; без API — напоминание за 5 мин)",
+    autoLabel: "🚀 Автопостинг (Reels T3–T5 + Карусели T2.1/T2.2 + репост в Stories; T1.1/T1.2 и T0 Stories — вручную)",
     autoToast: "🚀 Instagram: Авто",
     manualToast: "🛑 Instagram: Вручную",
   },

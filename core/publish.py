@@ -10,11 +10,18 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from core.http_retry import urlopen_with_retry
 
-from core.gdrive import download_file, get_google_access_token, make_readable_basename
+from core.gdrive import (
+    download_file,
+    get_google_access_token,
+    make_file_public_video,
+    make_readable_basename,
+    revoke_file_permission,
+)
 from core.telegram_handoff import (
     publish_photo_to_channel,
     publish_video_to_channel,
@@ -49,6 +56,63 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
 
 
 
+
+def _publish_instagram_via_worker(
+    brand_slug: str,
+    fmt: str,
+    caption: str = "",
+    media_url: str = "",
+    media_urls: list[str] | None = None,
+    is_video: bool = False,
+    max_wait_sec: int = 90,
+) -> dict:
+    """Calls Cloudflare Worker /api/instagram/publish + polls /api/instagram/finish until Meta finishes transcoding."""
+    payload: dict = {
+        "brand_slug": brand_slug,
+        "format": fmt,
+        "caption": caption,
+        "is_video": is_video,
+        "async_container": True,
+    }
+    if media_url:
+        payload["media_url"] = media_url
+    if media_urls:
+        payload["media_urls"] = media_urls
+    res = _worker_request("POST", "/api/instagram/publish", payload)
+    if not res.get("ok"):
+        return res
+    if not res.get("pending"):
+        return res
+    cid = str(res.get("container_id") or "").strip()
+    if not cid:
+        return {"ok": False, "error": "IG pending without container_id"}
+    deadline = time.monotonic() + max_wait_sec
+    while time.monotonic() < deadline:
+        time.sleep(5)
+        fin = _worker_request(
+            "POST",
+            "/api/instagram/finish",
+            {"brand_slug": brand_slug, "container_id": cid},
+        )
+        if not fin.get("ok"):
+            return fin
+        if not fin.get("pending"):
+            return fin
+    return {"ok": False, "error": f"IG container timeout after {max_wait_sec}s (id={cid})"}
+
+
+def _build_ig_caption(script: dict) -> str:
+    hook = str(script.get("hook") or script.get("title") or "").strip()
+    body = str(script.get("tiktok_seo_caption") or script.get("youtube_description") or script.get("caption") or "").strip()
+    tags_raw = script.get("tiktok_hashtags") or script.get("hashtags") or []
+    tags = " ".join(str(t).strip() if str(t).strip().startswith("#") else f"#{str(t).strip()}" for t in tags_raw[:5] if str(t).strip())
+    parts = [p for p in (hook, body) if p]
+    base = "\n\n".join(parts)
+    if tags and "#" not in base:
+        base = f"{base}\n\n{tags}" if base else tags
+    return base[:2150]
+
+
 def _ensure_telegram_size_limit(video_path: Path, max_mb: float = 48.0) -> Path:
     """Ensures video is under Telegram Bot API's 50 MB limit by transcoding a compact copy if needed."""
     size_mb = video_path.stat().st_size / (1024 * 1024)
@@ -79,7 +143,7 @@ def main() -> int:
     parser.add_argument(
         "--only",
         default="all",
-        choices=("all", "telegram", "youtube", "tiktok"),
+        choices=("all", "telegram", "youtube", "tiktok", "instagram"),
         help="Target platform(s) to publish or retry",
     )
     args = parser.parse_args()
@@ -128,6 +192,15 @@ def main() -> int:
         th_mode = "manual"
     if th_mode not in ("auto", "manual"):
         th_mode = "manual"
+
+    ig_mode = "manual"
+    try:
+        st_ig = _worker_request("GET", "/api/settings/instagram_mode")
+        ig_mode = str(st_ig.get("instagram_mode") or "manual").strip().lower()
+    except Exception:
+        ig_mode = "manual"
+    if ig_mode not in ("auto", "manual"):
+        ig_mode = "manual"
 
     job = _worker_request("GET", f"/api/jobs/{job_id}")
     script = json.loads(job.get("script_json") or "{}")
@@ -186,6 +259,8 @@ def main() -> int:
                     errors.append(("th", f"Threads: {exc}"))
             published_targets.append("⏭ YouTube Shorts: пропущен (статика T1/T1.1 — для YT Дописів)")
 
+        if only == "instagram":
+            published_targets.append("📎 Instagram (T1.1/T1.2 — вручную): сделай 8с Reels из 9:16 PNG со звуком")
         if only in ("all", "tiktok"):
             try:
                 send_tiktok_publish_kit(
@@ -245,6 +320,26 @@ def main() -> int:
                     errors.append(("th", f"Threads: {exc}"))
             published_targets.append("⏭ YouTube Shorts: пропущен (карусель T2/T2.1 — YT Дописи 1×/2 нед)")
 
+        if only == "instagram" or (only == "all" and ig_mode == "auto"):
+            if len(pub_urls_4x5) >= 2:
+                try:
+                    ig_cap = _build_ig_caption(script)
+                    ig_res = _publish_instagram_via_worker(
+                        brand_slug_pub,
+                        "carousel",
+                        caption=ig_cap,
+                        media_urls=pub_urls_4x5[:10],
+                    )
+                    if ig_res.get("ok"):
+                        st_res = _publish_instagram_via_worker(brand_slug_pub, "stories", media_url=pub_urls_4x5[0])
+                        st_tag = " + Stories ✅" if st_res.get("ok") else ""
+                        published_targets.append(f"✅ Instagram: карусель 4:5 ({len(pub_urls_4x5)} сл.){st_tag}")
+                    else:
+                        errors.append(("ig", f"Instagram карусель: {ig_res.get('error', 'error')}"))
+                except Exception as exc:
+                    errors.append(("ig", f"Instagram карусель: {exc}"))
+            elif only == "instagram":
+                errors.append(("ig", "Instagram карусель: нет публичных URL слайдов 4:5"))
         if only in ("all", "tiktok"):
             try:
                 send_tiktok_publish_kit(
@@ -381,6 +476,36 @@ def main() -> int:
                         published_targets.append("📎 TikTok резерв: ссылка на Drive + SEO отправлена в чат")
                     except Exception as exc:
                         errors.append(("tt", f"TikTok Kit: {exc}"))
+        if only == "instagram" or (only == "all" and ig_mode == "auto"):
+            if g_token and drive_file_id:
+                pub_vid_url, perm_id = make_file_public_video(g_token, drive_file_id)
+                try:
+                    ig_cap = _build_ig_caption(script)
+                    ig_res = _publish_instagram_via_worker(
+                        brand_slug_pub,
+                        "reels",
+                        caption=ig_cap,
+                        media_url=pub_vid_url,
+                        is_video=True,
+                    )
+                    if ig_res.get("ok"):
+                        st_res = _publish_instagram_via_worker(
+                            brand_slug_pub,
+                            "stories",
+                            media_url=pub_vid_url,
+                            is_video=True,
+                        )
+                        st_tag = " + Stories ✅" if st_res.get("ok") else ""
+                        published_targets.append(f"✅ Instagram Reels{st_tag}")
+                    else:
+                        errors.append(("ig", f"Instagram Reels: {ig_res.get('error', 'error')}"))
+                except Exception as exc:
+                    errors.append(("ig", f"Instagram Reels: {exc}"))
+                finally:
+                    revoke_file_permission(g_token, drive_file_id, perm_id)
+            elif only == "instagram":
+                errors.append(("ig", "Instagram Reels: отсутствует Google OAuth токен или Master MP4 на Drive"))
+
     report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
     if published_targets:
         report_lines.append("\n".join(published_targets))
@@ -392,6 +517,7 @@ def main() -> int:
         "yt": "🔁 Повторить только YouTube",
         "tg": "🔁 Повторить только Telegram",
         "tt": "🔁 Повторить только TikTok",
+        "ig": "🔁 Повторить только Instagram",
     }
     for plat_key, _ in errors:
         if plat_key in label_map:
@@ -401,7 +527,7 @@ def main() -> int:
     send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
 
     cur_status = str(job.get("status") or "").strip().lower()
-    if only in ("tiktok", "telegram") and cur_status in ("vault", "vaulted", "scheduled"):
+    if only in ("tiktok", "telegram", "instagram") and cur_status in ("vault", "vaulted", "scheduled"):
         # Keep video available in Vault / Queue for YouTube & Telegram publishing
         pass
     else:

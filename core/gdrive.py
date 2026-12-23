@@ -1070,3 +1070,42 @@ def archive_t5_audio_to_library(access_token: str, brand_slug: str, audio_path: 
     upload_file_to_folder(access_token, audio_path, t5_id, target_name, mime)
     print(f"[gdrive] Archived unique T5 track into 04-MUSIC/t5/: {target_name}", flush=True)
     return True
+
+
+def make_file_public_video(access_token: str, file_id: str) -> tuple[str, str]:
+    """Grants temporary anyone-with-link read access for Meta Graph API video ingestion and returns (direct_url, permission_id)."""
+    fid = str(file_id or "").strip()
+    if not fid:
+        return "", ""
+    perm_id = ""
+    try:
+        res = _drive_json(
+            access_token,
+            f"https://www.googleapis.com/drive/v3/files/{fid}/permissions?fields=id",
+            payload={"role": "reader", "type": "anyone"},
+        )
+        perm_id = str(res.get("id") or "")
+    except Exception as exc:
+        print(f"[gdrive] Temporary public video permission warning ({fid}): {exc}", flush=True)
+    return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t", perm_id
+
+
+def revoke_file_permission(access_token: str, file_id: str, permission_id: str) -> None:
+    """Revokes a temporary Drive permission after external platform ingestion completes."""
+    fid = str(file_id or "").strip()
+    pid = str(permission_id or "").strip()
+    if not (fid and pid):
+        return
+    req = urllib.request.Request(
+        f"https://www.googleapis.com/drive/v3/files/{fid}/permissions/{pid}",
+        method="DELETE",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": "MediaLoopOS/6.4",
+        },
+    )
+    try:
+        _urlopen_read_with_retry(req, timeout=30)
+        print(f"[gdrive] Revoked temporary public permission {pid} on {fid}", flush=True)
+    except Exception as exc:
+        print(f"[gdrive] Permission revoke warning ({fid}/{pid}): {exc}", flush=True)

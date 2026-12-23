@@ -5,6 +5,7 @@ import { tavilySearch } from "./tavily.js";
 import { getRecentTopicTitles } from "./signals.js";
 import { getTelegramChannelConfig } from "./analytics.js";
 import { publishThreadsPost } from "./threads.js";
+import { publishInstagramMedia } from "./instagram.js";
 
 const KYIV_TZ = "Europe/Kyiv";
 
@@ -1987,9 +1988,15 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
       { text: "✅ Уже вышло", callback_data: `cal_done:${s.slot_id}` },
     ]);
   } else if (s.status === "ready") {
-    if ((s.platform === "threads" || s.platform === "telegram") && s.body_text) {
+    const igModeCard = s.platform === "instagram"
+      ? await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ig_publish_mode'`).first().catch(() => null)
+      : null;
+    const igCardAuto = String(igModeCard?.value || "").trim().toLowerCase() === "auto";
+    const igCardEligible = igCardAuto && !isStaticTier(s.target_tier) && (s.format === "carousel" || s.format === "post" || (s.format === "reels" && s.job_id));
+    if (((s.platform === "threads" || s.platform === "telegram") && s.body_text) || igCardEligible) {
+      const pLbl = s.platform === "threads" ? "Threads" : (s.platform === "instagram" ? "Instagram" : "Telegram");
       kb.push([
-        { text: `🚀 Опубликовать в ${s.platform === "threads" ? "Threads" : "Telegram"}`, callback_data: `cal_pub_now:${s.slot_id}` },
+        { text: `🚀 Опубликовать в ${pLbl}`, callback_data: `cal_pub_now:${s.slot_id}` },
       ]);
     }
     kb.push([
@@ -2029,6 +2036,8 @@ export async function runCalendarReminders(env) {
   const thAuto = String(thModeRow?.value || "").trim().toLowerCase() === "auto";
   const xModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'x_publish_mode'`).first().catch(() => null);
   const xAuto = String(xModeRow?.value || "").trim().toLowerCase() === "auto";
+  const igModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ig_publish_mode'`).first().catch(() => null);
+  const igAuto = String(igModeRow?.value || "").trim().toLowerCase() === "auto";
 
   // Auto-generate fresh, trend-grounded posts for upcoming empty Threads/Telegram/X slots (15 min before publish)
   const autoFillFrom = new Date(nowMs - 10 * 60_000).toISOString();
@@ -2172,6 +2181,109 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
       autoFailReason = String(dispatch?.error || "ошибка запуска publish workflow");
+    }
+
+    // 100% AUTO: Instagram (Option B Hybrid — T2.1/T2.2 Carousels & Posts direct + Story repost; T3-T5 Reels via workflow; T1.1/T1.2 & T0 Stories stay manual)
+    if (s.platform === "instagram" && igAuto) {
+      const slotTierLow = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
+      const isStaticReelsManual = isStaticTier(slotTierLow);
+      const isT0StoryManual = s.format === "stories" && (!linkedJobMeta.public_url_4x5 && !linkedJobMeta.drive_file_id);
+      if (!isStaticReelsManual && !isT0StoryManual) {
+        const schedMs = Date.parse(s.scheduled_utc);
+        if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
+          continue;
+        }
+        if (s.format === "carousel" && Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
+          const claim = await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+          ).bind(s.slot_id).run();
+          if (!(claim?.meta?.changes > 0)) continue;
+          const igCap = ensureSlotHashtags("instagram", "carousel", s.body_text, linkedJobScript);
+          const igRes = await publishInstagramMedia(env, s.brand_slug, {
+            format: "carousel",
+            mediaUrls: linkedJobMeta.public_urls_4x5,
+            caption: igCap,
+          });
+          if (igRes?.ok) {
+            await env.DB.prepare(
+              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+            ).bind(s.slot_id).run();
+            if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
+            const stRepost = await publishInstagramMedia(env, s.brand_slug, {
+              format: "stories",
+              mediaUrl: linkedJobMeta.public_urls_4x5[0],
+            }).catch(() => ({ ok: false }));
+            const stNote = stRepost?.ok ? " + репост в Stories ✅" : "";
+            await sendText(
+              env.TELEGRAM_BOT_TOKEN,
+              String(env.TELEGRAM_CHAT_ID),
+              `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id}${stNote}`
+            );
+            continue;
+          }
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+          ).bind(s.slot_id).run();
+          autoFailReason = String(igRes?.error || "ошибка Instagram API");
+        } else if (s.format === "post" && linkedJobMeta.public_url_4x5) {
+          const claim = await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+          ).bind(s.slot_id).run();
+          if (!(claim?.meta?.changes > 0)) continue;
+          const igCap = ensureSlotHashtags("instagram", "post", s.body_text, linkedJobScript);
+          const igRes = await publishInstagramMedia(env, s.brand_slug, {
+            format: "post",
+            mediaUrl: String(linkedJobMeta.public_url_4x5),
+            caption: igCap,
+          });
+          if (igRes?.ok) {
+            await env.DB.prepare(
+              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+            ).bind(s.slot_id).run();
+            if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
+            const stRepost = await publishInstagramMedia(env, s.brand_slug, {
+              format: "stories",
+              mediaUrl: String(linkedJobMeta.public_url_4x5),
+            }).catch(() => ({ ok: false }));
+            const stNote = stRepost?.ok ? " + репост в Stories ✅" : "";
+            await sendText(
+              env.TELEGRAM_BOT_TOKEN,
+              String(env.TELEGRAM_CHAT_ID),
+              `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id}${stNote}`
+            );
+            continue;
+          }
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+          ).bind(s.slot_id).run();
+          autoFailReason = String(igRes?.error || "ошибка Instagram API");
+        } else if (s.format === "reels" && s.job_id) {
+          const claim = await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+          ).bind(s.slot_id).run();
+          if (!(claim?.meta?.changes > 0)) continue;
+          const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+            job_id: s.job_id,
+            only: "instagram",
+          });
+          if (dispatch?.ok) {
+            await env.DB.prepare(
+              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+            ).bind(s.slot_id).run();
+            await maybeArchiveJobIfComplete(env, s.job_id);
+            await sendText(
+              env.TELEGRAM_BOT_TOKEN,
+              String(env.TELEGRAM_CHAT_ID),
+              `🚀 Автопубликация запущена: ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id} (+ репост в Stories)`
+            );
+            continue;
+          }
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+          ).bind(s.slot_id).run();
+          autoFailReason = String(dispatch?.error || "ошибка запуска Instagram publish workflow");
+        }
+      }
     }
 
     // 100% AUTO: Threads (T0 text, T1/T1.1 4:5 IMAGE, T2/T2.1 4:5 CAROUSEL)
@@ -2669,7 +2781,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     if (!candidates.length) {
-      const noun = slotIsCarousel ? "карусели (T2)" : (slotIsPost || slotIsStories) ? "карточки (T1)" : "видео (T3–T5)";
+      const noun = slotIsCarousel ? "карусели (T2.1/T2.2)" : (slotIsStatic || s.format === "stories") ? "карточки (T1.1/T1.2)" : "видео (T3–T5)";
       const fbRows = slotIsVideo
         ? [[{ text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3|t4" }]]
         : slotIsCarousel
@@ -2705,7 +2817,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ? { text: "🎬 Снять новое видео", callback_data: "discover_signals:3" }
         : { text: "✨ Сгенерировать с нуля", callback_data: `cal_gen:${s.slot_id}` },
     ]);
-    const pickNoun = slotIsCarousel ? "готовую карусель (T2)" : slotIsPost ? "готовую карточку (T1)" : "готовое видео";
+    const pickNoun = slotIsCarousel ? "готовую карусель (T2.1/T2.2)" : slotIsStatic ? "готовую карточку (T1.1/T1.2)" : "готовое видео";
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
       text: `🌐 <b>Cross-Post Radar (${formatSlotTag(s.platform, s.format)}):</b>\nВыбери ${pickNoun}, которое ещё не выходило на этой площадке:`,
@@ -2911,9 +3023,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         actualSchedUtc = candUtc;
         const slotId = makeSlotId();
         await env.DB.prepare(
-          `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source)
-           VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread')`
-        ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl).run();
+          `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, target_tier)
+           VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread', ?)`
+        ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl, tier).run();
       } else {
         while (isDayBlocked(step.platform, step.format, minYmd)) {
           minYmd = addDaysYmd(minYmd, 1);
@@ -2945,9 +3057,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           actualSchedUtc = candUtc;
           const slotId = makeSlotId();
           await env.DB.prepare(
-            `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source)
-             VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread')`
-          ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl).run();
+            `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, target_tier)
+             VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread', ?)`
+          ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl, tier).run();
         }
         const placedYmd = getKyivParts(new Date(actualSchedUtc)).ymd;
         usedManualYmds.add(placedYmd);
@@ -3078,6 +3190,57 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
     if (!s || !s.body_text) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Слот или текст не найден" });
+      return true;
+    }
+    if (s.platform === "instagram") {
+      const prevSt = String(s.status || "ready");
+      const claim = await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status NOT IN ('publishing', 'published')`
+      ).bind(s.slot_id).run();
+      if (!(claim?.meta?.changes > 0)) {
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Уже публикуется или опубликовано" });
+        return true;
+      }
+      let jMeta = {};
+      let jScript = {};
+      if (s.job_id) {
+        const jr = await env.DB.prepare(`SELECT script_json, video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first().catch(() => null);
+        try { if (jr?.video_meta_json) jMeta = JSON.parse(jr.video_meta_json); } catch {}
+        try { if (jr?.script_json) jScript = JSON.parse(jr.script_json); } catch {}
+      }
+      if (isStaticTier(jMeta.tier || s.target_tier)) {
+        await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ?`).bind(prevSt, s.slot_id).run();
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "T1.1/T1.2 — вручную (8с Reels со звуком)" });
+        return true;
+      }
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📸 Публикую в Instagram..." });
+      if (s.format === "reels" && s.job_id) {
+        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "instagram" });
+        if (disp?.ok) {
+          await env.DB.prepare(`UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`).bind(s.slot_id).run();
+          await maybeArchiveJobIfComplete(env, s.job_id);
+          await sendText(token, chatId, `🚀 Запущена публикация Reels в 📸 Instagram (+ репост в Stories): ${s.title || s.slot_id}`);
+        } else {
+          await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
+          await sendText(token, chatId, `⚠️ Не удалось запустить публикацию Reels в Instagram: ${disp?.error || "ошибка workflow"}`);
+        }
+        return true;
+      }
+      const igCap = ensureSlotHashtags("instagram", s.format, s.body_text, jScript);
+      const igPayload = s.format === "carousel" && Array.isArray(jMeta.public_urls_4x5) && jMeta.public_urls_4x5.length >= 2
+        ? { format: "carousel", mediaUrls: jMeta.public_urls_4x5, caption: igCap }
+        : { format: "post", mediaUrl: String(jMeta.public_url_4x5 || ""), caption: igCap };
+      const igRes = await publishInstagramMedia(env, s.brand_slug || brandSlug, igPayload);
+      if (igRes?.ok) {
+        await env.DB.prepare(`UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`).bind(s.slot_id).run();
+        if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
+        const stUrl = igPayload.mediaUrls?.[0] || igPayload.mediaUrl || "";
+        const stRes = stUrl ? await publishInstagramMedia(env, s.brand_slug || brandSlug, { format: "stories", mediaUrl: stUrl }).catch(() => ({ ok: false })) : { ok: false };
+        await sendText(token, chatId, `✅ Опубликовано в 📸 Instagram: ${s.title || s.slot_id}${stRes?.ok ? " + репост в Stories ✅" : ""}`);
+      } else {
+        await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
+        await sendText(token, chatId, `⚠️ Не удалось опубликовать в Instagram: ${igRes?.error || "ошибка API"}`);
+      }
       return true;
     }
     if (s.platform === "threads" || s.platform === "telegram") {
