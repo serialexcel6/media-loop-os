@@ -76,9 +76,12 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.2.6"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.3.0"'));
+  assert.ok(calSrc.includes("export function prettyTier"));
+  assert.ok(calSrc.includes('id: "mon_tt_st"') && calSrc.includes('id: "tue_ig_st"'));
+  assert.ok(pitchSrc.includes("T1.1 Карточка") && pitchSrc.includes("T1.2 + Фото") && pitchSrc.includes("T2.1 Карусель") && pitchSrc.includes("T2.2 + Фото"));
   assert.ok(calSrc.includes("skipLegacyMigrate: true"));
-  assert.ok(calSrc.includes("const TEMPLATE_VERSION = 8;"));
+  assert.ok(calSrc.includes("const TEMPLATE_VERSION = 9;"));
   assert.ok(calSrc.includes("export function isMainFeedSlot"));
   assert.ok(calSrc.includes("export async function repackUnpublishedCalendar"));
   assert.ok(calSrc.includes('callback_data: "cal_repack:preview"'));
@@ -89,7 +92,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(pitchSrc.includes("t4_assemble"));
   assert.ok(pitchSrc.includes("t4_auto_render"));
   assert.ok(calSrc.includes("resolveAssetForSlot"));
-  assert.ok(calSrc.includes("ytBiweeklySkipped"));
+  assert.ok(calSrc.includes("resolveTemplateTier"));
   assert.ok(calSrc.includes("thPayload.imageUrls"));
   assert.ok(pitchSrc.includes("🏛 Разбор ИИ"));
 });

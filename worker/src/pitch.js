@@ -47,12 +47,12 @@ export function buildPitchKeyboard(jobId) {
   return {
     inline_keyboard: [
       [
-        { text: "🖼 T1 Карточка", callback_data: `tier_t1:${jobId}` },
-        { text: "🌑 T1.1 + Фото", callback_data: `tier_t1_1:${jobId}` },
+        { text: "🖼 T1.1 Карточка", callback_data: `tier_t1:${jobId}` },
+        { text: "🌑 T1.2 + Фото", callback_data: `tier_t1_1:${jobId}` },
       ],
       [
-        { text: "🎠 T2 Карусель", callback_data: `tier_t2:${jobId}` },
-        { text: "🌌 T2.1 + Фото", callback_data: `tier_t2_1:${jobId}` },
+        { text: "🎠 T2.1 Карусель", callback_data: `tier_t2:${jobId}` },
+        { text: "🌌 T2.2 + Фото", callback_data: `tier_t2_1:${jobId}` },
       ],
       [
         { text: "🎬 T3 Мини-фильм", callback_data: `tier_t3:${jobId}` },
@@ -398,8 +398,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     if (action === "edit_menu") {
       if (isStatic || isCarousel) {
         const toggleLbl = isStatic
-          ? (hasPhoto ? "⬛ В T1 (без фото)" : "🌑 В T1.1 (+ фото)")
-          : (hasPhoto ? "⬛ В T2 (без фото)" : "🌌 В T2.1 (+ фото)");
+          ? (hasPhoto ? "⬛ В T1.1 (без фото)" : "🌑 В T1.2 (+ фото)")
+          : (hasPhoto ? "⬛ В T2.1 (без фото)" : "🌌 В T2.2 (+ фото)");
         const row1 = [{ text: toggleLbl, callback_data: `toggle_visual:${jobId}` }];
         if (hasPhoto) {
           row1.push({ text: isStatic ? "🖼 Новый фон" : "🖼 Новые фоны", callback_data: `regen_bg:${jobId}` });
