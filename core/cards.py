@@ -1,13 +1,14 @@
-"""Editorial Card & Carousel Renderer (T1/T1.1 & T2/T2.1) — Dual 9:16 + 4:5 PNG System.
+"""Editorial Card & Carousel Renderer (T1/T1.1 & T2/T2.1) — Dual 9:16 + 4:5 PNG System (v6.1.0).
 
-Brand-agnostic editorial design engine (v6.0.0):
+Brand-agnostic editorial design engine:
 - Pure matte obsidian canvas (#0E0F11), pure white (#FFFFFF), champagne gold (#D4B483)
-- T1 / T2: Pure Swiss-minimalist typography, zero boxes/borders, zero AI clutter
-- T1.1 / T2.1: Organic noir photo blending — desaturated low-key grading, 22% smoothstep
-  alpha feathering directly into #0E0F11 (ZERO harsh rectangular seams), and automatic
-  dark text-legibility scrim behind overlapping typography
+- T1: Pure Swiss-minimalist 3-point saveable checklist card (zero AI clutter)
+- T1.1: Airy atmospheric noir poster layout — Headline + Lead at top, ~45% open noir photo window
+  in the middle, and crisp closing punchline/question at bottom with guaranteed #D4B483 accent
+- T2 / T2.1: 5-slide golden standard carousel (Cover + 3 Insights + Payoff/Question) with dynamic
+  editorial swipe cues (no redundant bottom counters)
+- Automatic 11% FLUX edge trim before 24% smoothstep alpha feathering -> ZERO frame-inside-frame seams
 - Dual aspect-ratio export: 9:16 (1080x1920) + 4:5 (1080x1350 with 1:1 center-safe margins)
-- 5-slide golden standard for T2 / T2.1 (Cover + 3 Points + Payoff/Question)
 """
 
 from __future__ import annotations
@@ -55,6 +56,13 @@ _SHORT_UNBREAKABLE = {
     "к", "о", "с", "из", "от", "за", "для", "без", "при", "под", "над", "об", "или", "но",
     "a", "an", "in", "on", "at", "to", "of", "by", "or", "is", "as", "be",
 }
+
+_SWIPE_HOOKS = (
+    "АЛЕ ЦЕ ЩЕ НЕ ВСЕ →",
+    "І ОСЬ ГОЛОВНА ПАСТКА →",
+    "А ТЕПЕР — ГОЛОВНЕ →",
+    "ДАЛІ — НАЙВАЖЛИВІШЕ →",
+)
 
 
 def _find_custom_brand_font(bold: bool) -> str | None:
@@ -150,7 +158,7 @@ def _wrap_text(
     return lines[:max_lines] if max_lines > 0 else lines
 
 
-def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str, bool]]:
+def _parse_rich_tokens(text: str, auto_highlight: bool = True, force_gold: bool = False) -> list[tuple[str, bool]]:
     raw = re.sub(r"\s+", " ", str(text or "").strip())
     if not raw:
         return []
@@ -169,13 +177,30 @@ def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str
                     tokens[-1] = (prev_w + w, prev_g)
                 else:
                     tokens.append((w, is_gold))
-        return tokens
+        if any(g for _, g in tokens) or not force_gold:
+            return tokens
+        raw = " ".join(w for w, _ in tokens)
 
     words = raw.split()
-    if not auto_highlight or len(words) < 6:
+    min_words = 3 if force_gold else 6
+    if not auto_highlight or len(words) < min_words:
         return [(w, False) for w in words]
 
     hl_indices: set[int] = set()
+    if force_gold:
+        q_start = -1
+        for idx, w in enumerate(words):
+            if idx > 0 and words[idx - 1].endswith((".", "!", "—")) and idx < len(words) - 1:
+                q_start = idx
+        if q_start != -1 and (len(words) - q_start) <= 7:
+            for idx in range(q_start, len(words)):
+                hl_indices.add(idx)
+        else:
+            span = min(4, max(2, len(words) // 3))
+            for idx in range(len(words) - span, len(words)):
+                hl_indices.add(idx)
+        return [(w, idx in hl_indices) for idx, w in enumerate(words)]
+
     for idx, w in enumerate(words):
         if idx == 0 and re.match(r"^\d+[\.\)]$", w):
             continue
@@ -252,21 +277,25 @@ def _smoothstep(t: float) -> float:
 
 def _grade_noir_photo(
     img: Image.Image,
-    brightness: float = 0.66,
-    saturation: float = 0.48,
-    contrast: float = 1.12,
+    brightness: float = 0.74,
+    saturation: float = 0.52,
+    contrast: float = 1.16,
 ) -> Image.Image:
-    """Desaturated low-key editorial noir grade harmonizing with #0E0F11 & #D4B483."""
     rgb = img.convert("RGB")
     rgb = ImageEnhance.Color(rgb).enhance(saturation)
     rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
     rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
-    # Subtle obsidian-warm tint blend (12% matte obsidian)
     tint = Image.new("RGB", rgb.size, (18, 17, 16))
-    return Image.blend(rgb, tint, 0.16)
+    return Image.blend(rgb, tint, 0.12)
 
 
-def _cover_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+def _cover_crop(img: Image.Image, target_w: int, target_h: int, trim_edge_pct: float = 0.11) -> Image.Image:
+    """Trims outer 11% FLUX border artifacts before cover-cropping cleanly to target dimensions."""
+    if trim_edge_pct > 0.0 and img.width >= 120 and img.height >= 120:
+        dx = int(round(img.width * trim_edge_pct))
+        dy = int(round(img.height * trim_edge_pct))
+        if img.width - 2 * dx >= 64 and img.height - 2 * dy >= 64:
+            img = img.crop((dx, dy, img.width - dx, img.height - dy))
     src_ratio = img.width / max(1, img.height)
     dst_ratio = target_w / max(1, target_h)
     if src_ratio > dst_ratio:
@@ -289,7 +318,6 @@ def _build_feathered_alpha(
     feather_side_pct: float = 0.08,
     max_opacity: int = 235,
 ) -> Image.Image:
-    """Creates a smoothstep feathered alpha mask so photo edges melt seamlessly into #0E0F11."""
     ft = max(1, int(round(height * feather_top_pct)))
     fb = max(1, int(round(height * feather_bottom_pct)))
     fs = max(1, int(round(width * feather_side_pct))) if feather_side_pct > 0 else 0
@@ -331,14 +359,14 @@ def _composite_noir_photo(
     bg_image: Path | None,
     box: tuple[int, int, int, int],
     *,
-    brightness: float = 0.66,
-    saturation: float = 0.48,
+    brightness: float = 0.74,
+    saturation: float = 0.52,
+    contrast: float = 1.16,
     feather_top_pct: float = 0.24,
     feather_bottom_pct: float = 0.24,
     feather_side_pct: float = 0.06,
-    max_opacity: int = 230,
+    max_opacity: int = 235,
 ) -> Image.Image:
-    """Blends an organic noir photo smoothly into #0E0F11 with zero hard crop borders."""
     if not bg_image or not Path(bg_image).is_file():
         return canvas
     x0, y0, x1, y1 = box
@@ -346,8 +374,8 @@ def _composite_noir_photo(
     bh = max(16, y1 - y0)
     try:
         raw = Image.open(bg_image).convert("RGB")
-        cropped = _cover_crop(raw, bw, bh)
-        graded = _grade_noir_photo(cropped, brightness=brightness, saturation=saturation)
+        cropped = _cover_crop(raw, bw, bh, trim_edge_pct=0.11)
+        graded = _grade_noir_photo(cropped, brightness=brightness, saturation=saturation, contrast=contrast)
         alpha = _build_feathered_alpha(
             bw,
             bh,
@@ -371,10 +399,9 @@ def _apply_text_scrim(
     y_start: int,
     y_end: int,
     *,
-    max_alpha: int = 168,
+    max_alpha: int = 165,
     fade_px: int = 85,
 ) -> Image.Image:
-    """Applies a soft matte #0E0F11 legibility scrim behind text overlapping imagery."""
     w, h = canvas.size
     ys = max(0, y_start - fade_px)
     ye = min(h, y_end + fade_px)
@@ -425,6 +452,119 @@ def _strip_md(text: str) -> str:
     return re.sub(r"(?<=\S)\s-\s(?=\S)", " — ", s)
 
 
+def _render_t1_1_visual_poster(
+    script: dict[str, Any],
+    output_png: Path,
+    bg_image: Path,
+    brand_label: str = "",
+    aspect: str = "9:16",
+) -> Path:
+    """Airy atmospheric poster layout for T1.1 (+ noir photo): leaves ~45% open photo breathing room."""
+    is_4x5 = str(aspect or "").strip() in ("4:5", "4x5")
+    if is_4x5:
+        width, height = 1080, 1350
+        margin_l, margin_r = 80, 80
+        top_y, max_bottom_y = 148, 1205
+        photo_y0, photo_y1 = int(height * 0.30), int(height * 0.94)
+        base_scale = 0.90
+    else:
+        width, height = 1080, 1920
+        margin_l, margin_r = 84, 165
+        top_y, max_bottom_y = 205, 1525
+        photo_y0, photo_y1 = int(height * 0.30), int(height * 0.86)
+        base_scale = 1.0
+
+    max_w = width - margin_l - margin_r
+    canvas = Image.new("RGB", (width, height), BG_SOLID)
+    canvas = _composite_noir_photo(
+        canvas,
+        bg_image,
+        (0, photo_y0, width, photo_y1),
+        brightness=0.78,
+        saturation=0.52,
+        contrast=1.18,
+        feather_top_pct=0.25,
+        feather_bottom_pct=0.26,
+        feather_side_pct=0.05,
+        max_opacity=240,
+    )
+
+    probe_draw = ImageDraw.Draw(canvas)
+    title = _strip_md(str(script.get("title") or "Untitled")).upper()
+    lead = _strip_md(str(script.get("hook") or script.get("pitch_summary") or ""))
+    if lead and title and lead.lower().startswith(title.lower()[:18]):
+        lead = _strip_md(str(script.get("pitch_summary") or ""))
+    lead_sents = re.split(r"(?<=[.!?])\s+", lead)
+    if len(lead) > 125 and len(lead_sents) > 1:
+        lead = lead_sents[0].strip()
+
+    closing = str(script.get("t1_closing") or script.get("viewer_value") or "").strip()
+    if not closing and script.get("key_points"):
+        closing = str(script["key_points"][-1]).strip()
+
+    f_brand = _load_font(int(round(30 * base_scale)), bold=True)
+    f_title = _load_font(int(round(64 * base_scale)), bold=True)
+    f_lead = _load_font(int(round(40 * base_scale)), bold=True)
+    f_close = _load_font(int(round(40 * base_scale)), bold=True)
+
+    title_lines = _wrap_text(probe_draw, title, f_title, max_w, max_lines=4)
+    if len(title_lines) > 3:
+        f_title = _load_font(int(round(56 * base_scale)), bold=True)
+        title_lines = _wrap_text(probe_draw, title, f_title, max_w, max_lines=4)
+    lead_lines = _wrap_text(probe_draw, lead, f_lead, max_w, max_lines=3) if lead else []
+
+    lh_title = _line_height(probe_draw, f_title) + int(round(12 * base_scale))
+    lh_lead = _line_height(probe_draw, f_lead) + int(round(11 * base_scale))
+
+    y_top_end = top_y
+    if brand_label and brand_label.strip().upper() not in ("DEFAULT", "NONE"):
+        y_top_end += _line_height(probe_draw, f_brand) + int(round(32 * base_scale))
+    y_top_end += len(title_lines) * lh_title + int(round(28 * base_scale))
+    if lead_lines:
+        y_top_end += len(lead_lines) * lh_lead
+
+    c_toks = _parse_rich_tokens(closing, auto_highlight=True, force_gold=True) if closing else []
+    close_lines: list[list[tuple[str, bool]]] = []
+    lh_close = _line_height(probe_draw, f_close) + int(round(11 * base_scale))
+    for sz in (int(round(40 * base_scale)), int(round(36 * base_scale)), int(round(32 * base_scale))):
+        f_close = _load_font(sz, bold=True)
+        close_lines = _wrap_rich_tokens(probe_draw, c_toks, f_close, f_close, max_w)
+        lh_close = _line_height(probe_draw, f_close) + int(round(11 * base_scale))
+        if len(close_lines) <= 4:
+            break
+
+    close_h = len(close_lines) * lh_close
+    close_y = max(y_top_end + int(height * 0.22), max_bottom_y - close_h)
+    close_y = min(close_y, max_bottom_y - close_h)
+
+    canvas = _apply_text_scrim(canvas, top_y - 20, y_top_end + 12, max_alpha=150, fade_px=80)
+    if close_lines:
+        canvas = _apply_text_scrim(canvas, close_y - 18, max_bottom_y + 24, max_alpha=178, fade_px=85)
+
+    draw = ImageDraw.Draw(canvas)
+    y = top_y
+    clean_brand = str(brand_label or "").strip().upper()
+    if clean_brand and clean_brand not in ("DEFAULT", "NONE"):
+        draw.text((margin_l, y), clean_brand, font=f_brand, fill=GOLD)
+        y += _line_height(draw, f_brand) + int(round(32 * base_scale))
+
+    for line in title_lines:
+        draw.text((margin_l, y), line, font=f_title, fill=GOLD)
+        y += lh_title
+    y += int(round(28 * base_scale))
+
+    for line in lead_lines:
+        draw.text((margin_l, y), line, font=f_lead, fill=WHITE)
+        y += lh_lead
+
+    if close_lines:
+        _draw_rich_lines(draw, margin_l, close_y, close_lines, f_close, f_close, WHITE, GOLD, lh_close)
+
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_png, format="PNG")
+    return output_png
+
+
 def render_t1_editorial_card(
     script: dict[str, Any],
     output_png: Path,
@@ -432,10 +572,10 @@ def render_t1_editorial_card(
     brand_label: str = "",
     aspect: str = "9:16",
 ) -> Path:
-    """Renders a static T1 (pure obsidian) or T1.1 (organic feathered noir photo) PNG card.
+    """Renders static T1 (pure obsidian checklist) OR T1.1 (airy visual noir poster) in 9:16 or 4:5."""
+    if bg_image and Path(bg_image).is_file():
+        return _render_t1_1_visual_poster(script, output_png, Path(bg_image), brand_label=brand_label, aspect=aspect)
 
-    Supports aspect="9:16" (1080x1920) and aspect="4:5" (1080x1350, 1:1 center-safe).
-    """
     is_4x5 = str(aspect or "").strip() in ("4:5", "4x5")
     if is_4x5:
         width, height = 1080, 1350
@@ -450,25 +590,8 @@ def render_t1_editorial_card(
 
     max_w = width - margin_l - margin_r
     canvas = Image.new("RGB", (width, height), BG_SOLID)
-    has_bg = bool(bg_image and Path(bg_image).is_file())
-
-    if has_bg:
-        # Organic noir photo melted seamlessly into the mid/lower focal zone
-        photo_y0 = int(height * (0.20 if is_4x5 else 0.24))
-        photo_y1 = int(height * (0.94 if is_4x5 else 0.88))
-        canvas = _composite_noir_photo(
-            canvas,
-            bg_image,
-            (0, photo_y0, width, photo_y1),
-            brightness=0.60,
-            saturation=0.45,
-            feather_top_pct=0.26,
-            feather_bottom_pct=0.26,
-            feather_side_pct=0.04,
-            max_opacity=220,
-        )
-
     probe_draw = ImageDraw.Draw(canvas)
+
     title = _strip_md(str(script.get("title") or "Untitled")).upper()
     lead = _strip_md(str(script.get("pitch_summary") or script.get("hook") or ""))
     if lead and title and lead.lower().startswith(title.lower()[:18]):
@@ -504,7 +627,7 @@ def render_t1_editorial_card(
 
         close_lines: list[list[tuple[str, bool]]] = []
         if closing:
-            c_toks = _parse_rich_tokens(closing, auto_highlight=True)
+            c_toks = _parse_rich_tokens(closing, auto_highlight=True, force_gold=True)
             close_lines = _wrap_rich_tokens(probe_draw, c_toks, f_close_bold, f_close_bold, max_w)
 
         lh_title = _line_height(probe_draw, f_title) + int(round(12 * scale))
@@ -545,10 +668,6 @@ def render_t1_editorial_card(
             break
 
     assert chosen_layout is not None
-    if has_bg:
-        # Soft legibility scrim across the exact text region so copy is always razor-sharp
-        canvas = _apply_text_scrim(canvas, top_y - 20, min(height - 40, chosen_layout["end_y"] + 25), max_alpha=150, fade_px=95)
-
     draw = ImageDraw.Draw(canvas)
     sc = chosen_layout["scale"]
     y = top_y
@@ -649,7 +768,7 @@ def render_t2_carousel(
     slide_head_font = _load_font(48 if not is_9x16 else 52, bold=True)
     slide_body_reg = _load_font(35, bold=False)
     slide_body_bold = _load_font(35, bold=True)
-    cta_font = _load_font(28, bold=True)
+    cta_font = _load_font(27, bold=True)
     source_font = _load_font(27, bold=False)
 
     raw_slides = list(script.get("carousel_slides") or [])
@@ -673,28 +792,29 @@ def render_t2_carousel(
         cover = _composite_noir_photo(
             cover,
             bg0,
-            (0, int(height * 0.22), width, int(height * (0.88 if is_9x16 else 0.96))),
-            brightness=0.66,
-            saturation=0.50,
+            (0, int(height * 0.24), width, int(height * (0.88 if is_9x16 else 0.96))),
+            brightness=0.74,
+            saturation=0.52,
+            contrast=1.16,
             feather_top_pct=0.25,
             feather_bottom_pct=0.25,
-            feather_side_pct=0.04,
-            max_opacity=235,
+            feather_side_pct=0.05,
+            max_opacity=238,
         )
-        cover = _apply_text_scrim(cover, header_y - 10, int(height * 0.62), max_alpha=145, fade_px=95)
+        cover = _apply_text_scrim(cover, header_y - 10, int(height * 0.56), max_alpha=145, fade_px=90)
     draw = ImageDraw.Draw(cover)
     _draw_brand_header(draw, width, margin_x, margin_r, header_y, brand_label, f"01 / {total_slides:02d}", badge_font)
 
     title_lines = _wrap_text(draw, _strip_md(str(script.get("title") or "Untitled")).upper(), cover_title_font, max_w, max_lines=5)
-    y = body_start_base + 20
+    y = body_start_base + 18
     for line in title_lines:
         draw.text((margin_x, y), line, font=cover_title_font, fill=GOLD)
         y += _line_height(draw, cover_title_font) + 14
 
     hook_text = str(script.get("hook") or script.get("pitch_summary") or "").strip()
     if hook_text:
-        y += 38
-        h_toks = _parse_rich_tokens(hook_text, auto_highlight=True)
+        y += 34
+        h_toks = _parse_rich_tokens(hook_text, auto_highlight=True, force_gold=True)
         h_lines = _wrap_rich_tokens(draw, h_toks, cover_hook_font, cover_hook_font, max_w)
         _draw_rich_lines(draw, margin_x, y, h_lines, cover_hook_font, cover_hook_font, WHITE, GOLD, _line_height(draw, cover_hook_font) + 12)
 
@@ -709,19 +829,19 @@ def render_t2_carousel(
         sbg = _slide_bg(idx - 1)
         has_sbg = bool(sbg and Path(sbg).is_file())
         if has_sbg:
-            # Place atmospheric noir photo in the middle editorial band, melting seamlessly into #0E0F11
             p_y0 = int(height * (0.28 if is_9x16 else 0.30))
-            p_y1 = int(height * (0.76 if is_9x16 else 0.84))
+            p_y1 = int(height * (0.76 if is_9x16 else 0.85))
             img = _composite_noir_photo(
                 img,
                 sbg,
                 (0, p_y0, width, p_y1),
-                brightness=0.62,
-                saturation=0.48,
+                brightness=0.72,
+                saturation=0.50,
+                contrast=1.16,
                 feather_top_pct=0.25,
                 feather_bottom_pct=0.25,
-                feather_side_pct=0.04,
-                max_opacity=225,
+                feather_side_pct=0.05,
+                max_opacity=232,
             )
 
         probe_d = ImageDraw.Draw(img)
@@ -733,8 +853,7 @@ def render_t2_carousel(
         head_lines = _wrap_text(probe_d, head, slide_head_font, max_w, max_lines=3)
         head_end_y = hy + len(head_lines) * (_line_height(probe_d, slide_head_font) + 12)
 
-        # In visual mode (T2.1), give the noir photo breathing room in the middle and place body below
-        by = max(head_end_y + 42, int(height * (0.56 if is_9x16 else 0.56))) if has_sbg else (head_end_y + 40)
+        by = max(head_end_y + 42, int(height * (0.57 if is_9x16 else 0.57))) if has_sbg else (head_end_y + 40)
         max_body_y = cta_y - 48
         b_toks = _parse_rich_tokens(body, auto_highlight=True)
         reg_f, bold_f = slide_body_reg, slide_body_bold
@@ -749,8 +868,8 @@ def render_t2_carousel(
         body_end_y = by + len(b_lines) * (_line_height(probe_d, reg_f) + 12)
 
         if has_sbg:
-            img = _apply_text_scrim(img, num_y - 10, head_end_y + 15, max_alpha=155, fade_px=75)
-            img = _apply_text_scrim(img, by - 20, min(cta_y + 45, body_end_y + 25), max_alpha=185, fade_px=80)
+            img = _apply_text_scrim(img, num_y - 10, head_end_y + 15, max_alpha=150, fade_px=75)
+            img = _apply_text_scrim(img, by - 20, min(cta_y + 45, body_end_y + 25), max_alpha=182, fade_px=80)
 
         d = ImageDraw.Draw(img)
         _draw_brand_header(d, width, margin_x, margin_r, header_y, brand_label, f"{idx:02d} / {total_slides:02d}", badge_font)
@@ -760,7 +879,8 @@ def render_t2_carousel(
             d.text((margin_x, cy), line, font=slide_head_font, fill=WHITE)
             cy += _line_height(d, slide_head_font) + 12
         _draw_rich_lines(d, margin_x, by, b_lines, reg_f, bold_f, BODY_TEXT, GOLD, _line_height(d, reg_f) + 12)
-        d.text((margin_x, cta_y), f"{idx:02d} / {total_slides:02d} →", font=badge_font, fill=SUBTLE)
+        swipe_cue = _SWIPE_HOOKS[(idx - 2) % len(_SWIPE_HOOKS)]
+        d.text((margin_x, cta_y), swipe_cue, font=cta_font, fill=GOLD)
 
         sp = output_dir / f"slide_{idx:02d}.png"
         img.save(sp, format="PNG")
@@ -774,13 +894,14 @@ def render_t2_carousel(
         fin = _composite_noir_photo(
             fin,
             fbg,
-            (0, int(height * 0.24), width, int(height * (0.85 if is_9x16 else 0.94))),
-            brightness=0.58,
-            saturation=0.45,
+            (0, int(height * 0.28), width, int(height * (0.85 if is_9x16 else 0.94))),
+            brightness=0.70,
+            saturation=0.48,
+            contrast=1.15,
             feather_top_pct=0.26,
             feather_bottom_pct=0.26,
-            feather_side_pct=0.04,
-            max_opacity=220,
+            feather_side_pct=0.05,
+            max_opacity=228,
         )
 
     probe_f = ImageDraw.Draw(fin)
@@ -789,7 +910,7 @@ def render_t2_carousel(
     max_fin_y = cta_y - 48
     val_text = str(script.get("t1_closing") or script.get("viewer_value") or script.get("pitch_summary") or "").strip()
     basis = _strip_md(str(script.get("research_basis") or ""))
-    v_toks = _parse_rich_tokens(val_text, auto_highlight=True)
+    v_toks = _parse_rich_tokens(val_text, auto_highlight=True, force_gold=True)
     val_font = slide_head_font
     basis_lines = _wrap_text(probe_f, f"Опора: {basis}", source_font, max_w, max_lines=4) if basis else []
     basis_h = (44 + len(basis_lines) * (_line_height(probe_f, source_font) + 10)) if basis_lines else 0
@@ -803,7 +924,7 @@ def render_t2_carousel(
     fin_end_y = fy_start + len(v_lines) * (_line_height(probe_f, val_font) + 12) + basis_h
 
     if has_fbg:
-        fin = _apply_text_scrim(fin, label_y - 20, min(cta_y + 45, fin_end_y + 30), max_alpha=175, fade_px=90)
+        fin = _apply_text_scrim(fin, label_y - 20, min(cta_y + 45, fin_end_y + 30), max_alpha=172, fade_px=90)
 
     df = ImageDraw.Draw(fin)
     _draw_brand_header(df, width, margin_x, margin_r, header_y, brand_label, f"{total_slides:02d} / {total_slides:02d}", badge_font)

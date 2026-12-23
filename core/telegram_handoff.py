@@ -220,13 +220,16 @@ def send_video_for_approval(
     voice_tag = f" • 🎙 {qa_info['voice_label']}" if qa_info.get("voice_label") else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
     repair_line = f"\n🔧 Правки: {repair_note}" if repair_note else ""
+    tier_pretty = tier.replace("_", ".")
+    cap_block = f"\n<blockquote expandable>{html.escape(tg_caption[:460])}</blockquote>" if tg_caption else ""
     caption = (
-        f"🎬 [{brand_slug} • {tier}] {script.get('title', 'Untitled')}\n\n"
-        f"{tg_caption}\n\n"
-        f"⚙️ Preview • {qa_info['duration']}s • {sub_mode}{voice_tag}{scene_tag}{music_tag}{drive_tag} • Job: {job_id}{repair_line}"
+        f"🎬 <b>[{html.escape(tier_pretty)}] {html.escape(str(script.get('title', 'Untitled')))}</b>"
+        f"{cap_block}"
+        f"\n⚙️ {qa_info['duration']}s • {html.escape(str(sub_mode))}{html.escape(voice_tag)}{html.escape(scene_tag)}{html.escape(music_tag)}{html.escape(drive_tag)}{html.escape(repair_line)}"
+        f"\n<code>{html.escape(brand_slug)} • {html.escape(job_id)}</code>"
     )
     if len(caption) > 1000:
-        caption = caption[:997] + "..."
+        caption = caption[:960] + "</blockquote>"
 
     reply_markup = {
         "inline_keyboard": [
@@ -235,7 +238,7 @@ def send_video_for_approval(
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
-                {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
+                {"text": "🏛 Разбор ИИ", "callback_data": f"ai_review:{job_id}"},
                 {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
             ],
             [
@@ -248,6 +251,7 @@ def send_video_for_approval(
     fields = {
         "chat_id": str(chat_id),
         "caption": caption,
+        "parse_mode": "HTML",
         "supports_streaming": "true",
         "width": str(qa_info["width"]),
         "height": str(qa_info["height"]),
@@ -283,13 +287,14 @@ def send_photo_for_approval(
     drive_line = f"\n📁 Оригиналы PNG: {' · '.join(links)}" if links else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
     repair_line = f"\n🔧 Правки: {html.escape(repair_note)}" if repair_note else ""
+    cap_block = f"\n<blockquote expandable>{html.escape(tg_caption[:460])}</blockquote>" if tg_caption else ""
     caption = (
-        f"🖼 <b>[{html.escape(brand_slug)} • {tier_lbl}]</b> {html.escape(str(script.get('title', 'Untitled')))}\n\n"
-        f"{html.escape(tg_caption)}{drive_line}{repair_line}\n\n"
-        f"<code>Статика PNG (9:16 + 4:5) • Job: {html.escape(job_id)}</code>"
+        f"🖼 <b>[{html.escape(tier_lbl)}] {html.escape(str(script.get('title', 'Untitled')))}</b>"
+        f"{cap_block}{drive_line}{repair_line}\n"
+        f"<code>PNG 9:16 + 4:5 • {html.escape(job_id)}</code>"
     )
     if len(caption) > 1000:
-        caption = caption[:997] + "..."
+        caption = caption[:960] + "</blockquote>"
     reply_markup = {
         "inline_keyboard": [
             [
@@ -297,7 +302,7 @@ def send_photo_for_approval(
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
-                {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
+                {"text": "🏛 Разбор ИИ", "callback_data": f"ai_review:{job_id}"},
                 {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
             ],
             [
@@ -375,7 +380,7 @@ def send_carousel_for_approval(
 ) -> dict[str, Any]:
     """Sends T2 / T2.1 carousel album preview + compact 6-button control card."""
     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
-    send_media_group(bot_token, chat_id, slide_paths, caption=tg_caption)
+    send_media_group(bot_token, chat_id, slide_paths, caption="")
 
     tier_raw = str(qa_info.get("tier") or "t2").lower()
     tier_lbl = "T2.1 + Фото" if tier_raw == "t2_1" else "T2 Карусель"
@@ -389,11 +394,12 @@ def send_carousel_for_approval(
     drive_line = f"\n📁 Папки на Drive: {' · '.join(links)}" if links else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
     repair_line = f"\n🔧 <b>Правки:</b> {html.escape(repair_note)}" if repair_note else ""
+    cap_block = f"\n<blockquote expandable>{html.escape(tg_caption[:520])}</blockquote>" if tg_caption else ""
     msg = (
-        f"🎠 <b>{tier_lbl} готова</b> ({len(slide_paths)} слайдов)\n"
-        f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}{repair_line}\n\n"
-        f"<i>Авто: Telegram (альбом 4:5) + Threads (карусель 4:5). Вручную: TikTok 9:16, IG 4:5, X обложка.</i>\n"
-        f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
+        f"🎠 <b>[{tier_lbl}] {html.escape(str(script.get('title') or ''))}</b> ({len(slide_paths)} сл.)"
+        f"{cap_block}{drive_line}{repair_line}\n"
+        f"<i>Авто: TG + Threads (4:5). Вручную: TT 9:16 · IG 4:5 · X обложка · YT Допис 1×/2 нед.</i>\n"
+        f"<code>{html.escape(brand_slug)} • {html.escape(job_id)}</code>"
     )
     reply_markup = {
         "inline_keyboard": [
@@ -402,7 +408,7 @@ def send_carousel_for_approval(
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
-                {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
+                {"text": "🏛 Разбор ИИ", "callback_data": f"ai_review:{job_id}"},
                 {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
             ],
             [

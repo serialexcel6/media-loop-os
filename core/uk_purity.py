@@ -215,6 +215,11 @@ UK_RUSSISM_RULES: list[tuple[re.Pattern[str], str, str]] = [
         "атмосфера / ситуація / обставини",
         "русизм «обстановка»",
     ),
+    (
+        re.compile(rf"{_B_START}поперед(?:ити|жати|жає|иш|ите)\s+(?:можлив(?:ий|у|і|ого)\s+)?(?:біль|болю|конфлікт|проблем|наслідк|ризик|вигоран|криз|помилк|втрат|удар|розрив|сварк)[а-яіїєґ]*{_B_END}", re.I),
+        "запобігти болю / уникнути болю / відвернути конфлікт",
+        "калька «попередити біль/проблему» замість «запобігти / уникнути»",
+    ),
 ]
 
 
@@ -224,7 +229,7 @@ def ukrainian_purity_prompt_block(lang: str | None) -> str:
         return ""
     return (
         "\nUKRAINIAN LITERARY PURITY & ANTI-RUSSISM GUARD (MANDATORY — ZERO TOLERANCE):\n"
-        "- Write EXCLUSIVELY in modern literary Ukrainian (сучасна літературна українська мова, правопис 2019), natural live cadence, gender-neutral phrasing (avoid gendered past-tense endings when addressing the viewer directly — prefer plural «ви» or infinitive/present constructions).\n"
+        "- Write EXCLUSIVELY in modern literary Ukrainian (сучасна літературна українська мова, правопис 2019), natural live cadence, consistent direct «ти» (2nd person singular in present/imperative/infinitive so it stays 100% gender-neutral with ZERO gendered past-tense endings; NEVER mix «ти» and «ви» in the same piece!).\n"
         "- STRICTLY FORBID Russianisms, surzhyk, Russian syntactic calques, and active participles on -учий/-ючий/-ачий/-ячий.\n"
         "- MANDATORY REPLACEMENTS (NEVER use the left-hand word/phrase):\n"
         "  * «тупик / тупиковий» -> «глухий кут / безвихідь / безвихідний»\n"
@@ -241,6 +246,7 @@ def ukrainian_purity_prompt_block(lang: str | None) -> str:
         "  * «задавати питання» -> «ставити запитання» | «робити вигляд» -> «удавати» | «приводити до» (cause) -> «призводити до»\n"
         "  * «оточуючий / існуючий / бувший» -> «навколишній (люди навколо) / наявний / колишній»\n"
         "  * «відношення до когось» -> «ставлення до когось» | «рахувати, що» (think) -> «вважати, що» | «обстановка» -> «атмосфера / обставини»\n"
+        "  * «попередити біль / конфлікт / проблему» -> «запобігти болю / уникнути конфлікту» (NEVER use «попередити» to mean prevent!)\n"
         "- Before returning JSON, perform a dedicated final Ukrainian editorial proofread of every title, hook, slide, narration, and caption.\n"
     )
 

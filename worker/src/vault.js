@@ -24,18 +24,22 @@ function shortBtnTitle(raw, maxLen = 28) {
   return s.length <= maxLen ? s : `${s.slice(0, maxLen - 1)}…`;
 }
 
+function prettyTier(tier) {
+  return String(tier || "t4").toUpperCase().replace("_", ".");
+}
+
 function tierEmoji(tier) {
   const t = String(tier || "t4").toLowerCase();
-  if (t === "t2") return "🎠";
-  if (t === "t1") return "🃏";
+  if (t === "t2" || t === "t2_1") return "🎠";
+  if (t === "t1" || t === "t1_1") return "🖼";
   if (t === "t5") return "🔥";
   return "🎬";
 }
 
 function driveLinkLabel(tier) {
   const t = String(tier || "t4").toLowerCase();
-  if (t === "t2") return "Открыть слайды на Google Drive";
-  if (t === "t1") return "Открыть карточку на Google Drive";
+  if (t === "t2" || t === "t2_1") return "Открыть слайды на Google Drive";
+  if (t === "t1" || t === "t1_1") return "Открыть PNG (9:16 + 4:5) на Google Drive";
   return "Открыть видео на Google Drive";
 }
 
@@ -92,12 +96,17 @@ async function sendSingleIdeaCard(env, chatId, jobId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🃏 T1 Карточка", callback_data: `tier_t1:${j.job_id}` },
-          { text: "🎠 T2 Карусель", callback_data: `tier_t2:${j.job_id}` },
+          { text: "🖼 T1 Карточка", callback_data: `tier_t1:${j.job_id}` },
+          { text: "🌑 T1.1 + Фото", callback_data: `tier_t1_1:${j.job_id}` },
         ],
         [
-          { text: "🎞 T4 Монтаж", callback_data: `tier_t4:${j.job_id}` },
-          { text: "🔥 T5 Flow", callback_data: `tier_t5:${j.job_id}` },
+          { text: "🎠 T2 Карусель", callback_data: `tier_t2:${j.job_id}` },
+          { text: "🌌 T2.1 + Фото", callback_data: `tier_t2_1:${j.job_id}` },
+        ],
+        [
+          { text: "🎬 T3 Мини-фильм", callback_data: `tier_t3:${j.job_id}` },
+          { text: "🎭 T4 Диалог", callback_data: `tier_t4:${j.job_id}` },
+          { text: "🔥 T5", callback_data: `tier_t5:${j.job_id}` },
         ],
         [
           { text: "🗑 Удалить", callback_data: `idea_del:${j.job_id}` },
@@ -1169,12 +1178,15 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     const tomorrowStr = new Date(nowLocal.getTime() + 86400 * 1000).toISOString().slice(0, 10);
 
     let jobMeta = {};
+    let jobScript = {};
     try { jobMeta = JSON.parse(targetJob?.video_meta_json || '{}'); } catch {}
-    const jobTier = String(jobMeta.tier || 't4').toLowerCase();
+    try { jobScript = JSON.parse(targetJob?.script_json || '{}'); } catch {}
+    const jobTier = String(jobMeta.tier || 't3').toLowerCase();
+    const jobTitle = shortBtnTitle(jobScript.title || targetJob?.topic || jobId, 44);
     const spreadLabel =
-      jobTier === 't2' ? '🌐 Авто-раскладка (TT + IG)' :
-      jobTier === 't1' ? '🌐 Авто-раскладка (IG + TG + X)' :
-      '🌐 Авто-раскладка (YT → TT → IG)';
+      (jobTier === 't2' || jobTier === 't2_1') ? '🌐 Авто-раскладка (TG·TH + TT·IG·X)' :
+      (jobTier === 't1' || jobTier === 't1_1') ? '🌐 Авто-раскладка (TG·TH + TT·IG·X·YT)' :
+      '🌐 Авто-раскладка (YT → TT → IG → TG)';
     const rows = [[{ text: spreadLabel, callback_data: `cal_spread:${jobId}` }]];
     if (best) {
       const ddmm = `${best.dateStr.slice(8, 10)}.${best.dateStr.slice(5, 7)}`;
@@ -1203,7 +1215,8 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     ]);
 
     const hintLines = [
-      `⏰ Выбери время публикации (${escapeHtml(schedCfg.tzLabel)}) для <code>${escapeHtml(jobId)}</code>`,
+      `⏰ <b>[${escapeHtml(prettyTier(jobTier))}] ${escapeHtml(jobTitle)}</b>`,
+      `Выбери раскладку или время (${escapeHtml(schedCfg.tzLabel)}):`,
       `• Прайм-тайм: <b>${escapeHtml(schedCfg.primeTime)}</b> (${escapeHtml(schedCfg.primeSource)})`,
     ];
     if (best) {
@@ -1258,8 +1271,10 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     ).bind(JSON.stringify(meta), targetJobId).run();
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: `⏰ ${dateStr} ${timeStr}` });
     const tierLow = String(meta.tier || "").toLowerCase();
-    const itemNoun = tierLow === "t2" ? "Карусель" : tierLow === "t1" ? "Карточка" : "Ролик";
-    const itemVerb = tierLow === "t2" || tierLow === "t1" ? "запланирована" : "запланирован";
+    const isCar = tierLow === "t2" || tierLow === "t2_1";
+    const isCard = tierLow === "t1" || tierLow === "t1_1";
+    const itemNoun = isCar ? "Карусель" : isCard ? "Карточка" : "Видео";
+    const itemVerb = (isCar || isCard) ? "запланирована" : "запланировано";
     await sendText(token, chatId, `⏰ Готово! ${itemNoun} ${targetJobId} ${itemVerb} на ${dateStr} ${timeStr} (${schedCfg.tzLabel}).`);
     return true;
   }

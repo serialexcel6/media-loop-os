@@ -21,7 +21,7 @@ export function ukrainianPurityRule(lang) {
   if (!isUkrainianLang(lang)) return "";
   return [
     "UKRAINIAN LITERARY PURITY & ANTI-RUSSISM GUARD (MANDATORY — ZERO TOLERANCE):",
-    "- Write EXCLUSIVELY in modern literary Ukrainian (правопис 2019), natural live cadence, gender-neutral phrasing.",
+    "- Write EXCLUSIVELY in modern literary Ukrainian (правопис 2019), natural live cadence, consistent direct «ти» (present/imperative/infinitive, 100% gender-neutral; NEVER jump between «ти» and «ви»).",
     "- STRICTLY FORBID Russianisms, surzhyk, Russian calques, and active participles (-учий/-ючий).",
     "- NEVER use -> ALWAYS replace with:",
     "  * «тупик / тупиковий» -> «глухий кут / безвихідь / безвихідний»",
@@ -36,5 +36,6 @@ export function ukrainianPurityRule(lang) {
     "  * «самий кращий / головний» -> «найкращий / найголовніший» | «на даний момент» -> «наразі / нині»",
     "  * «задавати питання» -> «ставити запитання» | «робити вигляд» -> «удавати» | «приводити до» -> «призводити до»",
     "  * «оточуючий / існуючий / бувший» -> «люди навколо / наявний / колишній» | «відношення» -> «ставлення»",
+    "  * «попередити біль / конфлікт / проблему» -> «запобігти / уникнути»",
   ].join("\n");
 }

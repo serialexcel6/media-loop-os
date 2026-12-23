@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.0.0" in line for line in lines))
+        self.assertTrue(any("v6.1.0" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -89,6 +89,14 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertEqual(len(t2_1["slides_4x5"]), 5)
             self.assertEqual(Image.open(t2_1["slides_4x5"][0]).size, (1080, 1350))
             self.assertEqual(Image.open(t2_1["slides_9x16"][0]).size, (1080, 1920))
+            from core.uk_purity import audit_ukrainian_text
+            hits = audit_ukrainian_text("Ви зможете попередити можливий біль.")
+            self.assertTrue(any("попередити" in h["found"].lower() for h in hits))
+            from core.pipeline import _extract_preview_thumb_b64
+            self.assertTrue(len(_extract_preview_thumb_b64(t1_1["9x16"], td_p)) > 100)
+            th_src = (Path(__file__).resolve().parent / "telegram_handoff.py").read_text(encoding="utf-8")
+            self.assertIn("<blockquote expandable>", th_src)
+            self.assertIn("🏛 Разбор ИИ", th_src)
 
     def test_v592_ux_and_security_invariants(self):
         repo_root = Path(__file__).resolve().parent.parent

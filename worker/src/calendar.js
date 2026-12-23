@@ -16,27 +16,74 @@ const GEMINI_ATTEMPTS = [
 
 export const PLATFORMS = {
   youtube: { icon: "📺", name: "YouTube", short: "YT", formats: ["shorts", "post", "long"] },
-  tiktok: { icon: "🎵", name: "TikTok", short: "TT", formats: ["video", "carousel", "stories"] },
+  tiktok: { icon: "🎵", name: "TikTok", short: "TT", formats: ["video", "photo", "carousel", "stories"] },
   instagram: { icon: "📸", name: "Instagram", short: "IG", formats: ["reels", "carousel", "post", "stories"] },
-  x: { icon: "𝕏", name: "X", short: "X", formats: ["text", "video", "carousel"] },
-  telegram: { icon: "💬", name: "Telegram", short: "TG", formats: ["post", "video", "carousel"] },
-  threads: { icon: "🧵", name: "Threads", short: "TH", formats: ["text"] },
+  x: { icon: "𝕏", name: "X", short: "X", formats: ["text", "image", "thread", "video"] },
+  telegram: { icon: "💬", name: "Telegram", short: "TG", formats: ["post", "photo", "carousel", "video"] },
+  threads: { icon: "🧵", name: "Threads", short: "TH", formats: ["text", "image", "carousel"] },
 };
 
 export const FORMAT_LABELS = {
   shorts: "Shorts",
   long: "Длинное видео",
   video: "Видео",
+  photo: "Фото / 8с",
+  image: "Фото 4:5",
+  thread: "Обложка + тред",
   reels: "Reels",
   carousel: "Карусель",
   stories: "Сторис",
-  post: "Пост",
-  text: "Текст",
+  post: "Допис / Пост",
+  text: "Текст (T0)",
 };
 
 const DOW_LABELS = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-const TEMPLATE_VERSION = 6;
+const TEMPLATE_VERSION = 7;
+
+function prettyTier(tier) {
+  return String(tier || "t3").toUpperCase().replace("_", ".");
+}
+
+function isStaticTier(tier) {
+  const t = String(tier || "").toLowerCase();
+  return t === "t1" || t === "t1_1";
+}
+
+function isCarouselTier(tier) {
+  const t = String(tier || "").toLowerCase();
+  return t === "t2" || t === "t2_1";
+}
+
+export function resolveAssetForSlot(meta = {}, platform = "", format = "") {
+  const tier = String(meta.tier || "t3").toLowerCase();
+  const p = String(platform || "").toLowerCase();
+  const f = String(format || "").toLowerCase();
+  if (isStaticTier(tier)) {
+    if (p === "tiktok" || (p === "instagram" && (f === "reels" || f === "stories"))) {
+      return { url: String(meta.drive_url_9x16 || meta.drive_url || ""), label: "Оригинал 9:16 PNG (TikTok / Reels / Stories)" };
+    }
+    return { url: String(meta.drive_url_4x5 || meta.drive_url || ""), label: "Оригинал 4:5 PNG (IG Пост / X / YT Допис)", publicUrl: String(meta.public_url_4x5 || "") };
+  }
+  if (isCarouselTier(tier)) {
+    if (p === "tiktok") {
+      return { url: String(meta.drive_url_9x16 || meta.carousel_drive_url || meta.drive_url || ""), label: "Папка слайдов 9:16 (TikTok Photo)" };
+    }
+    if (p === "x") {
+      return { url: String(meta.cover_4x5_url || meta.drive_url_4x5 || meta.drive_url || ""), label: "Обложка 4:5 (для X-треда)" };
+    }
+    return {
+      url: String(meta.drive_url_4x5 || meta.carousel_drive_url || meta.drive_url || ""),
+      label: p === "youtube" ? "Папка слайдов 4:5 (YouTube Допис, 5 шт.)" : "Папка слайдов 4:5 (IG / TG / Threads)",
+      publicUrls: Array.isArray(meta.public_urls_4x5) ? meta.public_urls_4x5 : [],
+    };
+  }
+  if (p === "tiktok" || (p === "instagram" && f === "reels")) {
+    const cleanUrl = String(meta.tiktok_drive_url || "");
+    if (cleanUrl) return { url: cleanUrl, label: "Clean MP4 9:16 (без музыки — под трендовый звук)" };
+  }
+  return { url: String(meta.drive_url || meta.tiktok_drive_url || ""), label: "Master MP4 9:16 (голос + музыка + SFX)" };
+}
 
 const DEFAULT_TEMPLATE = [
   // Monday
@@ -275,7 +322,10 @@ function statusIcon(status) {
 
 function formatSlotTag(platform, format) {
   const p = PLATFORMS[platform] || { icon: "📌", name: platform, short: platform.toUpperCase() };
-  const f = FORMAT_LABELS[format] || format;
+  let f = FORMAT_LABELS[format] || format;
+  if (platform === "youtube" && format === "post") f = "Допис";
+  else if (platform === "instagram" && format === "post") f = "Пост 4:5";
+  else if (platform === "telegram" && format === "post") f = "Пост";
   return `${p.icon} ${p.short} ${f}`;
 }
 
@@ -447,27 +497,30 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
   try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
   try { script = JSON.parse(j.script_json || "{}"); } catch {}
 
-  const tier = String(meta.tier || "t4").toLowerCase();
+  const tier = String(meta.tier || "t3").toLowerCase();
   const title = String(script.title || j.topic || j.job_id).trim();
-  const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
   let mPlat = "youtube";
   let mFmt = "shorts";
   let mBody = "";
   let mExtra = "";
-  if (tier === "t2") {
+  if (isCarouselTier(tier)) {
     mPlat = "tiktok";
     mFmt = "carousel";
     const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";
-    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n");
-  } else if (tier === "t1") {
-    mPlat = "telegram";
-    mFmt = "post";
-    mBody = String(script.telegram_caption || script.youtube_description || title).trim();
+    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
+    mExtra = String(script.first_comment || "").trim();
+  } else if (isStaticTier(tier)) {
+    mPlat = "tiktok";
+    mFmt = "photo";
+    const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";
+    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
+    mExtra = String(script.first_comment || "").trim();
   } else {
     const ytTitleRaw = String(script.youtube_title || title).trim();
     mBody = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
     mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
   }
+  const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
 
   // 1. If this job already has a non-published slot on this platform, update it cleanly (reschedule without duplicates)
   const existingForJob = await env.DB.prepare(
@@ -625,6 +678,24 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
     }
     if (added) {
       await saveCalendarTemplate(env, brandSlug, curTpl);
+    }
+  }
+  if (curVer < 7) {
+    // v6.1.0: clean up any T1/T1.1 or T2/T2.1 non-published slots accidentally placed in video slots (including IG Reels for carousels)
+    const badV6 = await env.DB.prepare(
+      `SELECT cs.slot_id, cs.format, j.video_meta_json
+       FROM calendar_slots cs JOIN jobs j ON cs.job_id = j.job_id
+       WHERE cs.brand_slug = ? AND cs.status != 'published'
+         AND cs.format IN ('shorts', 'video', 'reels') AND cs.job_id != ''`
+    ).bind(brandSlug).all().catch(() => ({ results: [] }));
+    for (const row of badV6?.results || []) {
+      let m = {};
+      try { m = JSON.parse(row.video_meta_json || "{}"); } catch {}
+      const badForStatic = isStaticTier(m.tier) && (row.format === "shorts" || row.format === "video");
+      const badForCarousel = isCarouselTier(m.tier) && (row.format === "shorts" || row.format === "video" || row.format === "reels");
+      if (badForStatic || badForCarousel) {
+        await env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(row.slot_id).run();
+      }
     }
   }
   if (curVer < TEMPLATE_VERSION) {
@@ -1223,7 +1294,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest insight, law, or aphorism of the post (1-2 sentences).
 4) Final line: a short, natural closing question in <i>...</i> to invite comments.
 5) In extra_text, put ONLY a 2-4 word English visual search query for a moody, atmospheric stock photo matching the brand's aesthetic and this post's theme (e.g. "dark minimalist marble shadow" or "moody silhouette window rain").`,
-    "threads/text": `Write ONE conversational, reply-provoking Threads post in ${lang}. STRICTLY <= 460 characters total including spaces and line breaks (hard limit 500). Strong opening hook, crisp relatable insight, closing question that sparks discussion. No hashtag spam, no links.`,
+    "threads/text": `Write ONE conversational, reply-provoking T0 Threads post in ${lang} consistently addressing the reader on «ти». STRICTLY <= 460 characters total. Open with a sharp recognizable everyday phrase or tension (ZERO academic jargon), deliver 1 concrete insight, end with a polarizing discussion question. Max 0-1 hashtags, no links.`,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write a 3-frame Instagram Stories sequence in ${lang}: Frame 1 (hook/question), Frame 2 (core insight), Frame 3 (interactive poll/reaction CTA). Format clearly as "1️⃣ ... 2️⃣ ... 3️⃣ ...".`,
     "tiktok/stories": `Write a 2-3 frame TikTok Stories sequence in ${lang}: casual, curiosity-driven hook + quick takeaway + poll/question.`,
@@ -1605,7 +1676,18 @@ export async function runCalendarReminders(env) {
 
   for (const s of rows?.results || []) {
     let autoFailReason = "";
-    if (s.platform === "telegram" && s.format === "post" && tgAuto && s.body_text) {
+    let linkedJobMeta = {};
+    let linkedJobScript = {};
+    if (s.job_id) {
+      try {
+        const jr = await env.DB.prepare(`SELECT script_json, video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
+        if (jr?.video_meta_json) linkedJobMeta = JSON.parse(jr.video_meta_json);
+        if (jr?.script_json) linkedJobScript = JSON.parse(jr.script_json);
+      } catch {}
+    }
+
+    // 100% AUTO: Telegram (T0 text post, T1/T1.1 4:5 photo, T2/T2.1 4:5 carousel album)
+    if (s.platform === "telegram" && (s.format === "post" || s.format === "photo" || s.format === "carousel") && tgAuto && s.body_text) {
       const schedMs = Date.parse(s.scheduled_utc);
       if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
         continue;
@@ -1618,8 +1700,24 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
         ).bind(s.slot_id).run();
         if (!(claim?.meta?.changes > 0)) continue;
-
-        const postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
+        let postRes = null;
+        if (s.format === "carousel" && Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
+          const mediaArr = linkedJobMeta.public_urls_4x5.slice(0, 10).map((u, idx) => ({
+            type: "photo",
+            media: u,
+            ...(idx === 0 ? { caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000), parse_mode: "HTML" } : {}),
+          }));
+          postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
+        } else if (s.format === "photo" && linkedJobMeta.public_url_4x5) {
+          postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendPhoto", {
+            chat_id: String(tgCfg.chat_id),
+            photo: String(linkedJobMeta.public_url_4x5),
+            caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000),
+            parse_mode: "HTML",
+          });
+        } else {
+          postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
+        }
         if (postRes?.ok) {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
@@ -1628,7 +1726,7 @@ export async function runCalendarReminders(env) {
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
-            `✅ Опубликовано автоматически: 💬 Telegram · ${s.title || s.slot_id}`
+            `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format)} · ${s.title || s.slot_id}`
           );
           continue;
         }
@@ -1638,6 +1736,8 @@ export async function runCalendarReminders(env) {
         autoFailReason = String(postRes?.description || "ошибка API Telegram");
       }
     }
+
+    // 100% AUTO: Threads (T0 text, T1/T1.1 4:5 IMAGE, T2/T2.1 4:5 CAROUSEL)
     if (s.platform === "threads" && thAuto && s.body_text) {
       const schedMs = Date.parse(s.scheduled_utc);
       if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
@@ -1647,8 +1747,13 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
       ).bind(s.slot_id).run();
       if (!(claim?.meta?.changes > 0)) continue;
-
-      const thRes = await publishThreadsPost(env, s.brand_slug, { text: s.body_text });
+      const thPayload = { text: s.body_text };
+      if (s.format === "carousel" && Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
+        thPayload.imageUrls = linkedJobMeta.public_urls_4x5;
+      } else if (s.format === "image" && linkedJobMeta.public_url_4x5) {
+        thPayload.imageUrl = String(linkedJobMeta.public_url_4x5);
+      }
+      const thRes = await publishThreadsPost(env, s.brand_slug, thPayload);
       if (thRes?.ok) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
@@ -1657,7 +1762,7 @@ export async function runCalendarReminders(env) {
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          `✅ Опубликовано автоматически: 🧵 Threads · ${s.title || s.slot_id}`
+          `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format)} · ${s.title || s.slot_id}`
         );
         continue;
       }
@@ -1676,139 +1781,143 @@ export async function runCalendarReminders(env) {
     ];
     if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
 
+    const assetInfo = s.job_id && Object.keys(linkedJobMeta).length
+      ? resolveAssetForSlot(linkedJobMeta, s.platform, s.format)
+      : { url: String(s.drive_url || ""), label: s.format === "carousel" ? "Папка со слайдами" : "Файл на Google Диске" };
+    const effDriveUrl = assetInfo.url || String(s.drive_url || "");
+
     let step = 1;
-    if (s.drive_url) {
-      const fileLabel =
-        s.format === "carousel"
-          ? "Открыть папку со слайдами"
-          : (s.format === "post" || s.format === "stories")
-            ? "Открыть карточку на Google Диске"
-            : "Открыть видео на Google Диске";
-      lines.push("", `<b>${step}. 📂 Файл:</b> <a href="${escapeHtml(s.drive_url)}">${fileLabel}</a>`);
+    if (effDriveUrl) {
+      lines.push("", `<b>${step}. 📁 Файл (Google Drive):</b> <a href="${escapeHtml(effDriveUrl)}">${escapeHtml(assetInfo.label)}</a>`);
       step += 1;
     }
 
+    const needsSeparateTitle = s.platform === "youtube" && (s.format === "shorts" || s.format === "long");
     if (s.body_text) {
-      let bodyLabel = "📝 Текст (тап — скопировать):";
-      if (s.platform === "youtube" && s.format === "shorts") bodyLabel = "📋 Заголовок YouTube (тап — скопировать):";
-      else if (s.platform === "youtube" && s.format === "post") bodyLabel = "📋 Опрос / пост YouTube (тап — скопировать):";
-      else if (s.platform === "tiktok" && s.format === "video") bodyLabel = "📋 Подпись + хештеги TikTok (тап — скопировать):";
-      else if (s.platform === "instagram" && s.format === "reels") bodyLabel = "📋 Подпись для Reels (тап — скопировать):";
-      else if (s.format === "carousel") bodyLabel = "📋 Слайды / подпись карусели (тап — скопировать):";
-      else if (s.format === "stories") bodyLabel = "📋 Сценарий Сторис (тап — скопировать):";
-      else if (s.platform === "x") bodyLabel = "📋 Основной пост X (тап — скопировать):";
-      else if (s.platform === "telegram") bodyLabel = "📋 Готовый пост Telegram (тап — скопировать):";
-      else if (s.platform === "threads") bodyLabel = "📋 Готовый пост Threads (тап — скопировать):";
+      let bodyLabel = "📝 Описание + хэштеги (1 тап — копировать):";
+      if (needsSeparateTitle) bodyLabel = "📋 Заголовок YouTube (1 тап — копировать):";
+      else if (s.platform === "youtube" && s.format === "post") bodyLabel = "📋 Текст для YouTube Допис (1 тап — копировать):";
+      else if (s.platform === "x" && s.format === "thread") bodyLabel = "📋 Тред для X (1 тап — копировать):";
+      else if (s.platform === "x") bodyLabel = "📋 Пост X (1 тап — копировать):";
+      else if (s.platform === "threads") bodyLabel = "📋 Пост Threads (1 тап — копировать):";
+      else if (s.platform === "telegram") bodyLabel = "📋 Пост Telegram (1 тап — копировать):";
+      else if (s.format === "stories") bodyLabel = "📋 Текст / стикер для Сторис (1 тап — копировать):";
       lines.push("", `<b>${step}. ${bodyLabel}</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
       step += 1;
     }
 
-    const suppressExtra = (s.platform === "instagram" && s.format === "reels") || (s.platform === "tiktok" && s.format === "video");
-    if (s.extra_text && !suppressExtra) {
-      let exLabel = "📝 Дополнительно (тап — скопировать):";
-      if (s.platform === "youtube" && s.format === "post") exLabel = "💬 1-й комментарий (тап — скопировать):";
-      else if (s.platform === "youtube") exLabel = "📝 Описание YouTube (тап — скопировать):";
-      else if (s.platform === "x") exLabel = "💬 Первый реплай / CTA (тап — скопировать):";
-      else if (s.format === "carousel") exLabel = "📝 Подпись + хештеги (тап — скопировать):";
-      lines.push("", `<b>${step}. ${exLabel}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
+    const firstCommentFallback = String(linkedJobScript.first_comment || "").trim();
+    const extraOut = String(s.extra_text || "").trim() || (!needsSeparateTitle ? firstCommentFallback : "");
+    if (extraOut) {
+      const exLabel = needsSeparateTitle
+        ? "📝 Описание + хэштеги YouTube (1 тап — копировать):"
+        : "💬 1-й закреплённый комментарий (1 тап — копировать):";
+      lines.push("", `<b>${step}. ${exLabel}</b>`, `<code>${escapeHtml(extraOut.slice(0, 900))}</code>`);
+      step += 1;
+      if (needsSeparateTitle && firstCommentFallback) {
+        lines.push("", `<b>${step}. 💬 1-й закреплённый комментарий (1 тап — копировать):</b>`, `<code>${escapeHtml(firstCommentFallback.slice(0, 400))}</code>`);
+      }
     }
 
+    const isAiVisual = String(linkedJobMeta.tier || "").toLowerCase() !== "t1" && String(linkedJobMeta.tier || "").toLowerCase() !== "t2";
+    const aiLabel = isAiVisual ? "ВКЛ (есть AI-визуал)" : "ВЫКЛ (чистая типографика)";
     const checklistMap = {
       "youtube/shorts": [
-        "→ Скачай видео → YouTube «+» → Short",
-        "→ Обложка (карандаш) → выбери сильный кадр",
-        "→ Вставь заголовок и описание",
-        "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Нет» (T4) / «Да» (T5)",
+        "→ Скачай Master MP4 (9:16) → YouTube «+» → Short",
+        "→ Обложка → выбери самый сильный кадр хука",
+        "→ Вставь заголовок и единый блок описания с хэштегами",
+        `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
+        "→ После выхода: сразу закрепи 1-й комментарий выше",
       ],
       "youtube/post": [
-        "→ YouTube «+» → «Допис» → «Опитування» (или «Тест»)",
-        "→ Вставь вопрос и 4 варианта ответа (или прикрепи карточку T1)",
-        "→ Опубликуй → добавь 1-й комментарий под постом",
+        "→ Скачай 4:5 PNG (до 5 слайдов для карусели) → YouTube «+» → «Допис»",
+        "→ Вставь текст-вопрос (или добавь опрос) → Опубликуй",
+        "→ Сразу добавь 1-й комментарий под дописом",
       ],
       "youtube/long": [
-        "→ Загрузи видео → обложка 16:9 → вставь заголовок и таймкоды",
-        "→ Аудитория: «Не для детей» · Изменённый контент (AI): «Нет» (T4) / «Да» (T5)",
+        "→ Загрузи видео 16:9 → обложка → вставь заголовок и таймкоды",
+        `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
+      ],
+      "tiktok/photo": [
+        "→ Скачай PNG 9:16 → TikTok «+» → Photo Mode (или видео 8с)",
+        "→ Добавь нативный трендовый звук (dark ambient / quiet tension, 15–20%)",
+        "→ Вставь описание + хэштеги одним блоком",
+        `→ Ещё параметры: «Контент с ИИ» ${aiLabel} · «Высокое качество» ВКЛ`,
+        "→ Сразу оставь 1-й комментарий + при желании дубль в Stories",
       ],
       "tiktok/video": [
-        "→ Скачай видео → TikTok «+» → Загрузить",
-        "→ Обложка → выбери кадр + заголовок по центру",
-        "→ Вставь SEO-подпись и хештеги",
-        "→ Ещё параметры: «Контент с ИИ» ВКЛ · «Высокое качество» ВКЛ",
+        "→ Скачай Clean MP4 (без музыки) → TikTok «+» → Загрузить",
+        "→ Добавь тихий трендовый звук (8–10%, не глуши голос)",
+        "→ Вставь описание + хэштеги одним блоком",
+        `→ Ещё параметры: «Контент с ИИ» ${aiLabel} · «Высокое качество» ВКЛ`,
+        "→ После выхода: закрепи 1-й комментарий",
       ],
       "tiktok/carousel": [
-        "→ Сохрани слайды в Фото → TikTok «+» → выбери по порядку → «Фото»",
-        "→ Добавь спокойный фон (~10%) → вставь подпись",
-        "→ Ещё параметры: «Контент с ИИ» (если AI-фото)",
+        "→ Скачай 5 слайдов 9:16 по порядку → TikTok «+» → «Фото» (Photo Mode)",
+        "→ Добавь трендовый звук (15–20%) → вставь описание + хэштеги",
+        `→ Ещё параметры: «Контент с ИИ» ${aiLabel} · после выхода закрепи 1-й коммент`,
       ],
       "tiktok/stories": [
-        "→ Скачай карточку → TikTok «+» → «История» (Story)",
-        "→ Добавь короткий вопрос/стикер → Опубликовать",
+        "→ Скачай 9:16 PNG → TikTok «+» → «История» (Story) + стикер-вопрос",
       ],
       "instagram/reels": [
-        "→ Скачай видео → Instagram «+» → Reels",
-        "→ Аудио: добавь спокойный трендовый звук IG на 1–2% (голос 100%)",
-        "→ Обложка → чистый кадр + выровняй в сетке профиля",
-        "→ «Додати теми»: выбери 3 темы · «Поделиться в ленту» ВКЛ",
-        "→ Доп. настройки: «Метка ИИ» ВКЛ (для T5) · «Высокое качество» ВКЛ",
-        "→ После выхода: репост в Сторис + 1 вопрос/реакция (ролик с 0 не удаляй)",
+        "→ Скачай 9:16 файл (PNG на 8с или Clean MP4) → Instagram «+» → Reels",
+        "→ Аудио: добавь трендовый звук IG (15% для PNG / 6–8% для видео с голосом)",
+        "→ Вставь описание + хэштеги · «Поделиться в ленту» ВКЛ · 3 темы",
+        `→ Доп. настройки: «Метка ИИ» ${aiLabel} · «Высокое качество» ВКЛ`,
+        "→ После выхода: репост в Stories + 1-й закреплённый коммент",
       ],
       "instagram/carousel": [
-        "→ Сохрани слайды → Instagram «+» → Публикация (4:5, по порядку)",
-        "→ Добавь спокойную музыку из библиотеки IG + выбери 3 темы («Додати теми»)",
-        "→ Вставь подпись → Доп. настройки: «Метка ИИ» (если AI-фото)",
-        "→ После выхода: репост 1-го слайда в Сторис с вопросом/реакцией",
+        "→ Скачай 5 слайдов 4:5 по порядку → Instagram «+» → Публикация (4:5)",
+        "→ Добавь нативную музыку IG (попадёт в Reels/Explore) + 3 темы",
+        `→ Вставь описание + хэштеги · «Метка ИИ» ${aiLabel}`,
+        "→ После выхода: репост 1-го слайда в Stories + 1-й коммент",
       ],
       "instagram/post": [
-        "→ Сохрани слайды (T2) → Instagram «+» → Публикация (4:5, по порядку)",
-        "→ Добавь спокойную музыку из библиотеки IG + выбери 3 темы («Додати теми»)",
-        "→ Вставь подпись → Доп. настройки: «Метка ИИ» (если AI-визуал)",
-        "→ После выхода: репост 1-го слайда в Сторис с вопросом/реакцией",
+        "→ Скачай 4:5 PNG → Instagram «+» → Публикация (4:5) + нативная музыка IG",
+        `→ Вставь описание + хэштеги · «Метка ИИ» ${aiLabel}`,
+        "→ После выхода: репост в Stories + 1-й коммент",
       ],
-      "instagram/stories": s.drive_url
-        ? [
-            "→ Скачай карточку (MP4) → Instagram «+» → История",
-            "→ Добавь 1 короткий стикер (Опрос / Реакция) · не ставь текст в края",
-          ]
-        : [
-            "→ Instagram «+» → История (3 кадра по тексту выше)",
-            "→ На 3-й кадр добавь стикер (Опрос / Реакция) · не ставь текст в края",
-          ],
+      "instagram/stories": [
+        "→ Скачай 9:16 PNG → Instagram «+» → История + стикер (Опрос / Вопрос)",
+      ],
+      "x/image": [
+        "→ Скачай 4:5 PNG → X «+» → прикрепи фото + вставь короткий острый пост",
+        "→ Опубликуй → сразу ответь 1-м реплаем для дискуссии",
+      ],
+      "x/thread": [
+        "→ Скачай только Обложку 4:5 (НЕ 4 фото сеткой!) → X «+»",
+        "→ Прикрепи обложку к 1-му посту треда + разбей тезисы на 3–4 ответа",
+      ],
       "x/text": [
-        "→ X «+» → вставь основной пост (без ссылок и спама хештегов)",
-        "→ Опубликуй → сразу ответь под постом 1-м реплаем (CTA / ссылка)",
+        "→ X «+» → вставь пост (без ссылок и спама хэштегов) → ответь 1-м реплаем",
       ],
       "x/video": [
-        "→ Прикрепи видео → вставь короткий пост (без ссылок в тексте)",
-        "→ Опубликуй → ссылку / вопрос вынеси в 1-й реплай",
-      ],
-      "x/carousel": [
-        "→ Прикрепи слайды по порядку → вставь главный твит",
-        "→ Опубликуй → CTA / ссылку добавь в 1-й реплай",
+        "→ Прикрепи видео → вставь короткий пост → вопрос вынеси в 1-й реплай",
       ],
       "telegram/post": [
-        "→ Открой канал → вставь текст (проверь 1-ю строку для пуша)",
-        "→ Отключи лишнее превью ссылок → опубликуй",
+        "→ Открой канал → вставь текст → опубликуй",
+      ],
+      "telegram/photo": [
+        "→ Прикрепи 4:5 PNG + подпись (без хэштегов) → опубликуй",
+      ],
+      "telegram/carousel": [
+        "→ Прикрепи 5 слайдов 4:5 альбомом + подпись → опубликуй",
       ],
       "telegram/video": [
-        "→ Открой канал → прикрепи видео + подпись (без сжатия при желании)",
-        "→ Опубликуй → проверь обложку в ленте",
+        "→ Прикрепи Master MP4 + подпись → опубликуй",
       ],
       "threads/text": [
-        "→ Открой Threads → «+» → вставь текст (до 500 символов, без лишних ссылок)",
-        "→ Опубликуй → ответь 1-м комментарием с вопросом для вовлечения",
+        "→ Открой Threads → вставь текст (до 500 знаков) → ответь 1-м комментом",
+      ],
+      "threads/image": [
+        "→ Прикрепи 4:5 PNG + короткий провокационный вопрос → опубликуй",
+      ],
+      "threads/carousel": [
+        "→ Прикрепи 5 слайдов 4:5 + короткий провокационный вопрос → опубликуй",
       ],
     };
-    let effectiveChkKey = `${s.platform}/${s.format}`;
-    if (s.platform === "instagram" && s.format === "post" && s.job_id) {
-      try {
-        const jr = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
-        const jm = JSON.parse(jr?.video_meta_json || "{}");
-        if (String(jm.tier || "").toLowerCase() === "t1") {
-          effectiveChkKey = "instagram/reels";
-        }
-      } catch {}
-    }
-    const steps = checklistMap[effectiveChkKey];
+    const steps = checklistMap[`${s.platform}/${s.format}`];
     if (steps && steps.length) {
       lines.push("", `<b>🧭 Чек-лист перед публикацией:</b>`, ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
     }
@@ -1984,13 +2093,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       try { m = JSON.parse(j.video_meta_json || "{}"); } catch {}
       if (!m.drive_url && !m.tiktok_drive_url) return false;
       if (usedSet.has(j.job_id)) return false;
-      const tier = String(m.tier || "t4").toLowerCase();
+      const tier = String(m.tier || "t3").toLowerCase();
       if (slotIsVideo) {
-        if (s.platform === "instagram" && s.format === "reels") return tier !== "t2";
-        return tier !== "t1" && tier !== "t2";
+        if (s.platform === "instagram" && s.format === "reels") return !isCarouselTier(tier);
+        return !isStaticTier(tier) && !isCarouselTier(tier);
       }
-      if (slotIsCarousel) return tier === "t2";
-      if (slotIsPost || slotIsStories) return tier === "t1";
+      if (slotIsCarousel) return isCarouselTier(tier);
+      if (slotIsPost || slotIsStories) return isStaticTier(tier);
       return true;
     }).slice(0, 5);
 
@@ -2057,7 +2166,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         let sc = {};
         try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
         try { sc = JSON.parse(j.script_json || "{}"); } catch {}
-        const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+        const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
         const gen = await generateSlotContent(env, brandSlug, s, j);
         const title = String(sc.title || j.topic || gen.title || jobId).trim();
         const bodyText = gen.ok && gen.body_text ? gen.body_text : (s.platform === "youtube" ? `${title} #shorts` : String(sc.tiktok_seo_caption || title));
@@ -2117,23 +2226,36 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     let sc = {};
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
     try { sc = JSON.parse(j.script_json || "{}"); } catch {}
-    const tier = String(meta.tier || "t4").toLowerCase();
+    const tier = String(meta.tier || "t3").toLowerCase();
+    const tierBadge = prettyTier(tier);
+    const isCar = isCarouselTier(tier);
+    const isCard = isStaticTier(tier);
     const toastMsg =
-      tier === "t2" ? "🌐 Раскладываю карусель (TT + IG)..." :
-      tier === "t1" ? "🌐 Раскладываю карточку (IG + TG + X)..." :
-      "🌐 Раскладываю видео (YT → TT → IG)...";
+      isCar ? `🌐 Раскладываю карусель ${tierBadge}...` :
+      isCard ? `🌐 Раскладываю карточку ${tierBadge}...` :
+      `🌐 Раскладываю видео ${tierBadge}...`;
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: toastMsg });
 
-    const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
     const title = String(sc.title || j.topic || jobId).trim();
     const ytTitleRaw = String(sc.youtube_title || title).trim();
     const ytTitle = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
     const ytDesc = String(sc.youtube_description || sc.tiktok_seo_caption || "").trim();
     const ttTags = Array.isArray(sc.tiktok_hashtags) ? sc.tiktok_hashtags.slice(0, 5).join(" ") : "";
-    const ttCap = [String(sc.tiktok_seo_caption || sc.caption || title).trim(), ttTags].filter(Boolean).join("\n");
-    const igCap = `${String(sc.hook || title).trim()}\n\n${String(sc.youtube_description || sc.tiktok_seo_caption || "").trim()}`.trim();
-    const tgCap = String(sc.telegram_caption || igCap || title).trim();
-    const xCap = String(sc.hook || title).trim();
+    const ttCap = [String(sc.tiktok_seo_caption || sc.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
+    const igBase = [String(sc.hook || title).trim(), String(sc.tiktok_seo_caption || sc.youtube_description || "").trim()].filter(Boolean).join("\n\n");
+    const igCap = [igBase, ttTags].filter(Boolean).join("\n\n");
+    const tgCap = String(sc.telegram_caption || sc.caption || title).trim();
+    const thCap = clampXText(String(sc.telegram_caption || `${sc.hook || title}\n\n${sc.t1_closing || ""}`).trim(), 480);
+    const xCap = clampXText(String(sc.hook || title).trim(), 255);
+    const firstComment = String(sc.first_comment || sc.t1_closing || "").trim();
+
+    const slides = Array.isArray(sc.carousel_slides) ? sc.carousel_slides : [];
+    const xThreadParts = [
+      `1/ ${String(sc.hook || title).trim()}`,
+      ...slides.slice(0, 3).map((sl, idx) => `${idx + 2}/ ${String(sl.headline || "").trim()}: ${String(sl.body || "").replace(/\*\*/g, "").trim()}`),
+      `${Math.min(3, slides.length) + 2}/ ${String(sc.t1_closing || sc.viewer_value || "").replace(/\*\*/g, "").trim()}`,
+    ].filter(Boolean);
+    const xThreadBody = xThreadParts.join("\n\n").slice(0, 1350);
 
     const tpl = await getCalendarTemplate(env, brandSlug);
     const tplTime = (plat, fmt, defTime) => {
@@ -2142,82 +2264,86 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     };
 
     let plan = [];
-    if (tier === "t2") {
+    let ytBiweeklySkipped = false;
+    if (isCard) {
+      const lastIg = await env.DB.prepare(
+        `SELECT format FROM calendar_slots WHERE brand_slug = ? AND platform = 'instagram' AND format IN ('reels', 'post') AND status != 'skipped' ORDER BY scheduled_utc DESC LIMIT 1`
+      ).bind(brandSlug).first().catch(() => null);
+      const igFmt = lastIg?.format === "reels" ? "post" : "reels";
       plan = [
-        { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "11:00"), body: ttCap, extra: "" },
-        { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "13:30"), body: igCap, extra: "" },
+        { platform: "telegram", format: "photo", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "", sameDayAuto: true },
+        { platform: "threads", format: "image", fallbackTime: tplTime("threads", "text", "11:30"), body: thCap, extra: "", sameDayAuto: true },
+        { platform: "tiktok", format: "photo", fallbackTime: tplTime("tiktok", "video", "18:30"), body: ttCap, extra: firstComment },
+        { platform: "instagram", format: igFmt, fallbackTime: igFmt === "post" ? "13:30" : tplTime("instagram", "reels", "19:45"), body: igCap, extra: firstComment },
+        { platform: "x", format: "image", fallbackTime: tplTime("x", "text", "21:00"), body: xCap, extra: firstComment },
+        { platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "16:00"), body: tgCap, extra: firstComment },
       ];
-    } else if (tier === "t1") {
+    } else if (isCar) {
+      const cutoff13d = new Date(Date.now() - 13 * 86400_000).toISOString();
+      const recentYtCar = await env.DB.prepare(
+        `SELECT cs.slot_id FROM calendar_slots cs JOIN jobs j ON cs.job_id = j.job_id
+         WHERE cs.brand_slug = ? AND cs.platform = 'youtube' AND cs.format = 'post' AND cs.status != 'skipped'
+           AND cs.scheduled_utc >= ? AND (j.video_meta_json LIKE '%"t2"%' OR j.video_meta_json LIKE '%"t2_1"%') LIMIT 1`
+      ).bind(brandSlug, cutoff13d).first().catch(() => null);
       plan = [
-        { platform: "instagram", format: "stories", fallbackTime: tplTime("instagram", "stories", "20:15"), body: igCap, extra: "" },
-        { platform: "telegram", format: "post", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "" },
-        { platform: "x", format: "text", fallbackTime: tplTime("x", "text", "21:00"), body: clampXText(xCap, 268), extra: "" },
+        { platform: "telegram", format: "carousel", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "", sameDayAuto: true },
+        { platform: "threads", format: "carousel", fallbackTime: tplTime("threads", "text", "11:30"), body: thCap, extra: "", sameDayAuto: true },
+        { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "11:00"), body: ttCap, extra: firstComment },
+        { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "13:30"), body: igCap, extra: firstComment },
+        { platform: "x", format: "thread", fallbackTime: tplTime("x", "text", "21:00"), body: xThreadBody, extra: firstComment },
       ];
+      if (!recentYtCar) {
+        plan.push({ platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "16:00"), body: tgCap, extra: firstComment });
+      } else {
+        ytBiweeklySkipped = true;
+      }
     } else {
       plan = [
         { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:30"), body: ytTitle, extra: ytDesc },
-        { platform: "tiktok", format: "video", fallbackTime: tplTime("tiktok", "video", "18:30"), body: ttCap, extra: "" },
-        { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:45"), body: igCap, extra: "" },
+        { platform: "tiktok", format: "video", fallbackTime: tplTime("tiktok", "video", "18:30"), body: ttCap, extra: firstComment },
+        { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:45"), body: igCap, extra: firstComment },
+        { platform: "telegram", format: "video", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "", sameDayAuto: true },
       ];
     }
 
     const now = new Date();
     const nowIsoStr = now.toISOString();
     const todayYmd = getKyivParts(now).ymd;
-    // Collect days already occupied by this job_id so the same piece NEVER lands on two platforms on the same day
     const jobExistingRows = await env.DB.prepare(
       `SELECT slot_id, platform, format, scheduled_utc FROM calendar_slots
        WHERE brand_slug = ? AND job_id = ? AND status != 'skipped'`
     ).bind(brandSlug, jobId).all();
-    const usedYmds = new Set(
-      (jobExistingRows?.results || []).map((r) => getKyivParts(new Date(r.scheduled_utc)).ymd)
+    const usedManualYmds = new Set(
+      (jobExistingRows?.results || [])
+        .filter((r) => r.platform !== "telegram" && r.platform !== "threads")
+        .map((r) => getKyivParts(new Date(r.scheduled_utc)).ymd)
     );
 
     let minYmd = todayYmd;
     const createdLines = [];
-    let earliestUtc = '';
+    let earliestUtc = "";
 
     for (const step of plan) {
       const existing = (jobExistingRows?.results || []).find((r) => r.platform === step.platform);
       if (existing) {
         const exYmd = getKyivParts(new Date(existing.scheduled_utc)).ymd;
         createdLines.push(`• ${formatSlotTag(step.platform, step.format)} — уже в сетке (${formatKyivLabel(existing.scheduled_utc)})`);
-        const nextAfterEx = addDaysYmd(exYmd, 1);
-        if (nextAfterEx > minYmd) minYmd = nextAfterEx;
+        if (!step.sameDayAuto) {
+          const nextAfterEx = addDaysYmd(exYmd, 1);
+          if (nextAfterEx > minYmd) minYmd = nextAfterEx;
+        }
         continue;
       }
 
-      // Advance minYmd past any day already used by this job
-      while (usedYmds.has(minYmd)) {
-        minYmd = addDaysYmd(minYmd, 1);
-      }
-      const minStartUtc = kyivYmdTimeToUtcIso(minYmd, "00:00");
-      const searchFromUtc = minStartUtc > nowIsoStr ? minStartUtc : nowIsoStr;
-
-      // Find the earliest empty template slot on or after searchFromUtc that is not on a day already used by this job
-      const emptyRows = await env.DB.prepare(
-        `SELECT slot_id, scheduled_utc FROM calendar_slots
-         WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc >= ?
-         ORDER BY scheduled_utc ASC LIMIT 10`
-      ).bind(brandSlug, step.platform, step.format, searchFromUtc).all();
-      const emptySlot = (emptyRows?.results || []).find(
-        (r) => !usedYmds.has(getKyivParts(new Date(r.scheduled_utc)).ymd)
-      );
+      const slotAsset = resolveAssetForSlot(meta, step.platform, step.format);
+      const slotDriveUrl = slotAsset.url || String(meta.drive_url || "");
 
       let actualSchedUtc = "";
-      if (emptySlot) {
-        actualSchedUtc = emptySlot.scheduled_utc;
-        await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
-           WHERE slot_id = ?`
-        ).bind(jobId, title, step.body, step.extra, driveUrl, emptySlot.slot_id).run();
-      } else {
-        // Fallback: place on minYmd (or next day if fallbackTime already passed today)
-        let targetYmd = minYmd;
+      if (step.sameDayAuto) {
+        let targetYmd = todayYmd;
         let candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
         if (candUtc <= nowIsoStr) {
           targetYmd = addDaysYmd(targetYmd, 1);
-          while (usedYmds.has(targetYmd)) targetYmd = addDaysYmd(targetYmd, 1);
           candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
         }
         actualSchedUtc = candUtc;
@@ -2225,34 +2351,75 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         await env.DB.prepare(
           `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source)
            VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread')`
-        ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, driveUrl).run();
+        ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl).run();
+      } else {
+        while (usedManualYmds.has(minYmd)) {
+          minYmd = addDaysYmd(minYmd, 1);
+        }
+        const minStartUtc = kyivYmdTimeToUtcIso(minYmd, "00:00");
+        const searchFromUtc = minStartUtc > nowIsoStr ? minStartUtc : nowIsoStr;
+        const emptyRows = await env.DB.prepare(
+          `SELECT slot_id, scheduled_utc FROM calendar_slots
+           WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc >= ?
+           ORDER BY scheduled_utc ASC LIMIT 10`
+        ).bind(brandSlug, step.platform, step.format, searchFromUtc).all();
+        const emptySlot = (emptyRows?.results || []).find(
+          (r) => !usedManualYmds.has(getKyivParts(new Date(r.scheduled_utc)).ymd)
+        );
+        if (emptySlot) {
+          actualSchedUtc = emptySlot.scheduled_utc;
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
+             WHERE slot_id = ?`
+          ).bind(jobId, title, step.body, step.extra, slotDriveUrl, emptySlot.slot_id).run();
+        } else {
+          let targetYmd = minYmd;
+          let candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
+          if (candUtc <= nowIsoStr) {
+            targetYmd = addDaysYmd(targetYmd, 1);
+            while (usedManualYmds.has(targetYmd)) targetYmd = addDaysYmd(targetYmd, 1);
+            candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
+          }
+          actualSchedUtc = candUtc;
+          const slotId = makeSlotId();
+          await env.DB.prepare(
+            `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source)
+             VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread')`
+          ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl).run();
+        }
+        const placedYmd = getKyivParts(new Date(actualSchedUtc)).ymd;
+        usedManualYmds.add(placedYmd);
+        minYmd = addDaysYmd(placedYmd, 1);
       }
 
       if (actualSchedUtc && (!earliestUtc || actualSchedUtc < earliestUtc)) earliestUtc = actualSchedUtc;
-      const placedYmd = getKyivParts(new Date(actualSchedUtc)).ymd;
-      usedYmds.add(placedYmd);
-      minYmd = addDaysYmd(placedYmd, 1);
-      createdLines.push(`• 🟢 ${formatKyivLabel(actualSchedUtc)} · ${formatSlotTag(step.platform, step.format)}`);
+      const autoTag = step.sameDayAuto ? " <i>(авто)</i>" : "";
+      createdLines.push(`• 🟢 ${formatKyivLabel(actualSchedUtc)} · ${formatSlotTag(step.platform, step.format)}${autoTag}`);
     }
 
-    if (earliestUtc && String(j.status || '') !== 'published') {
+    if (ytBiweeklySkipped) {
+      createdLines.push("• ⏭ 📺 YT Допис — пропущен (лимит каруселей: 1×/2 нед)");
+    }
+
+    if (earliestUtc && String(j.status || "") !== "published") {
       meta.scheduled_utc = earliestUtc;
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
         `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
       ).bind(JSON.stringify(meta), jobId).run().catch(() => {});
     }
-    const headNoun = tier === "t2" ? "Карусель разложена" : tier === "t1" ? "Карточка разложена" : "Ролик разложен";
+    const headNoun = isCar ? "Карусель разложена" : isCard ? "Карточка разложена" : "Видео разложено";
+    const headIcon = isCar ? "🎠" : isCard ? "🖼" : "🎬";
     const footerRow =
-      tier === "t1"
+      (isCard || isCar)
         ? [{ text: "📅 Календарь", callback_data: "cal_view:week" }]
         : [
-            { text: "✍️ Пост TH/TG/X", callback_data: `cal_derive:${jobId}` },
+            { text: "✍️ T0 Пост TH/X", callback_data: `cal_derive:${jobId}` },
             { text: "📅 Календарь", callback_data: "cal_view:week" },
           ];
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `🌐 <b>${headNoun} по сетке со сдвигом:</b>\n🎬 [${tier.toUpperCase()}] ${escapeHtml(title)}\n\n${createdLines.join("\n")}\n\n<i>За 5 минут до каждого слота придёт напоминание с текстом под нужную площадку.</i>`,
+      text: `🌐 <b>${headNoun} по умной сетке:</b>\n${headIcon} <b>[${tierBadge}]</b> ${escapeHtml(title)}\n\n${createdLines.join("\n")}\n\n<i>Авто-слоты выйдут сами; за 5 мин до ручных придёт карточка со ссылкой на нужный формат (9:16 / 4:5 / Clean) и 1-м комментом.</i>`,
       parse_mode: "HTML",
       reply_markup: { inline_keyboard: [footerRow] },
     });

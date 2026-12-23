@@ -184,10 +184,12 @@ Return ONLY valid JSON with this exact schema:
   "t1_closing": "Strong 2-sentence closing reflection + sharp personal question for T1 bottom (16-26 words in {brand.language}, wrap ONE closing 3-5 word punchline phrase in **double asterisks** for gold emphasis; NEVER generic fluff)",
   "carousel_slides": [
     {{
-      "headline": "Slide headline in {brand.language} (max 7 words)",
-      "body": "2 crisp sentences explaining this slide's insight in {brand.language} (max 28 words)"
+      "headline": "Slide headline in {brand.language} (max 6 words, everyday human tension — NO academic jargon)",
+      "body": "2 crisp sentences on «ти» explaining this slide's insight in {brand.language} (max 26 words, wrap ONE key 2-4 word phrase in **double asterisks**)",
+      "visual_prompt": "Unique atmospheric dark-noir English photo prompt for THIS slide (mix architectural spaces, light beams, rain on glass, symbolic objects, shadows — ZERO people or faces, NO repeated silhouettes, NO text/clocks)"
     }}
   ],
+  "first_comment": "Short polarizing pinned first comment in {brand.language} on «ти» (1-2 sentences inviting viewers to share their experience in comments)",
   "hook": "Opening 2-second hook line in {brand.language}",
   "beats": [
     {{
@@ -222,9 +224,9 @@ STRICT RULES:
 2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one. CRITICAL PROMISE CHECK: If the title, hook, or pitch promises a concrete phrase, question, or counter-move, you MUST deliver that exact quotable phrase verbatim inside the narration — never stay abstract!
 2b. CINEMATIC VISUAL FRAMING & VARIETY (MANDATORY — ZERO UNCANNY AI FACES): Every beat MUST have a unique, vivid English `visual_prompt`. STRICTLY FORBID ANY close-up or medium-close human faces or frontal portraits (AI faces create uncanny valley and repel viewers!). NEVER start Beat 1 or end the final beat with a pitch-black empty room or static empty chair, and NEVER repeat the same back-of-head silhouette across more than 2 consecutive beats — actively vary framing across beats (dramatic architectural light shafts, rain streaks on glass, wet city reflections, backlit side-profile in mist, wide brutalist staircase, symbolic still-life objects in warm-gold rim light). NEVER depict clocks, watches, numbers, screens, or text. Also ensure any number in the title (e.g. "3 pauses") matches the exact count delivered in the narration!
 3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
-4. `carousel_slides` MUST have 5 to 6 slides (excluding cover) with punchy headlines and concrete body text for T2 carousel.
+4. `carousel_slides` MUST have EXACTLY 3 crisp body slides (making the 5-slide golden standard: Cover + 3 body + Final) with punchy everyday headlines, **bold gold** phrases, and 3 visually DIFFERENT `visual_prompt` scenes (zero cloned silhouettes!).
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
-6. No invented statistics, no fake studies, no unverified quotes.
+6. STRICT CITATION HONESTY & HOOK GATE: NEVER invent statistics or attach famous names (e.g., Kahneman & Tversky) to topics they did not study (Kahneman/Tversky studied decision/judgment biases, NOT romantic relationship dynamics; use Gottman/attachment science for relationships or describe the behavioral mechanism honestly without forced name-dropping). NEVER open `title` or `hook` with dry textbook terms ("когнітивне перевантаження", "префронтальна кора", "мовчазна витримка") — start with a vivid everyday phrase or sharp behavioral contrast. Keep consistent direct «ти» across ALL fields (NEVER jump between «ти» and «ви»!).
 7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
 8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
 9. Proofread every `title`, `hook`, `narration`, `key_points`, `carousel_slides`, and `on_screen_text` carefully for exact literary standard spelling, grammar, and idiomatic vocabulary in `{brand.language}` (zero typos, zero Russianisms/calques, zero surzhyk).

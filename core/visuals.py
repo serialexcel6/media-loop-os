@@ -59,12 +59,14 @@ def _generate_cf_flux_image(
     api_token: str,
     prompt: str,
     output_path: Path,
+    suffix_override: str | None = None,
 ) -> Path:
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_IMAGE_MODEL}"
     safe_prompt = sanitize_flux_prompt(prompt)
+    eff_suffix = QUALITY_GUARD_SUFFIX if suffix_override is None else suffix_override
     payload = json.dumps(
         {
-            "prompt": f"{(safe_prompt[:500].rsplit(' ', 1)[0] if len(safe_prompt) > 500 else safe_prompt)}{QUALITY_GUARD_SUFFIX}",
+            "prompt": f"{(safe_prompt[:480].rsplit(' ', 1)[0] if len(safe_prompt) > 480 else safe_prompt)}{eff_suffix}",
             "steps": 4,
         }
     ).encode("utf-8")
@@ -177,24 +179,22 @@ def regenerate_single_scene(prompt: str, output_path: Path) -> Path:
 
 
 NOIR_CARD_SUFFIX = (
-    ", dark minimalist neo-noir editorial photography on deep matte obsidian shadows, "
-    "subtle warm champagne-amber light shaft, deep dark negative space at top and bottom edges for clean fade, "
-    "35mm film grain, atmospheric stillness, strictly no text, no letters, no numbers, no faces looking at camera, no watermark"
+    ", edge-to-edge full-bleed dark editorial photography, deep obsidian shadows with warm subtle amber-gold light accent, "
+    "35mm film grain, rich atmospheric depth, strictly NO borders, NO picture frames, NO inner margins, "
+    "NO text, NO letters, NO numbers, NO clocks, NO frontal faces staring at camera, NO watermark"
 )
 
 
 def generate_noir_card_backdrop(prompt: str, output_path: Path) -> Path | None:
-    """Generates 1 atmospheric low-key noir photo via Cloudflare FLUX ($0, 60 Neurons) for T1.1/T2.1."""
+    """Generates 1 full-bleed atmospheric noir photo via Cloudflare FLUX ($0) without forcing silhouettes."""
     account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
     api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
     if not (account_id and api_token):
         print("[visuals] Missing Cloudflare credentials for noir card backdrop; falling back to pure obsidian.", flush=True)
         return None
-    base = sanitize_flux_prompt(prompt)
-    full_prompt = f"{base[:420]}{NOIR_CARD_SUFFIX}"
     for attempt in range(2):
         try:
-            return _generate_cf_flux_image(account_id, api_token, full_prompt, output_path)
+            return _generate_cf_flux_image(account_id, api_token, prompt, output_path, suffix_override=NOIR_CARD_SUFFIX)
         except Exception as exc:
             print(f"[visuals] Noir card backdrop attempt {attempt + 1} warning: {exc}", flush=True)
             if attempt == 0:
@@ -207,27 +207,28 @@ def generate_carousel_backdrops(
     dest_dir: Path,
     count: int = 5,
 ) -> list[Path | None]:
-    """Generates up to `count` cohesive dark-noir photos for T2.1 carousel slides ($0 FLUX)."""
+    """Generates `count` visually DIVERSE dark-noir photos for T2.1 slides (architecture, light, objects, rain — not cloned silhouettes)."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    beats = list(script.get("beats") or [])
     slides = list(script.get("carousel_slides") or [])
     title = str(script.get("title") or "psychological tension").strip()
-    default_moods = [
-        f"Narrow vertical shaft of warm golden light cutting through a dark obsidian doorway, symbolizing {title}",
-        "Dimly lit empty minimalist corridor at twilight, dramatic architectural shadows and quiet tension",
-        "Raindrops sliding down dark glass overlooking distant blurred city lights at night, solitary calm mood",
-        "Two dark human silhouettes seen from behind standing apart in soft evening mist, cinematic stillness",
-        "Lone silhouette seated on a quiet dark bench under moody twilight sky, subtle warm rim light",
+    diverse_anchors = [
+        f"Narrow vertical shaft of warm champagne-gold light slicing through a slightly open dark obsidian door into a shadowed hall, symbolic of {title}, zero people",
+        "Moody dimly lit empty architectural corridor at night with subtle cool reflections on matte stone floor, cinematic depth, zero people",
+        "Raindrops glistening on dark window glass at night with blurred distant warm amber city bokeh, quiet atmospheric tension, zero people",
+        "Atmospheric tabletop still life of scattered dark-toned vintage monochrome photographs under soft warm tungsten rim light, shallow depth of field, zero people",
+        "Quiet empty wooden park bench beneath a lone dark tree silhouette in soft silver-amber twilight mist, serene contemplative solitude, zero people",
     ]
     results: list[Path | None] = []
     for idx in range(count):
         prompt = ""
-        if idx < len(beats) and str(beats[idx].get("visual_prompt") or "").strip():
-            prompt = str(beats[idx]["visual_prompt"]).strip()
-        elif 1 <= idx <= len(slides) and str(slides[idx - 1].get("visual_prompt") or "").strip():
-            prompt = str(slides[idx - 1]["visual_prompt"]).strip()
+        if 1 <= idx <= len(slides) and str(slides[idx - 1].get("visual_prompt") or "").strip():
+            cand = str(slides[idx - 1]["visual_prompt"]).strip()
+            if idx > 0 and re.search(r"\b(silhouette|from behind|man standing)\b", cand, re.I):
+                prompt = diverse_anchors[idx % len(diverse_anchors)]
+            else:
+                prompt = cand
         else:
-            prompt = default_moods[idx % len(default_moods)]
+            prompt = diverse_anchors[idx % len(diverse_anchors)]
         out_p = dest_dir / f"bg_{idx + 1:02d}.jpg"
         res = generate_noir_card_backdrop(prompt, out_p)
         results.append(res)

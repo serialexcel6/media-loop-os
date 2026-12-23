@@ -104,19 +104,19 @@ def _brand_watermark_label(brand) -> str:
     return cleaned.upper() if cleaned else str(brand.slug or "").upper()
 
 def _extract_preview_thumb_b64(media_path: Path, out_dir: Path) -> str:
-    """Extracts a compact 360px JPEG cover thumbnail as base64 (<=45KB) for Vault preview cards."""
-    if not media_path or not media_path.is_file() or not shutil.which("ffmpeg"):
+    """Extracts a compact 360px JPEG cover thumbnail as base64 (<=45KB) using Pillow for images (no ffmpeg needed)."""
+    if not media_path or not media_path.is_file():
         return ""
     thumb_jpg = out_dir / "vault_preview_thumb.jpg"
     ext = media_path.suffix.lower()
     try:
         if ext in (".png", ".jpg", ".jpeg", ".webp"):
-            cmd = [
-                "ffmpeg", "-y", "-i", str(media_path),
-                "-vf", "scale=360:-2", "-q:v", "6",
-                str(thumb_jpg),
-            ]
-            subprocess.run(cmd, check=True, capture_output=True, timeout=20)
+            from PIL import Image
+            im = Image.open(media_path).convert("RGB")
+            im.thumbnail((360, 720), Image.Resampling.LANCZOS)
+            im.save(thumb_jpg, format="JPEG", quality=80, optimize=True)
+        elif not shutil.which("ffmpeg"):
+            return ""
         else:
             for seek_s in ("1.5", "0.2"):
                 cmd = [
