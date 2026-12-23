@@ -616,7 +616,9 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   ).bind(brandSlug, expireCutoff).run();
 
   // 2. Soft-migrate any legacy jobs.status='scheduled' rows that are not yet tracked in calendar_slots
-  const legacy = await env.DB.prepare(
+  const legacy = opts.skipLegacyMigrate
+    ? { results: [] }
+    : await env.DB.prepare(
     `SELECT * FROM jobs WHERE status = 'scheduled' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') LIMIT 15`
   ).bind(brandSlug).all();
   for (const j of legacy?.results || []) {
@@ -1460,8 +1462,8 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
     `DELETE FROM calendar_slots WHERE brand_slug = ? AND status IN ('empty', 'ready', 'draft')`
   ).bind(brandSlug).run();
 
-  // 4. Re-materialize fresh 7-day template on the unified 19:25/19:30/19:35 wave
-  await syncCalendarWindow(env, brandSlug, { force: true });
+  // 4. Re-materialize fresh 7-day template on the unified 19:25/19:30/19:35 wave (WITHOUT resurrecting legacy scheduled rows)
+  await syncCalendarWindow(env, brandSlug, { force: true, skipLegacyMigrate: true });
 
   // 5. Re-pack each unpublished slot without duplicates and respecting strict 1 main post/day on TT & IG
   const placedPairs = new Set();
@@ -1476,8 +1478,16 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
       const pairKey = `${jid}|${plat}`;
       if (publishedPairs.has(pairKey) || placedPairs.has(pairKey)) {
         skippedDupes += 1;
+        await maybeArchiveJobIfComplete(env, jid).catch(() => {});
         continue;
       }
+    } else if (s.title) {
+      const titleKey = `title|${plat}|${fmt}|${String(s.title).trim().toLowerCase()}`;
+      if (placedPairs.has(titleKey)) {
+        skippedDupes += 1;
+        continue;
+      }
+      placedPairs.add(titleKey);
     }
 
     const isAutoPlat = plat === "telegram" || plat === "threads";
@@ -1493,7 +1503,8 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
     };
 
     let placedUtc = "";
-    if (!isAutoPlat) {
+    const canClaimTemplate = !isAutoPlat || (plat === "threads" && fmt === "text") || (plat === "telegram" && fmt === "post");
+    if (canClaimTemplate) {
       // Prefer an existing empty template slot matching exact (platform, format) on a free day
       const emptyRows = await env.DB.prepare(
         `SELECT slot_id, scheduled_utc FROM calendar_slots
