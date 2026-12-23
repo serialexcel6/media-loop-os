@@ -1761,29 +1761,49 @@ def _patch_all(root: Path) -> list[str]:
         p,
         '  if (curVer < TEMPLATE_VERSION) {',
         '  if (curVer < 7) {\n'
-        '    // v6.1.0: clean up any T1.1 / T2.1 non-published slots accidentally placed in video slots before Stage 2.3\n'
+        '    // v6.1.0: clean up any T1/T1.1 or T2/T2.1 non-published slots accidentally placed in video slots (including IG Reels for carousels)\n'
         '    const badV6 = await env.DB.prepare(\n'
-        '      `SELECT cs.slot_id, j.video_meta_json\n'
+        '      `SELECT cs.slot_id, cs.format, j.video_meta_json\n'
         '       FROM calendar_slots cs JOIN jobs j ON cs.job_id = j.job_id\n'
         '       WHERE cs.brand_slug = ? AND cs.status != \'published\'\n'
-        '         AND cs.format IN (\'shorts\', \'video\') AND cs.job_id != \'\'`\n'
+        '         AND cs.format IN (\'shorts\', \'video\', \'reels\') AND cs.job_id != \'\'`\n'
         '    ).bind(brandSlug).all().catch(() => ({ results: [] }));\n'
         '    for (const row of badV6?.results || []) {\n'
         '      let m = {};\n'
         '      try { m = JSON.parse(row.video_meta_json || "{}"); } catch {}\n'
-        '      if (isStaticTier(m.tier) || isCarouselTier(m.tier)) {\n'
+        '      const badForStatic = isStaticTier(m.tier) && (row.format === "shorts" || row.format === "video");\n'
+        '      const badForCarousel = isCarouselTier(m.tier) && (row.format === "shorts" || row.format === "video" || row.format === "reels");\n'
+        '      if (badForStatic || badForCarousel) {\n'
         '        await env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(row.slot_id).run();\n'
         '      }\n'
         '    }\n'
         '  }\n'
         '  if (curVer < TEMPLATE_VERSION) {',
-        "add v6.1.0 curVer < 7 cleanup for static/carousel jobs misplaced in YT Shorts/TT Video",
+        "add v6.1.0 curVer < 7 cleanup for static/carousel jobs misplaced in YT Shorts/TT Video/IG Reels",
     )
     _replace_once(
         p,
         '    "threads/text": `Write ONE conversational, reply-provoking Threads post in ${lang}. STRICTLY <= 460 characters total including spaces and line breaks (hard limit 500). Strong opening hook, crisp relatable insight, closing question that sparks discussion. No hashtag spam, no links.`,',
         '    "threads/text": `Write ONE conversational, reply-provoking T0 Threads post in ${lang} consistently addressing the reader on «ти». STRICTLY <= 460 characters total. Open with a sharp recognizable everyday phrase or tension (ZERO academic jargon), deliver 1 concrete insight, end with a polarizing discussion question. Max 0-1 hashtags, no links.`,',
         "tighten T0 Threads post prompt for direct «ти» and anti-academic hook",
+    )
+    _replace_once(
+        p,
+        '      const tier = String(m.tier || "t4").toLowerCase();\n'
+        '      if (slotIsVideo) {\n'
+        '        if (s.platform === "instagram" && s.format === "reels") return tier !== "t2";\n'
+        '        return tier !== "t1" && tier !== "t2";\n'
+        '      }\n'
+        '      if (slotIsCarousel) return tier === "t2";\n'
+        '      if (slotIsPost || slotIsStories) return tier === "t1";',
+        '      const tier = String(m.tier || "t3").toLowerCase();\n'
+        '      if (slotIsVideo) {\n'
+        '        if (s.platform === "instagram" && s.format === "reels") return !isCarouselTier(tier);\n'
+        '        return !isStaticTier(tier) && !isCarouselTier(tier);\n'
+        '      }\n'
+        '      if (slotIsCarousel) return isCarouselTier(tier);\n'
+        '      if (slotIsPost || slotIsStories) return isStaticTier(tier);',
+        "make cal_pick_vid Cross-Post Radar recognize T1.1 and T2.1",
     )
     _replace_once(
         p,
@@ -2292,7 +2312,6 @@ def _patch_all(root: Path) -> list[str]:
         '});',
         '  assert.ok(idxSrc.includes("/api/threads/publish"));\n'
         '  assert.ok(idxSrc.includes(\'const OS_VERSION = "6.1.0"\'));\n'
-        '  const calSrc = fs.readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");\n'
         '  assert.ok(calSrc.includes("resolveAssetForSlot"));\n'
         '  assert.ok(calSrc.includes("ytBiweeklySkipped"));\n'
         '  assert.ok(calSrc.includes("thPayload.imageUrls"));\n'
