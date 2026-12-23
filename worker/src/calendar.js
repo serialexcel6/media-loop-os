@@ -1883,8 +1883,11 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     if (hasGaps) {
       kb.push([{ text: "🔥 Закрыть ближайшую дыру", callback_data: "cal_fill_next:0" }]);
     }
-    // Up to 6 clickable slot buttons
-    const pickable = filtered.slice(0, 6);
+    // Clickable slot buttons: all slots for Today (up to 12), active upcoming slots for 7d/Gaps (up to 10)
+    const activeOnlyWeek = tab === "week" ? filtered.filter((s) => s.status !== "published") : filtered;
+    const pickable = tab === "today"
+      ? filtered.slice(0, 12)
+      : (activeOnlyWeek.length ? activeOnlyWeek : filtered).slice(0, 10);
     for (let i = 0; i < pickable.length; i += 2) {
       const row = [];
       for (const s of pickable.slice(i, i + 2)) {
@@ -2152,6 +2155,9 @@ export async function runCalendarReminders(env) {
     }
 
     // 100% AUTO: Telegram Video (T3–T5 via stage2-publish.yml --only telegram)
+    if (s.platform === "telegram" && s.format === "video" && tgAuto && !s.job_id) {
+      autoFailReason = "не привязан файл видео (job_id пуст)";
+    }
     if (s.platform === "telegram" && s.format === "video" && tgAuto && s.job_id) {
       const schedMs = Date.parse(s.scheduled_utc);
       if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
@@ -2297,9 +2303,9 @@ export async function runCalendarReminders(env) {
       ).bind(s.slot_id).run();
       if (!(claim?.meta?.changes > 0)) continue;
       const thPayload = { text: s.body_text };
-      if (s.format === "carousel" && Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
+      if (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
         thPayload.imageUrls = linkedJobMeta.public_urls_4x5;
-      } else if (s.format === "image" && linkedJobMeta.public_url_4x5) {
+      } else if ((s.format === "image" || isStaticTier(linkedJobMeta.tier || s.target_tier)) && linkedJobMeta.public_url_4x5) {
         thPayload.imageUrl = String(linkedJobMeta.public_url_4x5);
       }
       const thRes = await publishThreadsPost(env, s.brand_slug, thPayload);
@@ -2311,7 +2317,7 @@ export async function runCalendarReminders(env) {
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format)} · ${s.title || s.slot_id}`
+          `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
         );
         continue;
       }
@@ -2326,7 +2332,7 @@ export async function runCalendarReminders(env) {
       autoFailReason
         ? `⚠️ <b>Автопостинг не сработал (${escapeHtml(autoFailReason)}) — выложи вручную · ${kp.hhmm}</b>`
         : `⏰ <b>Через 5 минут выход · ${kp.hhmm} (Киев)</b>`,
-      `📌 <b>Площадка:</b> ${formatSlotTag(s.platform, s.format)}`,
+      `📌 <b>Площадка:</b> ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")}`,
     ];
     if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
 
@@ -2387,11 +2393,17 @@ export async function runCalendarReminders(env) {
             `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
             "→ После выхода: сразу закрепи 1-й комментарий выше",
           ],
-      "youtube/post": [
-        "→ Скачай 4:5 PNG (до 5 слайдов для карусели) → YouTube «+» → «Допис»",
-        "→ Вставь текст-вопрос (или добавь опрос) → Опубликуй",
-        "→ Сразу добавь 1-й комментарий под дописом",
-      ],
+      "youtube/post": effDriveUrl
+        ? [
+            "→ Скачай 4:5 PNG (до 5 слайдов для карусели) → YouTube «+» → «Допис»",
+            "→ Вставь текст-вопрос (или добавь опрос) → Опубликуй",
+            "→ Сразу добавь 1-й комментарий под дописом",
+          ]
+        : [
+            "→ YouTube «+» → «Допис»: при желании прикрепи любую тёмную картинку из галереи/исходников (или публикуй чистый текстовый опрос)",
+            "→ Вставь текст-вопрос и варианты → Опубликуй",
+            "→ Сразу добавь 1-й комментарий под дописом",
+          ],
       "youtube/long": [
         "→ Загрузи видео 16:9 → обложка → вставь заголовок и таймкоды",
         `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
@@ -2416,7 +2428,10 @@ export async function runCalendarReminders(env) {
         "→ После выхода: закрепи 1-й коммент + репост в TikTok Story в 1 тап",
       ],
       "tiktok/stories": [
-        "→ Уникальная Story [T0] (30 сек): тёмный фон → вставь мысль → добавь стикер Опрос/Вопрос",
+        "→ 1. Фон: «+» → История/Фото → чёрный фон (#0E0F11) или любое тёмное нуар-фото из галереи",
+        "→ 2. Текст: ровный строгий шрифт, белый цвет, размести в средней трети экрана",
+        "→ 3. Стикер: иконка стикеров → «Опрос» (Poll) → вставь вопрос и 2 варианта под текстом",
+        "→ 4. Звук: тихий dark ambient/инструментал (10–15%) → Опубликуй",
       ],
       "instagram/reels": [
         "→ Скачай 9:16 файл (PNG на 8с или Clean MP4) → Instagram «+» → Reels",
@@ -2437,7 +2452,10 @@ export async function runCalendarReminders(env) {
         "→ После выхода: репост в Stories + 1-й коммент",
       ],
       "instagram/stories": [
-        "→ Уникальная Story [T0] (30 сек): тёмный фон → вставь мысль → добавь стикер Опрос/Вопрос",
+        "→ 1. Фон: «+» → История → «Aa» (чёрный/графитовый #0E0F11) или любое тёмное нуар-фото из галереи",
+        "→ 2. Текст: шрифт Modern или Classic, белый без подложки (или тёмная подложка на фото), держи в средней трети",
+        "→ 3. Стикер: сверху иконка стикера → «Опрос» (Poll) → вставь вопрос и 2 варианта под текстом",
+        "→ 4. Музыка: сверху нота → тихий dark ambient/инструментал → убери виджет трека в угол",
       ],
       "x/image": [
         "→ Скачай 4:5 PNG → X «+» → прикрепи фото + вставь короткий острый пост",
@@ -2465,9 +2483,19 @@ export async function runCalendarReminders(env) {
       "telegram/video": [
         "→ Прикрепи Master MP4 + подпись → опубликуй",
       ],
-      "threads/text": [
-        "→ Открой Threads → вставь текст (до 500 знаков) → ответь 1-м комментом",
-      ],
+      "threads/text": (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2)
+        ? [
+            "→ Скачай 5 слайдов 4:5 по ссылке выше → Threads → прикрепи карусель",
+            "→ Вставь текст (до 500 знаков) → опубликуй → ответь 1-м комментом",
+          ]
+        : linkedJobMeta.public_url_4x5
+          ? [
+              "→ Скачай 4:5 PNG по ссылке выше → Threads → прикрепи фото",
+              "→ Вставь текст (до 500 знаков) → опубликуй → ответь 1-м комментом",
+            ]
+          : [
+              "→ Открой Threads → вставь текст (до 500 знаков) → ответь 1-м комментом",
+            ],
       "threads/image": [
         "→ Прикрепи 4:5 PNG + короткий провокационный вопрос → опубликуй",
       ],
@@ -3254,7 +3282,20 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       if (s.platform === "threads") {
         await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Публикую в Threads..." });
-        const res = await publishThreadsPost(env, s.brand_slug || brandSlug, { text: s.body_text });
+        let thJobMeta = {};
+        if (s.job_id) {
+          try {
+            const jRow = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
+            if (jRow?.video_meta_json) thJobMeta = JSON.parse(jRow.video_meta_json);
+          } catch {}
+        }
+        const thPubPayload = { text: s.body_text };
+        if (Array.isArray(thJobMeta.public_urls_4x5) && thJobMeta.public_urls_4x5.length >= 2) {
+          thPubPayload.imageUrls = thJobMeta.public_urls_4x5;
+        } else if ((s.format === "image" || isStaticTier(thJobMeta.tier || s.target_tier)) && thJobMeta.public_url_4x5) {
+          thPubPayload.imageUrl = String(thJobMeta.public_url_4x5);
+        }
+        const res = await publishThreadsPost(env, s.brand_slug || brandSlug, thPubPayload);
         if (res?.ok) {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
