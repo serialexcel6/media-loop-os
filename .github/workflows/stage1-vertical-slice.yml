@@ -30,6 +30,9 @@ on:
 
 jobs:
   render:
+      concurrency:
+      group: medialoop-${{ github.event.inputs.brand || 'default' }}-${{ github.event.inputs.mode || 'full' }}-${{ github.event.inputs.job_id || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
