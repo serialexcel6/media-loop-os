@@ -853,21 +853,47 @@ def align_words(
     return _proportional_word_timings(narration_text, total_duration), "proportional"
 
 
-def group_word_chunks(words: list[WordTiming], max_words: int = 3, max_chars: int = 22) -> list[list[WordTiming]]:
-    """Groups word timings into punchy 2-3 word chunks for modern vertical shorts."""
+def join_beats_narration(beats: list[dict[str, object]]) -> tuple[str, set[int]]:
+    """Joins beat narrations, auto-closing missing sentence punctuation before capitalized next beats, and returns beat-end word indices."""
+    raw_parts = [str(b.get("narration") or "").strip() for b in beats if isinstance(b, dict)]
+    non_empty = [s for s in raw_parts if s]
+    cleaned_parts: list[str] = []
+    beat_end_indices: set[int] = set()
+    word_cursor = 0
+    for i, part in enumerate(non_empty):
+        nxt = non_empty[i + 1] if i + 1 < len(non_empty) else ""
+        if part and part[-1] not in ".!?…,:;—–-":
+            if not nxt or nxt[0].isupper():
+                part = f"{part}."
+        cleaned_parts.append(part)
+        w_cnt = len(_split_narration_words(part))
+        if w_cnt > 0:
+            word_cursor += w_cnt
+            beat_end_indices.add(word_cursor - 1)
+    return " ".join(cleaned_parts).strip(), beat_end_indices
+
+
+def group_word_chunks(
+    words: list[WordTiming],
+    max_words: int = 3,
+    max_chars: int = 22,
+    break_after_indices: set[int] | None = None,
+) -> list[list[WordTiming]]:
+    """Groups word timings into punchy 2-3 word chunks, never gluing adjacent beats or speakers together."""
     chunks: list[list[WordTiming]] = []
     current: list[WordTiming] = []
     current_chars = 0
 
-    for w in words:
+    for idx, w in enumerate(words):
         token_len = len(w.text)
         should_split = (
             current
             and (
                 len(current) >= max_words
                 or (current_chars + 1 + token_len > max_chars)
-                or current[-1].text.endswith((".", "!", "?"))
+                or current[-1].text.endswith((".", "!", "?", "…"))
                 or (w.speaker != current[-1].speaker)
+                or bool(break_after_indices and (idx - 1) in break_after_indices)
             )
         )
         if should_split:

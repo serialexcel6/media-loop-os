@@ -16,7 +16,7 @@ CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
 QUALITY_GUARD_SUFFIX = (
     ", vertical 9:16 high-craft editorial cinematography, 35mm film grain, rich atmospheric lighting with visible architectural detail (never pitch-black empty frames), "
-    "cinematic wide or medium atmospheric framing, figure seen strictly from behind or in deep silhouette with NO visible face, "
+    "cinematic wide or medium atmospheric framing, "
     "no isolated close-up of hands or palms or fingers, no close-up necks, no frontal portraits, no human faces, "
     "no eyes looking at camera, no text, no letters, no numbers, no clocks, no watches, no stopwatches, no dials, "
     "no screens with text, no watermark, no logos"
@@ -127,13 +127,26 @@ def generate_scene_images(
         return []
 
     scenes_dir.mkdir(parents=True, exist_ok=True)
+    non_human_fallbacks = (
+        "Raindrops sliding down dark window glass at night with warm amber city bokeh outside, quiet moody atmosphere, zero people",
+        "Narrow shaft of warm champagne-gold light cutting across a dark brutalist stone corridor and empty doorway, zero people",
+        "Concentric ripples expanding across still dark obsidian water under subtle warm rim reflection, cinematic minimalism, zero people",
+        "Fractured dark glass reflecting warm amber tungsten light against deep matte shadows, crisp editorial macro still life, zero people",
+        "Wet dark cobblestone street at night with blurred warm gold streetlights reflecting in puddles, quiet cinematic stillness, zero people",
+        "Empty wooden table beside a tall dark window with dramatic slanted evening light beams and dust motes, zero people",
+    )
+    silhouette_re = re.compile(r"\b(silhouette|from behind|back view|man standing|woman standing|figure standing|lonely figure|shadowed figure)\b", re.I)
+    silhouette_count = 0
     generated: list[Path] = []
     for idx, beat in enumerate(beats, start=1):
         prompt = str(beat.get("visual_prompt") or "").strip()
         if not prompt:
-            prompt = (
-                f"Cinematic editorial scene illustrating the topic, scene {idx}, authentic atmosphere and natural framing"
-            )
+            prompt = non_human_fallbacks[(idx - 1) % len(non_human_fallbacks)]
+        elif silhouette_re.search(prompt) or _HUMAN_RE.search(prompt):
+            silhouette_count += 1
+            if silhouette_count > 2:
+                print(f"[visuals] Scene {idx}: swapping excess silhouette (#{silhouette_count}) for non-human noir variety.", flush=True)
+                prompt = non_human_fallbacks[(idx - 1) % len(non_human_fallbacks)]
         out_path = scenes_dir / f"scene_{idx:02d}.jpg"
         for attempt in range(2):
             try:

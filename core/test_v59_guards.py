@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.2.1" in line for line in lines))
+        self.assertTrue(any("v6.2.2" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -174,6 +174,26 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertIn("Tightened T3 script", br_src)
             cr_src = (Path(__file__).resolve().parent / "critic.py").read_text(encoding="utf-8")
             self.assertIn("preferred_model", cr_src)
+            from core.visuals import QUALITY_GUARD_SUFFIX, sanitize_flux_prompt
+            self.assertNotIn("silhouette", QUALITY_GUARD_SUFFIX.lower())
+            self.assertNotIn("from behind", sanitize_flux_prompt("Raindrops sliding down dark window glass").lower())
+            self.assertIn("from behind", sanitize_flux_prompt("A man looking straight at camera").lower())
+            from core.subtitles import join_beats_narration
+            joined, b_ends = join_beats_narration([
+                {"narration": "Мовчання створює невизначеність"},
+                {"narration": "Що ти відчуваєш у цю мить?"},
+            ])
+            self.assertIn("невизначеність. Що", joined)
+            self.assertIn(2, b_ends)
+            w_pair = [
+                WordTiming("Мовчання", 0.0, 0.4),
+                WordTiming("створює", 0.4, 0.8),
+                WordTiming("невизначеність.", 0.8, 1.2),
+                WordTiming("Що", 1.2, 1.5),
+            ]
+            ch_pair = group_word_chunks(w_pair, max_words=3, max_chars=40, break_after_indices=b_ends)
+            self.assertEqual([w.text for w in ch_pair[0]], ["Мовчання", "створює", "невизначеність."])
+            self.assertEqual([w.text for w in ch_pair[1]], ["Що"])
 
     def test_v592_ux_and_security_invariants(self):
         repo_root = Path(__file__).resolve().parent.parent

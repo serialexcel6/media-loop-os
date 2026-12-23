@@ -62,6 +62,7 @@ from core.telegram_handoff import (
     send_video_for_approval,
 )
 from core.tts import (
+    pace_wav_for_shorts,
     probe_duration,
     resolve_voice_and_style,
     synthesize_dialogue_voiceover,
@@ -1494,6 +1495,8 @@ def main() -> int:
             resolved_voice_label = voice_display_label(voice_name)
             print(f"[pipeline] Adaptive voice cast -> {resolved_voice_label} | style={voice_style[:70]}...", flush=True)
             _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=voice_style)
+            if tier == "t3" and duration > 24.5:
+                duration = pace_wav_for_shorts(audio_wav, max_duration=24.5)
 
     g_token = None
     drive_music_path: Path | None = None

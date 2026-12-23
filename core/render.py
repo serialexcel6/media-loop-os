@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from core.subtitles import WordTiming, align_dialogue_turns, align_words, group_word_chunks
+from core.subtitles import WordTiming, align_dialogue_turns, align_words, group_word_chunks, join_beats_narration
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 
@@ -517,7 +517,7 @@ def render_vertical_video(
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     ass_path = output_mp4.with_suffix(".ass")
 
-    narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
+    narration_text, beat_end_indices = join_beats_narration(list(script.get("beats") or []))
     if turn_segments:
         words, align_method = align_dialogue_turns(turn_segments, total_duration=duration)
     else:
@@ -528,7 +528,12 @@ def render_vertical_video(
             total_duration=duration,
             allow_whisper=allow_whisper,
         )
-    chunks = group_word_chunks(words, max_words=3, max_chars=22)
+    chunks = group_word_chunks(
+        words,
+        max_words=3,
+        max_chars=22,
+        break_after_indices=beat_end_indices if not turn_segments else None,
+    )
     total_dur = duration + (0.8 if t5_cinema_mode else 0.4)
     beats_list = list(script.get("beats") or [])
     valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]

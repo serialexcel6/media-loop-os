@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.2.1"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.2.2"'));
   assert.ok(pitchSrc.includes("t4_kit"));
   assert.ok(pitchSrc.includes("t4_assemble"));
   assert.ok(pitchSrc.includes("t4_auto_render"));

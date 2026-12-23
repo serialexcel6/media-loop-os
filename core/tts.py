@@ -218,6 +218,47 @@ def probe_duration(media_path: Path) -> float:
     return float(result.stdout.strip())
 
 
+def pace_wav_for_shorts(
+    wav_path: Path,
+    max_duration: float = 24.5,
+    min_factor: float = 1.06,
+    max_factor: float = 1.15,
+) -> float:
+    """Gently speeds up overly slow T3 WAV narration with pitch-preserving ffmpeg atempo (max 1.15x) before alignment."""
+    import shutil
+    if not wav_path.is_file() or not shutil.which("ffmpeg"):
+        return probe_duration(wav_path) if wav_path.is_file() else 0.0
+    cur_dur = probe_duration(wav_path)
+    if cur_dur <= max_duration:
+        return cur_dur
+    target_dur = max(18.0, max_duration - 1.5)
+    factor = min(max_factor, max(min_factor, cur_dur / target_dur))
+    tmp_out = wav_path.with_name(f"{wav_path.stem}_paced.wav")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", str(wav_path),
+                "-af", f"atempo={factor:.3f}",
+                "-ar", "24000", "-ac", "1",
+                str(tmp_out),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        if tmp_out.is_file() and tmp_out.stat().st_size > 1000:
+            tmp_out.replace(wav_path)
+            new_dur = probe_duration(wav_path)
+            print(f"[tts] Paced T3 WAV ({factor:.2f}x atempo): {cur_dur:.2f}s -> {new_dur:.2f}s", flush=True)
+            return new_dur
+    except Exception as exc:
+        print(f"[tts] T3 atempo pacing skipped: {exc}", flush=True)
+        if tmp_out.is_file():
+            tmp_out.unlink(missing_ok=True)
+    return cur_dur
+
+
 
 def _trim_trailing_tts_static(wav_path: Path) -> None:
     """Safely trims ONLY true 0dBFS Gemini TTS end-of-stream digital clipping static and pads 200ms lead / 300ms tail silence."""

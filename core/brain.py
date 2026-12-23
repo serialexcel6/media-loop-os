@@ -206,7 +206,7 @@ Return ONLY valid JSON with this exact schema:
 {sfx_schema}  "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Algieba | Kore | Gacrux | Despina",
     "gender": "male | female",
-    "voice_style": "English delivery direction tailored to THIS topic: crisp, confident, slightly brisk modern Shorts pace with tight natural pauses (NEVER slow, overly dramatic, or drawn-out)"
+    "voice_style": "English delivery direction tailored to THIS topic: brisk, crisp, slightly fast modern Shorts cadence (~2.6 words/sec) with tight natural pauses (NEVER slow, contemplative, overly dramatic, or drawn-out)"
   }},
   "tiktok_music": {{
     "track": "Exact Artist - Track Title (real track suited for background under voiceover)",
@@ -221,7 +221,7 @@ Return ONLY valid JSON with this exact schema:
 }}
 
 STRICT RULES:
-1. Create 7 to 9 tightly paced beats total. Total narration length: STRICTLY 50 to 68 words (~20-25 seconds spoken — NEVER over 27s!) with deliberate PACING SHIFTS: Beats 1–3 = rapid-fire 1.5–2.5s opening hook cuts (4–7 words each) that hook immediately; Beats 4–6 = lived-in recognition & hidden psychological turn (6–10 words each); Beats 7–9 = concrete counter-move + one sharp lingering closing line.
+1. Create 6 to 8 razor-sharp beats total. Total narration length: STRICTLY 45 to 58 words (~19-24 seconds spoken — NEVER over 26s!) with deliberate PACING SHIFTS: Beats 1–3 = rapid-fire 1.5–2.3s opening hook cuts (4–6 words each, instant tension); Beats 4–5 = vivid lived-in moment & hidden psychological turn (6–9 words each); Beats 6–8 = concrete counter-move + one sharp closing question/punchline. EVERY beat narration MUST end with proper punctuation (. ! ?). STRICT ANTI-ESSAY GATE: Write live spoken human speech, NEVER dry essay/textbook phrases ("мета полягає в тому, щоб", "відкрита саморегуляція", "окреслення меж", "когнітивне перевантаження").
 2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one. CRITICAL PROMISE CHECK: If the title, hook, or pitch promises a concrete phrase, question, or counter-move, you MUST deliver that exact quotable phrase verbatim inside the narration — never stay abstract!
 2b. CINEMATIC VISUAL FRAMING & VARIETY (MANDATORY — ZERO UNCANNY AI FACES): Every beat MUST have a unique, vivid English `visual_prompt`. STRICTLY FORBID ANY close-up or medium-close human faces or frontal portraits (AI faces create uncanny valley and repel viewers!). NEVER start Beat 1 or end the final beat with a pitch-black empty room or static empty chair, and NEVER repeat the same back-of-head silhouette across more than 2 consecutive beats — actively vary framing across beats (dramatic architectural light shafts, rain streaks on glass, wet city reflections, backlit side-profile in mist, wide brutalist staircase, symbolic still-life objects in warm-gold rim light). NEVER depict clocks, watches, numbers, screens, or text. Also ensure any number in the title (e.g. "3 pauses") matches the exact count delivered in the narration!
 3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
@@ -668,11 +668,12 @@ def generate_script(
                     raise ValueError("Model returned JSON without a valid 'beats' list")
                 if tier == "t3":
                     wc_t3 = len(" ".join(str(b.get("narration", "")) for b in beats).split())
-                    if wc_t3 > 72:
+                    if wc_t3 > 58:
                         tighten_t3_prompt = (
-                            f"Tighten this {brand.language} T3 vertical mini-film script to STRICTLY 50-65 words total across "
-                            f"the SAME {len(beats)} beats (~20-25 seconds spoken — NEVER over 26s!). Keep rapid 4-7 word hook cuts on Beats 1-3, "
-                            f"the exact emotional turn, and consistent direct «ти». Return ONLY valid JSON with the exact same schema:\n"
+                            f"Tighten this {brand.language} T3 vertical mini-film script to STRICTLY 45-55 words total across "
+                            f"the SAME {len(beats)} beats (~20-24 seconds spoken — NEVER over 25s!). Keep rapid 4-6 word hook cuts on Beats 1-3, "
+                            f"cut every dry essay phrase (мета полягає в тому / саморегуляція / окреслення меж), end EVERY beat with . ! or ?, "
+                            f"and keep consistent direct «ти». Return ONLY valid JSON with the exact same schema:\n"
                             + json.dumps(script, ensure_ascii=False)
                         )
                         try:
@@ -689,9 +690,9 @@ def generate_script(
                             t3_cap_raw = "".join(p.get("text", "") for p in t3_cap_resp["candidates"][0]["content"]["parts"]).strip()
                             t3_cap_script = _parse_json_response(t3_cap_raw)
                             t3_cap_beats = t3_cap_script.get("beats")
-                            if isinstance(t3_cap_beats, list) and len(t3_cap_beats) >= 6:
+                            if isinstance(t3_cap_beats, list) and len(t3_cap_beats) >= 5:
                                 new_wc_t3 = len(" ".join(str(b.get("narration", "")) for b in t3_cap_beats).split())
-                                if 42 <= new_wc_t3 < wc_t3:
+                                if 36 <= new_wc_t3 < wc_t3:
                                     print(f"[brain] Tightened T3 script from {wc_t3} -> {new_wc_t3} words (~20-25s).", flush=True)
                                     script = t3_cap_script
                                     beats = t3_cap_beats
