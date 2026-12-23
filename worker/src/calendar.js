@@ -39,7 +39,7 @@ export const FORMAT_LABELS = {
 
 const DOW_LABELS = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-const TEMPLATE_VERSION = 7;
+const TEMPLATE_VERSION = 8;
 
 function prettyTier(tier) {
   return String(tier || "t3").toUpperCase().replace("_", ".");
@@ -53,6 +53,14 @@ function isStaticTier(tier) {
 function isCarouselTier(tier) {
   const t = String(tier || "").toLowerCase();
   return t === "t2" || t === "t2_1";
+}
+
+export function isMainFeedSlot(platform, format) {
+  const p = String(platform || "").toLowerCase();
+  const f = String(format || "").toLowerCase();
+  if (p === "tiktok") return f === "video" || f === "carousel" || f === "photo";
+  if (p === "instagram") return f === "reels" || f === "carousel" || f === "post";
+  return false;
 }
 
 export function ensureSlotHashtags(platform, format, bodyText, script = {}) {
@@ -108,51 +116,57 @@ export function resolveAssetForSlot(meta = {}, platform = "", format = "") {
 }
 
 const DEFAULT_TEMPLATE = [
+  // Unified Evening Manual Wave (Kyiv): 19:25 TikTok · 19:30 Instagram · 19:35 YT Shorts · 19:40 X / YT Допис · 19:45 IG Stories
+  // Strict rule: max 1 main feed post/day on TikTok (5 video + 2 carousel) & Instagram (5 reels + 2 carousel)
+  // Autopilot: Telegram & Threads run autonomously in the background
+
   // Monday
-  { id: "mon_yt_post", dow: 1, time: "16:00", platform: "youtube", format: "post", enabled: true },
-  { id: "mon_tt", dow: 1, time: "18:30", platform: "tiktok", format: "video", enabled: true },
-  { id: "mon_yt", dow: 1, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "mon_ig", dow: 1, time: "19:45", platform: "instagram", format: "reels", enabled: true },
-  { id: "mon_x", dow: 1, time: "21:00", platform: "x", format: "text", enabled: true },
-  // Tuesday
-  { id: "tue_tt_car", dow: 2, time: "11:00", platform: "tiktok", format: "carousel", enabled: true },
-  { id: "tue_tg", dow: 2, time: "13:30", platform: "telegram", format: "post", enabled: true },
-  { id: "tue_yt", dow: 2, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "tue_ig", dow: 2, time: "19:45", platform: "instagram", format: "reels", enabled: true },
-  { id: "tue_ig_st", dow: 2, time: "20:15", platform: "instagram", format: "stories", enabled: true },
-  // Wednesday
-  { id: "wed_ig_car", dow: 3, time: "13:30", platform: "instagram", format: "carousel", enabled: true },
-  { id: "wed_yt_post", dow: 3, time: "16:00", platform: "youtube", format: "post", enabled: true },
-  { id: "wed_tt", dow: 3, time: "18:30", platform: "tiktok", format: "video", enabled: true },
-  { id: "wed_yt", dow: 3, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "wed_ig", dow: 3, time: "19:45", platform: "instagram", format: "reels", enabled: true },
-  { id: "wed_x", dow: 3, time: "21:00", platform: "x", format: "text", enabled: true },
+  { id: "mon_tt", dow: 1, time: "19:25", platform: "tiktok", format: "video", enabled: true },
+  { id: "mon_ig", dow: 1, time: "19:30", platform: "instagram", format: "reels", enabled: true },
+  { id: "mon_yt", dow: 1, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "mon_yt_post", dow: 1, time: "19:40", platform: "youtube", format: "post", enabled: true },
+  { id: "mon_x", dow: 1, time: "19:40", platform: "x", format: "text", enabled: true },
+  // Tuesday (TikTok Carousel day — no TT Video)
+  { id: "tue_tg", dow: 2, time: "19:00", platform: "telegram", format: "post", enabled: true },
+  { id: "tue_tt_car", dow: 2, time: "19:25", platform: "tiktok", format: "carousel", enabled: true },
+  { id: "tue_ig", dow: 2, time: "19:30", platform: "instagram", format: "reels", enabled: true },
+  { id: "tue_yt", dow: 2, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "tue_x", dow: 2, time: "19:40", platform: "x", format: "text", enabled: true },
+  { id: "tue_ig_st", dow: 2, time: "19:45", platform: "instagram", format: "stories", enabled: true },
+  // Wednesday (Instagram Carousel day — no IG Reels)
+  { id: "wed_tt", dow: 3, time: "19:25", platform: "tiktok", format: "video", enabled: true },
+  { id: "wed_ig_car", dow: 3, time: "19:30", platform: "instagram", format: "carousel", enabled: true },
+  { id: "wed_yt", dow: 3, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "wed_yt_post", dow: 3, time: "19:40", platform: "youtube", format: "post", enabled: true },
+  { id: "wed_x", dow: 3, time: "19:40", platform: "x", format: "text", enabled: true },
   // Thursday
-  { id: "thu_tt", dow: 4, time: "18:30", platform: "tiktok", format: "video", enabled: true },
   { id: "thu_tg", dow: 4, time: "19:00", platform: "telegram", format: "post", enabled: true },
-  { id: "thu_yt", dow: 4, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "thu_ig", dow: 4, time: "19:45", platform: "instagram", format: "reels", enabled: true },
-  { id: "thu_ig_st", dow: 4, time: "20:15", platform: "instagram", format: "stories", enabled: true },
-  // Friday
-  { id: "fri_tt_car", dow: 5, time: "11:00", platform: "tiktok", format: "carousel", enabled: true },
-  { id: "fri_yt_post", dow: 5, time: "16:00", platform: "youtube", format: "post", enabled: true },
-  { id: "fri_yt", dow: 5, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "fri_ig", dow: 5, time: "19:45", platform: "instagram", format: "reels", enabled: true },
-  { id: "fri_x", dow: 5, time: "21:00", platform: "x", format: "text", enabled: true },
-  // Saturday
-  { id: "sat_ig_car", dow: 6, time: "13:30", platform: "instagram", format: "carousel", enabled: true },
-  { id: "sat_tt", dow: 6, time: "18:30", platform: "tiktok", format: "video", enabled: true },
-  { id: "sat_yt", dow: 6, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "sat_ig", dow: 6, time: "19:45", platform: "instagram", format: "reels", enabled: true },
+  { id: "thu_tt", dow: 4, time: "19:25", platform: "tiktok", format: "video", enabled: true },
+  { id: "thu_ig", dow: 4, time: "19:30", platform: "instagram", format: "reels", enabled: true },
+  { id: "thu_yt", dow: 4, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "thu_x", dow: 4, time: "19:40", platform: "x", format: "text", enabled: true },
+  { id: "thu_ig_st", dow: 4, time: "19:45", platform: "instagram", format: "stories", enabled: true },
+  // Friday (TikTok Carousel day — no TT Video)
+  { id: "fri_tt_car", dow: 5, time: "19:25", platform: "tiktok", format: "carousel", enabled: true },
+  { id: "fri_ig", dow: 5, time: "19:30", platform: "instagram", format: "reels", enabled: true },
+  { id: "fri_yt", dow: 5, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "fri_yt_post", dow: 5, time: "19:40", platform: "youtube", format: "post", enabled: true },
+  { id: "fri_x", dow: 5, time: "19:40", platform: "x", format: "text", enabled: true },
+  // Saturday (Instagram Carousel day — no IG Reels)
+  { id: "sat_tt", dow: 6, time: "19:25", platform: "tiktok", format: "video", enabled: true },
+  { id: "sat_ig_car", dow: 6, time: "19:30", platform: "instagram", format: "carousel", enabled: true },
+  { id: "sat_yt", dow: 6, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "sat_x", dow: 6, time: "19:40", platform: "x", format: "text", enabled: true },
+  { id: "sat_ig_st", dow: 6, time: "19:45", platform: "instagram", format: "stories", enabled: true },
   // Sunday
   { id: "sun_yt_long", dow: 7, time: "17:00", platform: "youtube", format: "long", enabled: false },
-  { id: "sun_tt", dow: 7, time: "18:30", platform: "tiktok", format: "video", enabled: true },
-  { id: "sun_tg", dow: 7, time: "18:45", platform: "telegram", format: "post", enabled: true },
-  { id: "sun_yt", dow: 7, time: "19:30", platform: "youtube", format: "shorts", enabled: true },
-  { id: "sun_ig", dow: 7, time: "19:45", platform: "instagram", format: "reels", enabled: true },
-  { id: "sun_ig_st", dow: 7, time: "20:15", platform: "instagram", format: "stories", enabled: true },
-  { id: "sun_x", dow: 7, time: "21:00", platform: "x", format: "text", enabled: true },
-  // Daily Threads (2x/day: 11:30 & 20:30 Kyiv — live trend-grounded autonomous posts)
+  { id: "sun_tg", dow: 7, time: "19:00", platform: "telegram", format: "post", enabled: true },
+  { id: "sun_tt", dow: 7, time: "19:25", platform: "tiktok", format: "video", enabled: true },
+  { id: "sun_ig", dow: 7, time: "19:30", platform: "instagram", format: "reels", enabled: true },
+  { id: "sun_yt", dow: 7, time: "19:35", platform: "youtube", format: "shorts", enabled: true },
+  { id: "sun_x", dow: 7, time: "19:40", platform: "x", format: "text", enabled: true },
+  { id: "sun_ig_st", dow: 7, time: "19:45", platform: "instagram", format: "stories", enabled: true },
+  // Daily Threads Autopilot (2x/day)
   { id: "mon_th_am", dow: 1, time: "11:30", platform: "threads", format: "text", enabled: true },
   { id: "mon_th_pm", dow: 1, time: "20:30", platform: "threads", format: "text", enabled: true },
   { id: "tue_th_am", dow: 2, time: "11:30", platform: "threads", format: "text", enabled: true },
@@ -457,17 +471,9 @@ export async function getCalendarTemplate(env, brandSlug) {
       if (Array.isArray(parsed) && parsed.length > 0) {
         const vRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`calendar_tpl_ver_${brandSlug}`).first().catch(() => null);
         if (Number(vRow?.value || 0) < TEMPLATE_VERSION) {
-          const legacyThIds = new Set(["mon_th", "tue_th", "thu_th", "fri_th", "sat_th"]);
-          const base = parsed.filter((x) => !legacyThIds.has(x?.id));
-          const existingIds = new Set(base.map((x) => x.id));
-          const thSlots = DEFAULT_TEMPLATE.filter((x) => x.platform === "threads" && !existingIds.has(x.id)).map((x) => ({ ...x }));
-          const merged = [...base, ...thSlots];
-          await saveCalendarTemplate(env, brandSlug, merged);
-          await env.DB.prepare(
-            `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-          ).bind(`calendar_tpl_ver_${brandSlug}`, String(TEMPLATE_VERSION)).run();
-          return merged;
+          const fresh = DEFAULT_TEMPLATE.map((x) => ({ ...x }));
+          await saveCalendarTemplate(env, brandSlug, fresh);
+          return fresh;
         }
         return parsed;
       }
@@ -720,6 +726,13 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       }
     }
   }
+  if (curVer < 8) {
+    // v6.2.5: refresh future empty template slots onto the unified 19:25/19:30/19:35 evening wave (preserving all ready/published slots)
+    await saveCalendarTemplate(env, brandSlug, DEFAULT_TEMPLATE.map((x) => ({ ...x })));
+    await env.DB.prepare(
+      `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template' AND scheduled_utc >= ?`
+    ).bind(brandSlug, now.toISOString()).run().catch(() => {});
+  }
   if (curVer < TEMPLATE_VERSION) {
     await env.DB.prepare(
       `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
@@ -769,7 +782,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
         (o) =>
           o.template_key === tKey ||
           (o.platform === item.platform && o.format === item.format) ||
-          (item.platform === "tiktok" && o.platform === "tiktok" && (o.format === "video" || o.format === "carousel"))
+          (isMainFeedSlot(item.platform, item.format) && o.platform === item.platform && isMainFeedSlot(o.platform, o.format))
       );
       if (alreadyCovered) continue;
       const slotId = makeSlotId();
@@ -847,13 +860,20 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
     return best.hour;
   }
 
-  const newYtHour = tryShift("youtube", "shorts", "30", { minSamples: 5, minHour: 10, maxHour: 22 });
-  tryShift("tiktok", "video", "30", { minSamples: 5, minHour: 10, maxHour: 22 });
-  const newIgHour = tryShift("instagram", "reels", "45", { minSamples: 3, minHour: 10, maxHour: 22 });
-  if (newIgHour === null && newYtHour !== null) {
-    const igTime = `${String(newYtHour).padStart(2, "0")}:45`;
+  const newYtHour = tryShift("youtube", "shorts", "35", { minSamples: 5, minHour: 10, maxHour: 22 });
+  const newTtHour = tryShift("tiktok", "video", "25", { minSamples: 5, minHour: 10, maxHour: 22 });
+  if (newTtHour !== null) {
+    const ttCarTime = `${String(newTtHour).padStart(2, "0")}:25`;
     for (const item of tpl) {
-      if (item.platform === "instagram" && item.format === "reels") item.time = igTime;
+      if (item.platform === "tiktok" && item.format === "carousel") item.time = ttCarTime;
+    }
+  }
+  const newIgHour = tryShift("instagram", "reels", "30", { minSamples: 3, minHour: 10, maxHour: 22 });
+  const effIgHour = newIgHour !== null ? newIgHour : newYtHour;
+  if (effIgHour !== null) {
+    const igTime = `${String(effIgHour).padStart(2, "0")}:30`;
+    for (const item of tpl) {
+      if (item.platform === "instagram" && (item.format === "reels" || item.format === "carousel")) item.time = igTime;
     }
   }
   tryShift("telegram", "post", "00", { minSamples: 3, minHour: 10, maxHour: 22 });
@@ -918,12 +938,13 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
     };
   }
 
-  const yt = rankPlatform(buckets.youtube, 19, "30");
-  const tt = rankPlatform(buckets.tiktok, 18, "30");
-  const ig = rankPlatform(buckets.instagram, yt.bestHour, "45");
+  const yt = rankPlatform(buckets.youtube, 19, "35");
+  const tt = rankPlatform(buckets.tiktok, 19, "25");
+  const ig = rankPlatform(buckets.instagram, yt.bestHour, "30");
   const tg = rankPlatform(buckets.telegram, 19, "00");
   const thAm = rankPlatform(buckets.threads, 11, "30", 9, 15);
   const thPm = rankPlatform(buckets.threads, 20, "30", 16, 22);
+  const waveHour = String(yt.bestHour).padStart(2, "0");
   return {
     youtube: yt,
     tiktok: tt,
@@ -933,12 +954,13 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
     threads_pm: thPm,
     recommended: {
       "youtube/shorts": yt.bestTime,
+      "youtube/post": `${waveHour}:40`,
       "tiktok/video": tt.bestTime,
-      "tiktok/carousel": tt.altMorningTime,
+      "tiktok/carousel": tt.bestTime,
       "instagram/reels": ig.bestTime,
-      "instagram/carousel": "13:30",
-      "instagram/stories": `${String(Math.min(22, ig.bestHour + 1)).padStart(2, "0")}:15`,
-      "x/text": "21:00",
+      "instagram/carousel": ig.bestTime,
+      "instagram/stories": `${waveHour}:45`,
+      "x/text": `${waveHour}:40`,
       "telegram/post": tg.bestTime,
       "threads/text": thPm.bestTime,
       "threads/text_am": thAm.bestTime,
@@ -1378,6 +1400,165 @@ Return ONLY valid JSON (no markdown fences, no commentary):
   };
 }
 
+export async function repackUnpublishedCalendar(env, brandSlug) {
+  await ensureCalendarTables(env);
+  const now = new Date();
+  const nowIsoStr = now.toISOString();
+  const todayYmd = getKyivParts(now).ymd;
+  const tpl = await getCalendarTemplate(env, brandSlug);
+
+  const waveTimeFor = (plat, fmt) => {
+    const p = String(plat || "").toLowerCase();
+    const f = String(fmt || "").toLowerCase();
+    const hit =
+      tpl.find((x) => x.platform === p && x.format === f && x.enabled) ||
+      tpl.find((x) => x.platform === p && x.format === f);
+    if (hit?.time) return hit.time;
+    if (p === "tiktok") return "19:25";
+    if (p === "instagram") return f === "stories" ? "19:45" : "19:30";
+    if (p === "youtube") return f === "shorts" ? "19:35" : "19:40";
+    if (p === "x") return "19:40";
+    if (p === "telegram") return f === "video" ? "19:30" : "19:00";
+    if (p === "threads") return "20:30";
+    return "19:30";
+  };
+
+  // 1. Read ALL already-published / publishing slots (NEVER touched or deleted)
+  const pubRows = await env.DB.prepare(
+    `SELECT slot_id, platform, format, job_id, scheduled_utc FROM calendar_slots
+     WHERE brand_slug = ? AND status IN ('published', 'publishing')`
+  ).bind(brandSlug).all().catch(() => ({ results: [] }));
+  const publishedList = pubRows?.results || [];
+
+  const publishedPairs = new Set();
+  const occupiedMainDays = new Set();
+  const occupiedSlotDays = new Set();
+  const jobManualDays = new Map();
+  for (const r of publishedList) {
+    if (r.job_id) publishedPairs.add(`${r.job_id}|${r.platform}`);
+    const ymd = getKyivParts(new Date(r.scheduled_utc)).ymd;
+    if (isMainFeedSlot(r.platform, r.format)) {
+      occupiedMainDays.add(`${r.platform}|${ymd}`);
+    }
+    occupiedSlotDays.add(`${r.platform}|${r.format}|${ymd}`);
+    if (r.job_id && r.platform !== "telegram" && r.platform !== "threads") {
+      if (!jobManualDays.has(r.job_id)) jobManualDays.set(r.job_id, new Set());
+      jobManualDays.get(r.job_id).add(ymd);
+    }
+  }
+
+  // 2. Snapshot all currently unpublished filled slots (ready / draft) in chronological order
+  const unpubRows = await env.DB.prepare(
+    `SELECT * FROM calendar_slots
+     WHERE brand_slug = ? AND status IN ('ready', 'draft')
+     ORDER BY scheduled_utc ASC`
+  ).bind(brandSlug).all().catch(() => ({ results: [] }));
+  const pendingList = unpubRows?.results || [];
+
+  // 3. Clear ONLY unpublished slots (empty / ready / draft); published rows remain 100% intact
+  await env.DB.prepare(
+    `DELETE FROM calendar_slots WHERE brand_slug = ? AND status IN ('empty', 'ready', 'draft')`
+  ).bind(brandSlug).run();
+
+  // 4. Re-materialize fresh 7-day template on the unified 19:25/19:30/19:35 wave
+  await syncCalendarWindow(env, brandSlug, { force: true });
+
+  // 5. Re-pack each unpublished slot without duplicates and respecting strict 1 main post/day on TT & IG
+  const placedPairs = new Set();
+  let moved = 0;
+  let skippedDupes = 0;
+
+  for (const s of pendingList) {
+    const plat = String(s.platform || "").toLowerCase();
+    const fmt = String(s.format || "").toLowerCase();
+    const jid = String(s.job_id || "").trim();
+    if (jid) {
+      const pairKey = `${jid}|${plat}`;
+      if (publishedPairs.has(pairKey) || placedPairs.has(pairKey)) {
+        skippedDupes += 1;
+        continue;
+      }
+    }
+
+    const isAutoPlat = plat === "telegram" || plat === "threads";
+    const isMain = isMainFeedSlot(plat, fmt);
+    const waveTime = waveTimeFor(plat, fmt);
+
+    const isBlockedDay = (ymd) => {
+      if (isAutoPlat) return false;
+      if (isMain && occupiedMainDays.has(`${plat}|${ymd}`)) return true;
+      if (occupiedSlotDays.has(`${plat}|${fmt}|${ymd}`)) return true;
+      if (jid && jobManualDays.get(jid)?.has(ymd)) return true;
+      return false;
+    };
+
+    let placedUtc = "";
+    if (!isAutoPlat) {
+      // Prefer an existing empty template slot matching exact (platform, format) on a free day
+      const emptyRows = await env.DB.prepare(
+        `SELECT slot_id, scheduled_utc FROM calendar_slots
+         WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc > ?
+         ORDER BY scheduled_utc ASC LIMIT 14`
+      ).bind(brandSlug, plat, fmt, nowIsoStr).all().catch(() => ({ results: [] }));
+      const emptySlot = (emptyRows?.results || []).find(
+        (r) => !isBlockedDay(getKyivParts(new Date(r.scheduled_utc)).ymd)
+      );
+      if (emptySlot) {
+        placedUtc = emptySlot.scheduled_utc;
+        await env.DB.prepare(
+          `UPDATE calendar_slots
+           SET status = ?, job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
+           WHERE slot_id = ?`
+        ).bind(s.status || "ready", jid, s.title || "", s.body_text || "", s.extra_text || "", s.drive_url || "", emptySlot.slot_id).run();
+      }
+    }
+
+    if (!placedUtc) {
+      let targetYmd = todayYmd;
+      let candUtc = kyivYmdTimeToUtcIso(targetYmd, waveTime);
+      let guard = 0;
+      while ((candUtc <= nowIsoStr || isBlockedDay(targetYmd)) && guard < 45) {
+        targetYmd = addDaysYmd(targetYmd, 1);
+        candUtc = kyivYmdTimeToUtcIso(targetYmd, waveTime);
+        guard += 1;
+      }
+      placedUtc = candUtc;
+      const newSlotId = makeSlotId();
+      await env.DB.prepare(
+        `INSERT INTO calendar_slots
+         (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, reminder_sent, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'repack')`
+      ).bind(newSlotId, brandSlug, placedUtc, plat, fmt, s.status || "ready", jid, s.title || "", s.body_text || "", s.extra_text || "", s.drive_url || "").run();
+
+      // Remove any leftover empty template slot on that same day that would conflict with this main-feed slot
+      if (isMain) {
+        const dStart = kyivYmdTimeToUtcIso(targetYmd, "00:00");
+        const dEnd = kyivYmdTimeToUtcIso(addDaysYmd(targetYmd, 1), "00:00");
+        await env.DB.prepare(
+          `DELETE FROM calendar_slots
+           WHERE brand_slug = ? AND platform = ? AND status = 'empty' AND source = 'template'
+           AND scheduled_utc >= ? AND scheduled_utc < ?
+           AND format IN ('video', 'carousel', 'photo', 'reels', 'post')`
+        ).bind(brandSlug, plat, dStart, dEnd).run().catch(() => {});
+      }
+    }
+
+    const placedYmd = getKyivParts(new Date(placedUtc)).ymd;
+    if (jid) placedPairs.add(`${jid}|${plat}`);
+    if (isMain) occupiedMainDays.add(`${plat}|${placedYmd}`);
+    if (!isAutoPlat) {
+      occupiedSlotDays.add(`${plat}|${fmt}|${placedYmd}`);
+      if (jid) {
+        if (!jobManualDays.has(jid)) jobManualDays.set(jid, new Set());
+        jobManualDays.get(jid).add(placedYmd);
+      }
+    }
+    moved += 1;
+  }
+
+  return { moved, skippedDupes, keptPublished: publishedList.length };
+}
+
 export async function sendCalendarView(env, chatId, tab = "today", editMsgId = null) {
   const brandSlug = await getActiveBrand(env);
   await syncCalendarWindow(env, brandSlug);
@@ -1434,6 +1615,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       }
       text = lines.join("\n");
       kb.push([{ text: "🧠 Авто-время (из аналитики)", callback_data: "cal_autotime:preview" }]);
+      kb.push([{ text: "♻️ Переразложить невышедшее", callback_data: "cal_repack:preview" }]);
       const dayBtn = (d) => {
         const on = tpl.filter((x) => x.dow === d && x.enabled).length;
         return { text: `${DOW_LABELS[d]} (${on})`, callback_data: `cal_view:grid_${d}` };
@@ -2022,6 +2204,54 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     return true;
   }
 
+  if (action === "cal_repack") {
+    if (arg === "apply") {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "♻️ Перераскладываю..." });
+      const res = await repackUnpublishedCalendar(env, brandSlug);
+      const dupNote = res.skippedDupes ? `\n• Пропущено дублей уже вышедшего: <b>${res.skippedDupes}</b>` : "";
+      await tgApi(token, "sendMessage", {
+        chat_id: chatId,
+        text: `✅ <b>Календарь переразложен по вечерней волне (19:25 / 19:30 / 19:35)!</b>\n\n• Переразложено невышедших слотов: <b>${res.moved}</b>\n• Опубликованные слоты не тронуты: <b>${res.keptPublished}</b>${dupNote}\n\n<i>На TikTok и Instagram действует жёсткий лимит 1 основной пост в день (с учётом уже вышедших сегодня).</i>`,
+        parse_mode: "HTML",
+        reply_markup: { inline_keyboard: [[{ text: "📆 Открыть 7 дней", callback_data: "cal_view:week" }]] },
+      });
+      return true;
+    }
+    const cntRow = await env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN status IN ('ready', 'draft') THEN 1 ELSE 0 END) AS unpub_cnt,
+         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS pub_cnt
+       FROM calendar_slots WHERE brand_slug = ?`
+    ).bind(brandSlug).first().catch(() => ({ unpub_cnt: 0, pub_cnt: 0 }));
+    const unpubCnt = Number(cntRow?.unpub_cnt || 0);
+    const pubCnt = Number(cntRow?.pub_cnt || 0);
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    const payload = {
+      chat_id: chatId,
+      text: [
+        "♻️ <b>Переразложить невышедшие публикации</b>",
+        "",
+        `• Невышедших слотов в очереди: <b>${unpubCnt}</b>`,
+        `• Уже опубликованных (не тронем): <b>${pubCnt}</b>`,
+        "",
+        "Что сделает бот:",
+        "1. Снимет только невышедшие слоты и пересоберёт сетку на волну <b>19:25 TT · 19:30 IG · 19:35 YT</b>.",
+        "2. Сохранит все готовые подписи, хэштеги и ссылки на файлы.",
+        "3. Разведёт TikTok и Instagram по 1 основному посту в день (учитывая то, что уже вышло сегодня) и исключит любые дубли уже опубликованного.",
+      ].join("\n"),
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "✅ Да, переразложить всё невышедшее", callback_data: "cal_repack:apply" }],
+          [{ text: "◀️ Отмена", callback_data: "cal_view:grid" }],
+        ],
+      },
+    };
+    if (msgId) await tgApi(token, "editMessageText", { ...payload, message_id: msgId });
+    else await tgApi(token, "sendMessage", payload);
+    return true;
+  }
+
   if (action === "cal_autotime") {
     const analysis = await computeOptimalPublishTimes(env, brandSlug);
     if (arg === "apply") {
@@ -2327,12 +2557,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       ).bind(brandSlug).first().catch(() => null);
       const igFmt = lastIg?.format === "reels" ? "post" : "reels";
       plan = [
-        { platform: "telegram", format: "photo", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "", sameDayAuto: true },
+        { platform: "telegram", format: "photo", fallbackTime: "19:00", body: tgCap, extra: "", sameDayAuto: true },
         { platform: "threads", format: "image", fallbackTime: tplTime("threads", "text", "11:30"), body: thCap, extra: "", sameDayAuto: true },
-        { platform: "tiktok", format: "photo", fallbackTime: tplTime("tiktok", "video", "18:30"), body: ttCap, extra: firstComment },
-        { platform: "instagram", format: igFmt, fallbackTime: igFmt === "post" ? "13:30" : tplTime("instagram", "reels", "19:45"), body: igCap, extra: firstComment },
-        { platform: "x", format: "image", fallbackTime: tplTime("x", "text", "21:00"), body: xCap, extra: firstComment },
-        { platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "16:00"), body: tgCap, extra: firstComment },
+        { platform: "tiktok", format: "photo", fallbackTime: tplTime("tiktok", "video", "19:25"), body: ttCap, extra: firstComment },
+        { platform: "instagram", format: igFmt, fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
+        { platform: "x", format: "image", fallbackTime: tplTime("x", "text", "19:40"), body: xCap, extra: firstComment },
+        { platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "19:40"), body: tgCap, extra: firstComment },
       ];
     } else if (isCar) {
       const cutoff13d = new Date(Date.now() - 13 * 86400_000).toISOString();
@@ -2342,24 +2572,24 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
            AND cs.scheduled_utc >= ? AND (j.video_meta_json LIKE '%"t2"%' OR j.video_meta_json LIKE '%"t2_1"%') LIMIT 1`
       ).bind(brandSlug, cutoff13d).first().catch(() => null);
       plan = [
-        { platform: "telegram", format: "carousel", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "", sameDayAuto: true },
+        { platform: "telegram", format: "carousel", fallbackTime: "19:00", body: tgCap, extra: "", sameDayAuto: true },
         { platform: "threads", format: "carousel", fallbackTime: tplTime("threads", "text", "11:30"), body: thCap, extra: "", sameDayAuto: true },
-        { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "11:00"), body: ttCap, extra: firstComment },
-        { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "13:30"), body: igCap, extra: firstComment },
-        { platform: "x", format: "thread", fallbackTime: tplTime("x", "text", "21:00"), body: xThreadBody, extra: firstComment },
+        { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "19:25"), body: ttCap, extra: firstComment },
+        { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "19:30"), body: igCap, extra: firstComment },
+        { platform: "x", format: "thread", fallbackTime: tplTime("x", "text", "19:40"), body: xThreadBody, extra: firstComment },
       ];
       if (!recentYtCar) {
-        plan.push({ platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "16:00"), body: tgCap, extra: firstComment });
+        plan.push({ platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "19:40"), body: tgCap, extra: firstComment });
       } else {
         ytBiweeklySkipped = true;
       }
-    } else {
-      plan = [
-        { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:30"), body: ytTitle, extra: ytDesc },
-        { platform: "tiktok", format: "video", fallbackTime: tplTime("tiktok", "video", "18:30"), body: ttCap, extra: firstComment },
-        { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:45"), body: igCap, extra: firstComment },
-        { platform: "telegram", format: "video", fallbackTime: tplTime("telegram", "post", "19:00"), body: tgCap, extra: "", sameDayAuto: true },
-      ];
+      } else {
+        plan = [
+          { platform: "tiktok", format: "video", fallbackTime: tplTime("tiktok", "video", "19:25"), body: ttCap, extra: firstComment },
+          { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
+          { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
+          { platform: "telegram", format: "video", fallbackTime: "19:30", body: tgCap, extra: "", sameDayAuto: true },
+        ];
     }
 
     const now = new Date();
@@ -2374,6 +2604,17 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         .filter((r) => r.platform !== "telegram" && r.platform !== "threads")
         .map((r) => getKyivParts(new Date(r.scheduled_utc)).ymd)
     );
+    const busyMainRows = await env.DB.prepare(
+      `SELECT platform, format, scheduled_utc FROM calendar_slots
+       WHERE brand_slug = ? AND status NOT IN ('skipped', 'empty') AND scheduled_utc >= ?`
+    ).bind(brandSlug, kyivYmdTimeToUtcIso(todayYmd, "00:00")).all().catch(() => ({ results: [] }));
+    const occupiedMainDays = new Set(
+      (busyMainRows?.results || [])
+        .filter((r) => isMainFeedSlot(r.platform, r.format))
+        .map((r) => `${r.platform}|${getKyivParts(new Date(r.scheduled_utc)).ymd}`)
+    );
+    const isDayBlocked = (plat, fmt, ymd) =>
+      usedManualYmds.has(ymd) || (isMainFeedSlot(plat, fmt) && occupiedMainDays.has(`${plat}|${ymd}`));
 
     let minYmd = todayYmd;
     const createdLines = [];
@@ -2409,7 +2650,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
            VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread')`
         ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl).run();
       } else {
-        while (usedManualYmds.has(minYmd)) {
+        while (isDayBlocked(step.platform, step.format, minYmd)) {
           minYmd = addDaysYmd(minYmd, 1);
         }
         const minStartUtc = kyivYmdTimeToUtcIso(minYmd, "00:00");
@@ -2417,10 +2658,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const emptyRows = await env.DB.prepare(
           `SELECT slot_id, scheduled_utc FROM calendar_slots
            WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc >= ?
-           ORDER BY scheduled_utc ASC LIMIT 10`
+           ORDER BY scheduled_utc ASC LIMIT 12`
         ).bind(brandSlug, step.platform, step.format, searchFromUtc).all();
         const emptySlot = (emptyRows?.results || []).find(
-          (r) => !usedManualYmds.has(getKyivParts(new Date(r.scheduled_utc)).ymd)
+          (r) => !isDayBlocked(step.platform, step.format, getKyivParts(new Date(r.scheduled_utc)).ymd)
         );
         if (emptySlot) {
           actualSchedUtc = emptySlot.scheduled_utc;
@@ -2431,9 +2672,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         } else {
           let targetYmd = minYmd;
           let candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
-          if (candUtc <= nowIsoStr) {
+          while (candUtc <= nowIsoStr || isDayBlocked(step.platform, step.format, targetYmd)) {
             targetYmd = addDaysYmd(targetYmd, 1);
-            while (usedManualYmds.has(targetYmd)) targetYmd = addDaysYmd(targetYmd, 1);
             candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
           }
           actualSchedUtc = candUtc;
@@ -2445,6 +2685,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         }
         const placedYmd = getKyivParts(new Date(actualSchedUtc)).ymd;
         usedManualYmds.add(placedYmd);
+        if (isMainFeedSlot(step.platform, step.format)) {
+          occupiedMainDays.add(`${step.platform}|${placedYmd}`);
+        }
         minYmd = addDaysYmd(placedYmd, 1);
       }
 

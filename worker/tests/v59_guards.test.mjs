@@ -76,7 +76,12 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.2.4"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.2.5"'));
+  assert.ok(calSrc.includes("const TEMPLATE_VERSION = 8;"));
+  assert.ok(calSrc.includes("export function isMainFeedSlot"));
+  assert.ok(calSrc.includes("export async function repackUnpublishedCalendar"));
+  assert.ok(calSrc.includes('callback_data: "cal_repack:preview"'));
+  assert.ok(calSrc.includes('time: "19:25"') && calSrc.includes('time: "19:30"') && calSrc.includes('time: "19:35"'));
   assert.ok(calSrc.includes('s.platform === "telegram" && s.format === "video" && tgAuto'));
   assert.ok(calSrc.includes("export function ensureSlotHashtags"));
   assert.ok(pitchSrc.includes("t4_kit"));
