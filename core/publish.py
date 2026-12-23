@@ -401,7 +401,7 @@ def main() -> int:
     send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
 
     cur_status = str(job.get("status") or "").strip().lower()
-    if only == "tiktok" and cur_status in ("vault", "vaulted", "scheduled"):
+    if only in ("tiktok", "telegram") and cur_status in ("vault", "vaulted", "scheduled"):
         # Keep video available in Vault / Queue for YouTube & Telegram publishing
         pass
     else:

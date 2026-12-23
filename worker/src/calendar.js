@@ -1,4 +1,4 @@
-import { escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
+import { PUBLISH_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { ukrainianPurityRule } from "./uk_purity.js";
 import { tavilySearch } from "./tavily.js";
@@ -53,6 +53,28 @@ function isStaticTier(tier) {
 function isCarouselTier(tier) {
   const t = String(tier || "").toLowerCase();
   return t === "t2" || t === "t2_1";
+}
+
+export function ensureSlotHashtags(platform, format, bodyText, script = {}) {
+  const base = String(bodyText || "").trim();
+  if (!base) return "";
+  const p = String(platform || "").toLowerCase();
+  const f = String(format || "").toLowerCase();
+  const needsTags =
+    (p === "instagram" && (f === "reels" || f === "carousel" || f === "post")) ||
+    (p === "tiktok" && (f === "video" || f === "carousel" || f === "photo"));
+  if (!needsTags) return base;
+  if (/#\S+/.test(base)) return base;
+  const rawTags = Array.isArray(script?.tiktok_hashtags) && script.tiktok_hashtags.length
+    ? script.tiktok_hashtags
+    : (Array.isArray(script?.hashtags) ? script.hashtags : []);
+  const tags = rawTags
+    .map((t) => String(t || "").trim())
+    .filter(Boolean)
+    .slice(0, 5)
+    .map((t) => (t.startsWith("#") ? t : `#${t}`))
+    .join(" ");
+  return tags ? `${base}\n\n${tags}` : base;
 }
 
 export function resolveAssetForSlot(meta = {}, platform = "", format = "") {
@@ -1299,7 +1321,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
     "instagram/stories": `Write a 3-frame Instagram Stories sequence in ${lang}: Frame 1 (hook/question), Frame 2 (core insight), Frame 3 (interactive poll/reaction CTA). Format clearly as "1️⃣ ... 2️⃣ ... 3️⃣ ...".`,
     "tiktok/stories": `Write a 2-3 frame TikTok Stories sequence in ${lang}: casual, curiosity-driven hook + quick takeaway + poll/question.`,
     "tiktok/carousel": `Write a 7-slide TikTok Photo Carousel in ${lang}: Slide 1 (bold hook), Slide 2 (backup hook), Slides 3-6 (1 crisp point per slide), Slide 7 (save/comment CTA). Put the short TikTok SEO caption + 4 hashtags in extra_text.`,
-    "instagram/carousel": `Write an 8-slide Instagram Carousel in ${lang}: Slide 1 (hook), Slide 2 (strong backup hook for Instagram re-serve), Slides 3-7 (1 insight per slide), Slide 8 (save/DM-share CTA). Put Instagram SEO caption in extra_text.`,
+    "instagram/carousel": `Write an 8-slide Instagram Carousel in ${lang}: Slide 1 (hook), Slide 2 (strong backup hook for Instagram re-serve), Slides 3-7 (1 insight per slide), Slide 8 (save/DM-share CTA). Put Instagram SEO caption + 3-5 niche hashtags in extra_text.`,
     "x/carousel": `Write a 4-slide visual carousel for X in ${lang} (1 sharp insight per slide) + a punchy main tweet (<260 chars) in extra_text.`,
     "youtube/long": `Create a YouTube Long-Form (8-12 min) episode plan in ${lang}: 3 title/thumbnail concepts in extra_text, and a crisp 5-chapter outline + opening hook in body_text.`,
     "youtube/shorts": `Write a YouTube Shorts title with #shorts (<=75 chars) in body_text and a crisp 2-3 sentence searchable YouTube description in extra_text (in ${lang}).`,
@@ -1737,6 +1759,38 @@ export async function runCalendarReminders(env) {
       }
     }
 
+    // 100% AUTO: Telegram Video (T3–T5 via stage2-publish.yml --only telegram)
+    if (s.platform === "telegram" && s.format === "video" && tgAuto && s.job_id) {
+      const schedMs = Date.parse(s.scheduled_utc);
+      if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
+        continue;
+      }
+      const claim = await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+      ).bind(s.slot_id).run();
+      if (!(claim?.meta?.changes > 0)) continue;
+      const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+        job_id: s.job_id,
+        only: "telegram",
+      });
+      if (dispatch?.ok) {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(s.slot_id).run();
+        await maybeArchiveJobIfComplete(env, s.job_id);
+        await sendText(
+          env.TELEGRAM_BOT_TOKEN,
+          String(env.TELEGRAM_CHAT_ID),
+          `🚀 Автопубликация запущена: ${formatSlotTag(s.platform, s.format)} · ${s.title || s.slot_id}`
+        );
+        continue;
+      }
+      await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+      ).bind(s.slot_id).run();
+      autoFailReason = String(dispatch?.error || "ошибка запуска publish workflow");
+    }
+
     // 100% AUTO: Threads (T0 text, T1/T1.1 4:5 IMAGE, T2/T2.1 4:5 CAROUSEL)
     if (s.platform === "threads" && thAuto && s.body_text) {
       const schedMs = Date.parse(s.scheduled_utc);
@@ -1793,7 +1847,8 @@ export async function runCalendarReminders(env) {
     }
 
     const needsSeparateTitle = s.platform === "youtube" && (s.format === "shorts" || s.format === "long");
-    if (s.body_text) {
+    const effectiveBody = ensureSlotHashtags(s.platform, s.format, s.body_text, linkedJobScript);
+    if (effectiveBody) {
       let bodyLabel = "📝 Описание + хэштеги (1 тап — копировать):";
       if (needsSeparateTitle) bodyLabel = "📋 Заголовок YouTube (1 тап — копировать):";
       else if (s.platform === "youtube" && s.format === "post") bodyLabel = "📋 Текст для YouTube Допис (1 тап — копировать):";
@@ -1802,7 +1857,7 @@ export async function runCalendarReminders(env) {
       else if (s.platform === "threads") bodyLabel = "📋 Пост Threads (1 тап — копировать):";
       else if (s.platform === "telegram") bodyLabel = "📋 Пост Telegram (1 тап — копировать):";
       else if (s.format === "stories") bodyLabel = "📋 Текст / стикер для Сторис (1 тап — копировать):";
-      lines.push("", `<b>${step}. ${bodyLabel}</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+      lines.push("", `<b>${step}. ${bodyLabel}</b>`, `<code>${escapeHtml(effectiveBody.slice(0, 1400))}</code>`);
       step += 1;
     }
 
@@ -2169,7 +2224,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
         const gen = await generateSlotContent(env, brandSlug, s, j);
         const title = String(sc.title || j.topic || gen.title || jobId).trim();
-        const bodyText = gen.ok && gen.body_text ? gen.body_text : (s.platform === "youtube" ? `${title} #shorts` : String(sc.tiktok_seo_caption || title));
+        const rawBodyText = gen.ok && gen.body_text ? gen.body_text : (s.platform === "youtube" ? `${title} #shorts` : String(sc.tiktok_seo_caption || title));
+        const bodyText = ensureSlotHashtags(s.platform, s.format, rawBodyText, sc);
         const extraText = gen.ok ? gen.extra_text : String(sc.youtube_description || "");
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
@@ -2544,6 +2600,22 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         return true;
       }
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💬 Публикую в Telegram..." });
+      if (s.format === "video" && s.job_id) {
+        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "telegram" });
+        if (disp?.ok) {
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(s.slot_id).run();
+          await maybeArchiveJobIfComplete(env, s.job_id);
+          await sendText(token, chatId, `🚀 Запущена публикация видео в 💬 Telegram: ${s.title || s.slot_id}`);
+        } else {
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+          ).bind(prevSt, s.slot_id).run();
+          await sendText(token, chatId, `⚠️ Не удалось запустить публикацию видео в Telegram: ${disp?.error || "ошибка workflow"}`);
+        }
+        return true;
+      }
       const tgCfg = await getTelegramChannelConfig(env, s.brand_slug || brandSlug);
       if (!tgCfg?.chat_id) {
         await env.DB.prepare(

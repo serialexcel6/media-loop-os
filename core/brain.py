@@ -626,6 +626,41 @@ NON-NEGOTIABLE T4 DIALOGUE CINEMA RULES:
 """
 
 
+def _call_pass2_with_failover(
+    api_key: str,
+    models: list[str],
+    primary_model: str,
+    prompt: str,
+    temperature: float = 0.70,
+    timeout: int = 55,
+) -> tuple[dict[str, Any], str]:
+    """Executes Pass-2 Director prompt with automatic failover across all candidate Gemini models on 503/429/timeout."""
+    ordered = ([primary_model] if primary_model else []) + [m for m in models if m != primary_model]
+    last_err: Exception | None = None
+    for m in ordered:
+        m_url = f"{API_BASE}/models/{m}:generateContent"
+        try:
+            resp = _http_json(
+                m_url,
+                payload={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": temperature, "responseMimeType": "application/json"},
+                },
+                timeout=timeout,
+                api_key=api_key,
+                max_attempts=1,
+            )
+            raw = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"]).strip()
+            parsed = _parse_json_response(raw)
+            if isinstance(parsed, dict) and isinstance(parsed.get("shots"), list) and parsed["shots"]:
+                return parsed, m
+            last_err = ValueError(f"{m} returned empty shots list")
+        except Exception as exc:
+            print(f"[brain] Pass 2 model {m} failed ({exc}); trying fallback...", flush=True)
+            last_err = exc
+    raise RuntimeError(f"All Pass-2 director models failed. Last error: {last_err}")
+
+
 def generate_script(
     api_key: str,
     brand: BrandKnowledge,
@@ -700,19 +735,12 @@ def generate_script(
                             print(f"[brain] T3 word-cap tighten warning (keeping {wc_t3}w): {t3_cap_exc}", flush=True)
                     # Pass 2 of T3 Cinema Engine: DP & Editor Cut Sheet
                     try:
-                        print(f"[brain] T3 Pass 2: Directing {len(beats)} cinema cuts with {model_name}...", flush=True)
-                        t3_dir_resp = _http_json(
-                            url,
-                            payload={
-                                "contents": [{"parts": [{"text": _build_t3_director_pass_prompt(script)}]}],
-                                "generationConfig": {"temperature": 0.68, "responseMimeType": "application/json"},
-                            },
-                            timeout=45,
-                            api_key=api_key,
-                            max_attempts=1,
+                        print(f"[brain] T3 Pass 2: Directing {len(beats)} cinema cuts (primary={model_name})...", flush=True)
+                        t3_data, t3_m = _call_pass2_with_failover(
+                            api_key, models, model_name, _build_t3_director_pass_prompt(script), temperature=0.68, timeout=45
                         )
-                        t3_raw = "".join(p.get("text", "") for p in t3_dir_resp["candidates"][0]["content"]["parts"]).strip()
-                        t3_data = _parse_json_response(t3_raw)
+                        if t3_m != model_name:
+                            print(f"[brain] T3 Pass 2 succeeded via fallback model {t3_m}.", flush=True)
                         t3_shots = t3_data.get("shots") if isinstance(t3_data, dict) else None
                         if isinstance(t3_shots, list) and len(t3_shots) >= len(beats):
                             for idx_b, beat in enumerate(beats):
@@ -764,18 +792,12 @@ def generate_script(
                             print(f"[brain] T4 word-cap tighten warning (keeping {wc}w): {t_exc}", flush=True)
                     # Pass 2 of T4 Domestic Dialogue: Shot/Reverse-Shot OTS & Reaction Cut Sheet for Google Flow
                     try:
-                        print(f"[brain] T4 Pass 2: Directing {len(beats)} OTS/Reaction dialogue shots with {model_name}...", flush=True)
-                        d4_resp = _http_json(
-                            url,
-                            payload={
-                                "contents": [{"parts": [{"text": _build_t4_director_pass_prompt(script, brand_cast=brand.cast)}]}],
-                                "generationConfig": {"temperature": 0.70, "responseMimeType": "application/json"},
-                            },
-                            timeout=95,
-                            api_key=api_key,
+                        print(f"[brain] T4 Pass 2: Directing {len(beats)} OTS/Reaction dialogue shots (primary={model_name})...", flush=True)
+                        d4_data, d4_m = _call_pass2_with_failover(
+                            api_key, models, model_name, _build_t4_director_pass_prompt(script, brand_cast=brand.cast), temperature=0.70, timeout=55
                         )
-                        d4_raw = "".join(p.get("text", "") for p in d4_resp["candidates"][0]["content"]["parts"]).strip()
-                        d4_data = _parse_json_response(d4_raw)
+                        if d4_m != model_name:
+                            print(f"[brain] T4 Pass 2 succeeded via fallback model {d4_m}.", flush=True)
                         d4_shots = d4_data.get("shots") if isinstance(d4_data, dict) else None
                         if isinstance(d4_shots, list) and len(d4_shots) >= len(beats):
                             for idx_b, beat in enumerate(beats):
@@ -815,24 +837,13 @@ def generate_script(
                         raise ValueError("T5 cinema script missing visual_bible")
                     # Pass 2: Dedicated Director + DP pass for rich Nano Banana + Veo 3.1 dual prompts
                     try:
-                        print(f"[brain] T5 Pass 2: Directing {len(beats)} Cinema Studio shots with {model_name}...", flush=True)
+                        print(f"[brain] T5 Pass 2: Directing {len(beats)} Cinema Studio shots (primary={model_name})...", flush=True)
                         dir_prompt = _build_t5_director_pass_prompt(script, brand_cast=brand.cast)
-                        dir_resp = _http_json(
-                            url,
-                            payload={
-                                "contents": [{"parts": [{"text": dir_prompt}]}],
-                                "generationConfig": {
-                                    "temperature": 0.72,
-                                    "responseMimeType": "application/json",
-                                },
-                            },
-                            timeout=100,
-                        api_key=api_key,
+                        dir_data, d5_m = _call_pass2_with_failover(
+                            api_key, models, model_name, dir_prompt, temperature=0.72, timeout=60
                         )
-                        dir_raw = "".join(
-                            p.get("text", "") for p in dir_resp["candidates"][0]["content"]["parts"]
-                        ).strip()
-                        dir_data = _parse_json_response(dir_raw)
+                        if d5_m != model_name:
+                            print(f"[brain] T5 Pass 2 succeeded via fallback model {d5_m}.", flush=True)
                         shots = dir_data.get("shots") if isinstance(dir_data, dict) else None
                         if isinstance(shots, list) and len(shots) >= len(beats):
                             for idx_b, beat in enumerate(beats):
