@@ -55,11 +55,19 @@ from core.telegram_handoff import (
     send_photo_for_approval,
     send_preview_review_report,
     send_pitch_for_approval,
+    format_t4_director_sheet_text,
     format_t5_director_sheet_text,
+    send_t4_dialogue_kit,
     send_t5_flow_kit,
     send_video_for_approval,
 )
-from core.tts import probe_duration, resolve_voice_and_style, synthesize_voiceover, voice_display_label
+from core.tts import (
+    probe_duration,
+    resolve_voice_and_style,
+    synthesize_dialogue_voiceover,
+    synthesize_voiceover,
+    voice_display_label,
+)
 from core.visuals import (
     generate_carousel_backdrops,
     generate_noir_card_backdrop,
@@ -837,6 +845,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
     sfx_map, sfx_files = _prepare_sound_design_assets(g_token, brand_slug, script, out_dir / "sfx")
+    repair_turns = video_meta.get("dialogue_turns") if (tier == "t4" and isinstance(video_meta.get("dialogue_turns"), list)) else None
     qa_info, output_clean_mp4, _ = render_hybrid_videos(
         audio_wav=audio_wav,
         output_music_mp4=output_mp4,
@@ -849,8 +858,10 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         allow_whisper=True,
         bg_music_override=drive_music_path,
         scene_images=scene_media,
-        cinematic_grade=(tier in ("t4", "t5")),
+        cinematic_grade=(tier in ("t3", "t4", "t5")),
         t5_cinema_mode=(tier == "t5"),
+        cinema_cut_sheet=(tier in ("t3", "t4", "t5")),
+        turn_segments=repair_turns,
         music_volume=vol_pct / 100.0,
         sfx_hook=sfx_map.get("hook"),
         sfx_whoosh=sfx_map.get("whoosh"),
@@ -1059,7 +1070,7 @@ def _ensure_full_script(
 
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     existing_script: dict | None = None
-    if mode in ("render", "t5_kit", "t5_assemble"):
+    if mode in ("render", "t4_kit", "t4_assemble", "t5_kit", "t5_assemble"):
         existing = _worker_request("GET", f"/api/jobs/{job_id}")
         if existing and existing.get("script_json"):
             existing_script = json.loads(existing["script_json"])
@@ -1067,16 +1078,20 @@ def _ensure_full_script(
             print(f"[pipeline] Loaded existing script/pitch from D1 for job {job_id}", flush=True)
 
     # Check if we already have a complete script with beats (not just a lightweight Worker pitch)
-    min_beats = 9 if tier == "t5" else (8 if tier == "t4" else 3)
-    min_words = 105 if tier == "t5" else (58 if tier == "t4" else 20)
+    min_beats = 9 if tier == "t5" else (7 if tier == "t4" else (6 if tier == "t3" else 3))
+    min_words = 105 if tier == "t5" else (55 if tier == "t4" else (42 if tier == "t3" else 20))
     existing_beats = existing_script.get("beats") if isinstance(existing_script, dict) else None
     existing_wc = len(" ".join(str(b.get("narration", "")) for b in (existing_beats or [])).split())
     needs_bible = tier == "t5" and not isinstance((existing_script or {}).get("visual_bible"), dict)
+    needs_dialogue = tier == "t4" and not isinstance((existing_script or {}).get("dialogue_cast"), dict)
+    needs_t3_dir = tier == "t3" and isinstance(existing_beats, list) and not any(b.get("camera_move") for b in existing_beats)
     has_beats = bool(
         isinstance(existing_beats, list)
         and len(existing_beats) >= min_beats
         and existing_wc >= min_words
         and not needs_bible
+        and not needs_dialogue
+        and not needs_t3_dir
     )
     if existing_script and has_beats:
         return existing_script, topic, None, 0.0
@@ -1172,7 +1187,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         default="full",
-        choices=("pitch", "render", "remix_music", "repair", "review_preview", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "breakout_council", "agent_report", "d1_backup", "full"),
+        choices=("pitch", "render", "remix_music", "repair", "review_preview", "t4_kit", "t4_assemble", "t5_kit", "t5_assemble", "sync_brands", "sync_analytics", "sync_competitors", "discover_competitors", "weekly_strategy", "breakout_hunter", "breakout_council", "agent_report", "d1_backup", "full"),
         help="Execution stage",
     )
     parser.add_argument(
@@ -1193,7 +1208,9 @@ def main() -> int:
     job_id = raw_job_id or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     mode = args.mode.strip() or "full"
     tier = (args.tier.strip() or "t3").lower()
-    if mode in ("t5_kit", "t5_assemble"):
+    if mode in ("t4_kit", "t4_assemble"):
+        tier = "t4"
+    elif mode in ("t5_kit", "t5_assemble"):
         tier = "t5"
 
     if mode == "sync_brands":
@@ -1258,6 +1275,37 @@ def main() -> int:
                 status="pending_pitch",
             )
         print(f"[pipeline] Pitch sent for approval (Job {job_id}).", flush=True)
+        return 0
+
+    # MODE: t4_kit (prepare Two-Voice Dialogue OTS/Reaction Shot List + Drive inbox folder)
+    if mode == "t4_kit":
+        g_token = get_google_access_token() if not args.dry_run else None
+        flow_url = "https://drive.google.com/drive/my-drive"
+        flow_id = ""
+        if g_token:
+            folder_info = ensure_flow_inbox_folder(g_token, brand.slug, job_id)
+            flow_url = folder_info["webViewLink"]
+            flow_id = folder_info["id"]
+            try:
+                sheet_path = out_dir / "DIRECTOR_SHOT_LIST.txt"
+                sheet_path.write_text(format_t4_director_sheet_text(script, job_id), encoding="utf-8")
+                upload_file_to_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
+            except Exception as exc:
+                print(f"[pipeline] T4 director sheet upload warning: {exc}", flush=True)
+        if not args.dry_run:
+            resp = send_t4_dialogue_kit(tg_token, tg_chat, job_id, brand.slug, script, flow_url)
+            msg_id = resp.get("result", {}).get("message_id")
+            _register_job_in_worker(
+                job_id=job_id,
+                brand_slug=brand.slug,
+                topic=topic,
+                voice=voice_name,
+                script=script,
+                video_meta={"tier": "t4", "flow_folder_id": flow_id, "flow_folder_url": flow_url},
+                telegram_message_id=msg_id,
+                status="waiting_flow_assets",
+            )
+        print(f"[pipeline] T4 Dialogue Flow Kit sent (Job {job_id}).", flush=True)
         return 0
 
     # MODE: t5_kit (prepare Google Flow Shot List + Drive inbox folder)
@@ -1420,18 +1468,32 @@ def main() -> int:
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
         return 0
 
-    # TIER T3 (auto-video) & TIER T5 (Google Flow assembly): TTS + 76px captions + music + visual scenes
+    # TIER T3 (2-pass cinema), T4 (2-voice dialogue Flow/FLUX), T5 (Google Flow flagship)
+    turn_segments: list[dict[str, Any]] | None = None
+    resolved_voice_label = voice_display_label(voice_name)
+    is_t4_dialogue = tier == "t4" and (isinstance(script.get("dialogue_cast"), dict) or any(b.get("speaker") for b in (script.get("beats") or [])))
     if not args.dry_run:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
         audio_wav = out_dir / f"{job_id}_voice.wav"
-        voice_name, voice_style = resolve_voice_and_style(
-            script,
-            fallback_voice=voice_name,
-            voice_override=args.voice.strip(),
-        )
-        print(f"[pipeline] Adaptive voice cast -> {voice_display_label(voice_name)} | style={voice_style[:70]}...", flush=True)
-        _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=voice_style)
+        if is_t4_dialogue:
+            _, duration, turn_segments, resolved_voice_label = synthesize_dialogue_voiceover(
+                gemini_key,
+                script,
+                audio_wav,
+                out_dir / "dialogue_turns",
+                fallback_voice_a=voice_name or "Algenib",
+                fallback_voice_b="Kore",
+            )
+        else:
+            narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
+            voice_name, voice_style = resolve_voice_and_style(
+                script,
+                fallback_voice=voice_name,
+                voice_override=args.voice.strip(),
+            )
+            resolved_voice_label = voice_display_label(voice_name)
+            print(f"[pipeline] Adaptive voice cast -> {resolved_voice_label} | style={voice_style[:70]}...", flush=True)
+            _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=voice_style)
 
     g_token = None
     drive_music_path: Path | None = None
@@ -1441,7 +1503,7 @@ def main() -> int:
             g_token = get_google_access_token()
             if g_token:
                 mood = str(script.get("music_mood") or "dark")
-                if mode == "t5_assemble":
+                if mode in ("t4_assemble", "t5_assemble"):
                     drive_music_path, t5_stem = download_flow_inbox_audio(
                         access_token=g_token,
                         brand_slug=brand.slug,
@@ -1464,22 +1526,23 @@ def main() -> int:
         except Exception as exc:
             print(f"[pipeline] Drive music lookup warning (continuing): {exc}", flush=True)
 
-        if mode == "t5_assemble":
+        if mode in ("t4_assemble", "t5_assemble"):
             if not g_token:
-                raise RuntimeError("Missing Google OAuth token for T5 assembly")
+                raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
             scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
             if not scene_media:
+                lbl_btn = "⚡ Собрать T4 из Drive" if tier == "t4" else "⚡ Собрать T5 из Drive"
                 send_alert(
                     tg_token,
                     tg_chat,
-                    f"⚠️ В папке <code>MediaLoop-OS/PROJECTS/{args.brand}/05-FLOW-INBOX/{job_id}/</code> пока нет файлов. Загрузи картинки/клипы из Google Flow и нажми «⚡ Собрать T5 из Drive» снова.",
+                    f"⚠️ В папке <code>MediaLoop-OS/PROJECTS/{args.brand}/05-FLOW-INBOX/{job_id}/</code> пока нет файлов. Загрузи кадры/клипы из Google Flow и нажми «{lbl_btn}» снова.",
                     parse_mode="HTML",
                 )
                 return 1
-            print(f"[pipeline] T5 downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
+            print(f"[pipeline] {tier.upper()} downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
         else:
             try:
-                max_sc = min(12, max(9, len(script.get("beats") or []))) if tier == "t4" else min(7, max(4, len(script.get("beats") or [])))
+                max_sc = min(10, max(7, len(script.get("beats") or []))) if tier == "t4" else min(9, max(6, len(script.get("beats") or [])))
                 scene_media = generate_scene_images(script, out_dir / "scenes", max_scenes=max_sc)
                 if not scene_media and tg_token and tg_chat and not args.dry_run:
                     send_alert(tg_token, tg_chat, f"⚠️ FLUX не вернул ни одной сцены для Job <code>{job_id}</code> — проверь квоту/токен Cloudflare Workers AI.", parse_mode="HTML")
@@ -1506,20 +1569,24 @@ def main() -> int:
         allow_whisper=not args.dry_run,
         bg_music_override=drive_music_path,
         scene_images=scene_media,
-        cinematic_grade=(tier in ("t4", "t5")),
+        cinematic_grade=(tier in ("t3", "t4", "t5")),
         sfx_hook=sfx_map.get("hook"),
         sfx_whoosh=sfx_map.get("whoosh"),
         t5_cinema_mode=(tier == "t5"),
+        cinema_cut_sheet=(tier in ("t3", "t4", "t5")),
+        turn_segments=turn_segments,
         sound_design=script.get("sound_design") if isinstance(script.get("sound_design"), dict) else None,
         sfx_files=sfx_files,
     )
     qa_info["readable_filename"] = output_mp4.name
     qa_info["tier"] = tier
     qa_info["scene_count"] = len(scene_media)
-    qa_info["music_volume_pct"] = 10
-    qa_info["voice_label"] = voice_display_label(voice_name)
-    qa_info["tts_calls"] = 1
-    qa_info["flux_calls"] = 0 if tier == "t5" else len(scene_media)
+    qa_info["music_volume_pct"] = 8 if tier == "t4" else 10
+    qa_info["voice_label"] = resolved_voice_label
+    qa_info["tts_calls"] = len(turn_segments) if turn_segments else 1
+    qa_info["flux_calls"] = 0 if mode in ("t4_assemble", "t5_assemble") else len(scene_media)
+    if turn_segments:
+        qa_info["dialogue_turns"] = turn_segments
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:

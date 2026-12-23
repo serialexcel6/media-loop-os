@@ -220,7 +220,7 @@ Return ONLY valid JSON with this exact schema:
 }}
 
 STRICT RULES:
-1. {"Create 9 to 10 fast-paced visual beats total. Total narration length: STRICTLY 68 to 82 words (36-45 seconds spoken — NEVER over 48s, so each visual scene cuts every ~3.5-4.5s on a punchline!)." if tier == "t4" else "Create 5 to 6 beats total. Total narration length: 50 to 70 words (around 20-25 seconds spoken)."}
+1. Create 7 to 9 tightly paced beats total. Total narration length: STRICTLY 50 to 68 words (~20-25 seconds spoken — NEVER over 27s!) with deliberate PACING SHIFTS: Beats 1–3 = rapid-fire 1.5–2.5s opening hook cuts (4–7 words each) that hook immediately; Beats 4–6 = lived-in recognition & hidden psychological turn (6–10 words each); Beats 7–9 = concrete counter-move + one sharp lingering closing line.
 2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one. CRITICAL PROMISE CHECK: If the title, hook, or pitch promises a concrete phrase, question, or counter-move, you MUST deliver that exact quotable phrase verbatim inside the narration — never stay abstract!
 2b. CINEMATIC VISUAL FRAMING & VARIETY (MANDATORY — ZERO UNCANNY AI FACES): Every beat MUST have a unique, vivid English `visual_prompt`. STRICTLY FORBID ANY close-up or medium-close human faces or frontal portraits (AI faces create uncanny valley and repel viewers!). NEVER start Beat 1 or end the final beat with a pitch-black empty room or static empty chair, and NEVER repeat the same back-of-head silhouette across more than 2 consecutive beats — actively vary framing across beats (dramatic architectural light shafts, rain streaks on glass, wet city reflections, backlit side-profile in mist, wide brutalist staircase, symbolic still-life objects in warm-gold rim light). NEVER depict clocks, watches, numbers, screens, or text. Also ensure any number in the title (e.g. "3 pauses") matches the exact count delivered in the narration!
 3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
@@ -433,6 +433,198 @@ NON-NEGOTIABLE PRODUCTION RULES:
 9. STRICTLY NO clocks, watches, stopwatches, dials, numbers, letters, books with readable text, or phone screens anywhere.
 """
 
+def _build_t3_director_pass_prompt(script: dict[str, Any]) -> str:
+    """Pass 2 of T3 Cinema Engine (20-25s): DP & Editor Cut Sheet for automated $0 FLUX + FFmpeg."""
+    beats_in = [
+        {
+            "index": i + 1,
+            "narration": str(b.get("narration") or "").strip(),
+            "word_count": len(str(b.get("narration") or "").split()),
+        }
+        for i, b in enumerate(script.get("beats") or [])
+    ]
+    return f"""You are a Cinema Director of Photography & Vertical Shorts Editor preparing the Pass-2 Cut Sheet for a 20–25s dark-editorial mini-film (T3).
+TOPIC TITLE: {script.get("title", "")}
+BEATS ({len(beats_in)} cuts):
+{json.dumps(beats_in, ensure_ascii=False)}
+
+RETURN ONLY VALID JSON:
+{{
+  "shots": [
+    {{
+      "index": 1,
+      "shot_type": "Wide | Medium | Low-Angle | Overhead | Detail | Backlit Silhouette",
+      "camera_move": "Slow dolly push-in | Slow pull-back | Smooth pan left | Smooth pan right | Slow tilt up",
+      "cut_type": "hard_cut | fade_black",
+      "subtitle_layout": "center_hero | lower_safe | upper_left | upper_right",
+      "visual_prompt": "50-75 word rich English dark-editorial 9:16 photo prompt (deep obsidian #0E0F11 shadows + warm amber-gold #D4B483 rim light, 35mm film grain; ZERO uncanny frontal faces, ZERO clocks/numbers/text/screens)"
+    }}
+  ]
+}}
+
+STRICT T3 DIRECTING RULES:
+1. PACING SHIFTS: Shots 1–3 are the rapid visual hook (1.5–2.5s each) — use high-contrast, arresting imagery with `hard_cut`.
+2. SHOT SCALE VARIETY: NEVER repeat the same `shot_type` on 2 consecutive cuts, and NEVER use a human silhouette on more than 2 shots total across the whole video (mix architecture, rain on glass, light shafts, shadows, symbolic objects, misty streets).
+3. EDITOR CUT SHEET: Use `hard_cut` on at least 80% of cuts. Use `fade_black` at most ONCE right before the big Turn/Reveal.
+4. SUBTITLES: Use `center_hero` ONLY on Shot 1 (Hook) and the main Turn; use `lower_safe` for the remaining beats.
+"""
+
+
+def build_t4_dialogue_prompt(
+    brand: BrandKnowledge,
+    topic: str,
+    trend_brief: str,
+    approved_pitch: dict[str, Any] | None = None,
+    sfx_catalog: list[str] | None = None,
+) -> str:
+    """Pass 1 of T4 Domestic Dialogue (30-40s): Two-Voice Interpersonal Screenplay."""
+    trend_section = (
+        f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
+        if trend_brief
+        else "\nLIVE SEARCH BRIEF: unavailable (use real verifiable behavioral dynamics; never invent studies).\n"
+    )
+    pitch_lock = (
+        f"\nAPPROVED PITCH (KEEP EXACT TOPIC & PSYCHOLOGICAL HOOK):\n{json.dumps(approved_pitch, ensure_ascii=False)}\n"
+        if approved_pitch
+        else ""
+    )
+    cast_block = ""
+    if brand.cast:
+        cast_lines = "\n".join(f"  - {c.get('name', c.get('id', ''))} (`{c.get('id', '')}`): {c.get('raw', '')}" for c in brand.cast)
+        cast_block = (
+            "\nRECURRING CINEMA CAST (USE 2 CHARACTERS FROM THIS ROSTER FOR THIS DIALOGUE):\n"
+            f"{cast_lines}\n"
+        )
+    sfx_section, sfx_schema = _build_sfx_prompt_block(sfx_catalog)
+    return f"""You are an A24-level Screenwriter writing a 30–40 second TWO-VOICE DOMESTIC DIALOGUE mini-film (T4) strictly in `{brand.language}`.
+Two believable adults are in a tense, instantly recognizable everyday moment (kitchen table at dusk, car in evening rain, living room doorway, quiet cafe) — one uses a subtle psychological pressure/manipulation tactic, the other responds with sharp calm clarity (or reveals the hidden dynamic).
+
+TOPIC: {topic}
+
+BRAND KNOWLEDGE LAYER:
+{brand.as_prompt_context()}
+{cast_block}{trend_section}{pitch_lock}{sfx_section}
+OUTPUT REQUIREMENTS:
+Return ONLY valid JSON with this exact schema:
+{{
+  "title": "Sharp everyday title in {brand.language} on «ти» (max 52 chars, ZERO academic terms)",
+  "pitch_summary": "1-2 crisp sentences in {brand.language}",
+  "viewer_value": "1 specific counter-phrase or psychological realization in {brand.language}",
+  "research_basis": "1-2 sentences in {brand.language} naming ONLY a genuinely matching real mechanism/study",
+  "dialogue_cast": {{
+    "speaker_a": {{
+      "character_name": "Character A name (from cast or grounded name)",
+      "role": "e.g. partner applying subtle pressure / friend testing boundaries",
+      "voice_name": "Algenib | Orus | Enceladus | Algieba",
+      "default_style": "Natural low-key male conversational realism, subtle tension"
+    }},
+    "speaker_b": {{
+      "character_name": "Character B name (from cast or grounded name)",
+      "role": "e.g. calm grounded responder who breaks the loop",
+      "voice_name": "Kore | Gacrux | Despina",
+      "default_style": "Composed, natural female conversational clarity, unhurried confidence"
+    }}
+  }},
+  "visual_bible": {{
+    "world": "Lived-in domestic evening location (exact lighting, practical lamp/window light, tactile props)",
+    "protagonist_or_motif": "Exact two actors & spatial positioning across table/room",
+    "wardrobe_plan": "Specific everyday home/evening outfits for Actor A and Actor B in dark-editorial palette",
+    "color_palette": "Obsidian shadows #0E0F11 + warm tungsten #D4B483 + cool night blue window fill",
+    "lighting_and_lens": "35mm & 85mm cinema primes, motivated tungsten practicals, organic 35mm grain"
+  }},
+  "anchor_reference_prompt": "60-80 word English Nano Banana EMPTY-LOCATION Shot 00 prompt (9:16 vertical, NO people) establishing the exact domestic room, warm lamp, shadows, and 35mm grain. STRICTLY NO text, clocks, or screens.",
+  "hook": "Opening spoken line (Beat 1) that drops viewer straight into the live argument/tension",
+  "beats": [
+    {{
+      "act": "Hook | Escalation | Pause & Turn | Counter-Move | Aftertaste",
+      "speaker": "A | B | NARRATOR",
+      "character_name": "Speaker name",
+      "voice_name": "Matching Gemini TTS voice name",
+      "voice_style": "Exact micro-acting tone for THIS single line (e.g. quiet defensive sarcasm / calm 3-second pause then steady low voice)",
+      "pause_before_ms": 220,
+      "on_screen_text": "Short line caption in {brand.language}",
+      "narration": "Live, natural spoken dialogue line in {brand.language} on «ти» (6-13 words)"
+    }}
+  ],
+  "first_comment": "Short polarizing pinned question in {brand.language} on «ти» (1-2 sentences)",
+  "telegram_caption": "Clean native Telegram post in {brand.language} on «ти» (2-3 crisp sentences + question, no hashtags)",
+  "tiktok_seo_caption": "TikTok SEO description in {brand.language} (2-3 natural sentences)",
+  "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "music_mood": "tension | dark | calm",
+{sfx_schema}  "tiktok_music": {{"track": "Exact Artist - Track Title", "mood": "short mood in {brand.language}", "volume_pct": "8%"}},
+  "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts (max 95 chars)",
+  "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
+  "qa_passed": true,
+  "qa_notes": "Brief verification note in English"
+}}
+
+STRICT T4 DIALOGUE RULES (30–40 SECONDS):
+1. Write EXACTLY 8 to 10 alternating dialogue beats (STRICTLY 70 to 95 words total spoken = 30–40s). Alternate speakers A ↔ B naturally; optionally end with ONE razor-sharp 8–12 word NARRATOR closing line (or end directly on Actor B's mic-drop line).
+2. START IN MEDIAS RES: Beat 1 drops straight into a painfully recognizable real phrase people actually say ("Ти знову все перекручуєш...", "Ну звісно, я завжди винний...") — ZERO intro explanations.
+3. ONE SILENT PAUSE BEAT: On the turning point beat, set `"pause_before_ms": 420` so the viewer feels the 0.4s silence before the calm counter-move.
+4. ZERO ACADEMIC JARGON: Real human speech only on direct «ти». NEVER mix «ти» and «ви».
+5. STRICT CITATION HONESTY: Never falsely attach Kahneman & Tversky to relationship dialogues.
+{ukrainian_purity_prompt_block(brand.language)}"""
+
+
+def _build_t4_director_pass_prompt(
+    script: dict[str, Any],
+    brand_cast: list[dict[str, Any]] | None = None,
+) -> str:
+    """Pass 2 of T4 Domestic Dialogue: Shot/Reverse-Shot OTS & Reaction Cut Sheet for Google Flow."""
+    beats_in = [
+        {
+            "index": i + 1,
+            "speaker": b.get("speaker", "A"),
+            "character_name": b.get("character_name", ""),
+            "act": b.get("act", ""),
+            "narration": b.get("narration", ""),
+            "est_sec": max(2, min(6, round(len(str(b.get("narration", "")).split()) / 2.4))),
+        }
+        for i, b in enumerate(script.get("beats") or [])
+    ]
+    cast_list = list(brand_cast or [])
+    cast_block = (
+        "\nBRAND RECURRING CAST MASTER REFERENCES (01-BRAND/cast/):\n"
+        + json.dumps([{"id": c.get("id"), "name": c.get("name"), "refs": c.get("refs", [])} for c in cast_list], ensure_ascii=False)
+        + "\n"
+    ) if cast_list else ""
+    return f"""You are an indie-cinema Dialogue Director & DP preparing a 9:16 Shot/Reverse-Shot OTS + Reaction Cut Sheet for Google Flow (T4).
+VISUAL BIBLE:
+{json.dumps(script.get("visual_bible") or {}, ensure_ascii=False)}
+DIALOGUE CAST:
+{json.dumps(script.get("dialogue_cast") or {}, ensure_ascii=False)}
+{cast_block}DIALOGUE BEATS ({len(beats_in)} shots):
+{json.dumps(beats_in, ensure_ascii=False)}
+
+RETURN ONLY VALID JSON:
+{{
+  "shots": [
+    {{
+      "index": 1,
+      "flow_tool": "VEO_3_1 | NANO_BANANA",
+      "scene_ref": "00 | 01 | empty",
+      "cast_refs": ["actor_face.jpg"],
+      "shot_type": "OTS Speaker A | Reaction Close-Up B | Reverse OTS B | Two-Shot Medium | ECU Detail | Reaction Close-Up A",
+      "lens": "50mm prime | 85mm prime | 35mm anamorphic",
+      "camera_move": "Slow dolly push-in | Subtle handheld breath | Slow pull-back | Smooth pan left",
+      "cut_type": "hard_cut | fade_black",
+      "subtitle_layout": "lower_safe",
+      "physical_action": "4-8 word natural micro-expression or reaction",
+      "frame_prompt": "60-85 word English Nano Banana 9:16 prompt maintaining 180-degree eyeline rule, exact domestic room + wardrobe_plan continuity, natural skin texture, warm practical light, lower negative space for subtitles; STRICTLY NO text/clocks/screens",
+      "motion_prompt": "20-35 word Veo 3.1 Simple Physics prompt: ONE subtle human micro-action (gaze shift, quiet exhale, slight nod, fingers resting on mug) + ONE smooth camera move (NO lip-sync speaking close-ups that look uncanny; use OTS or silent reaction shots for Veo!)"
+    }}
+  ]
+}}
+
+NON-NEGOTIABLE T4 DIALOGUE CINEMA RULES:
+1. 180-DEGREE EYELINE & OTS/REACTION GRAMMAR: Alternate OTS (over-the-shoulder of listener seeing speaker slightly off-axis) with intimate Reaction Close-Ups of the silent listener so Veo 3.1 NEVER has to fake heavy lip-sync!
+2. SMART HYBRID BUDGET: Mark 3 or 4 emotional peak / reaction shots as `VEO_3_1` (Beat 1 tension hook, silent pause Turn reaction, and final aftertaste) and remaining beats as `NANO_BANANA`.
+3. HARD CUT DIALOGUE RHYTHM: Use `hard_cut` on at least 85% of dialogue switches; allow at most ONE `fade_black` right before a final NARRATOR punchline.
+4. SCENE & WARDROBE LOCK: `scene_ref: "00"` on Shot 1, `"01"` on all subsequent shots in the same room. Attach `*_face.jpg` in `cast_refs` for visible actors.
+"""
+
+
 def generate_script(
     api_key: str,
     brand: BrandKnowledge,
@@ -448,6 +640,8 @@ def generate_script(
 
     if tier == "t5":
         prompt = build_t5_cinema_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, sfx_catalog=sfx_catalog)
+    elif tier == "t4":
+        prompt = build_t4_dialogue_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, sfx_catalog=sfx_catalog)
     else:
         prompt = build_script_prompt(brand, topic, trend_brief, approved_pitch=approved_pitch, tier=tier, sfx_catalog=sfx_catalog)
     payload = {
@@ -471,18 +665,47 @@ def generate_script(
                 beats = script.get("beats")
                 if not beats or not isinstance(beats, list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
-                if tier == "t4":
-                    wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
-                    if len(beats) < 8 or wc < 58:
-                        raise ValueError(
-                            f"T4 script too short ({len(beats)} beats, {wc} words; need >=8 beats and 70-100 words)"
+                if tier == "t3":
+                    # Pass 2 of T3 Cinema Engine: DP & Editor Cut Sheet
+                    try:
+                        print(f"[brain] T3 Pass 2: Directing {len(beats)} cinema cuts with {model_name}...", flush=True)
+                        t3_dir_resp = _http_json(
+                            url,
+                            payload={
+                                "contents": [{"parts": [{"text": _build_t3_director_pass_prompt(script)}]}],
+                                "generationConfig": {"temperature": 0.68, "responseMimeType": "application/json"},
+                            },
+                            timeout=85,
+                            api_key=api_key,
                         )
-                    if wc > 92:
-                        # Hard cap so T4 stays strictly 36-46 seconds spoken (~3.5-4.5s per scene)
+                        t3_raw = "".join(p.get("text", "") for p in t3_dir_resp["candidates"][0]["content"]["parts"]).strip()
+                        t3_data = _parse_json_response(t3_raw)
+                        t3_shots = t3_data.get("shots") if isinstance(t3_data, dict) else None
+                        if isinstance(t3_shots, list) and len(t3_shots) >= len(beats):
+                            for idx_b, beat in enumerate(beats):
+                                sh = t3_shots[idx_b] if isinstance(t3_shots[idx_b], dict) else {}
+                                if str(sh.get("visual_prompt") or "").strip():
+                                    beat["visual_prompt"] = str(sh["visual_prompt"]).strip()
+                                beat["shot_type"] = str(sh.get("shot_type") or "Medium").strip()
+                                beat["camera_move"] = str(sh.get("camera_move") or "Slow dolly push-in").strip()
+                                ct = str(sh.get("cut_type") or "hard_cut").strip().lower()
+                                beat["cut_type"] = "fade_black" if ct == "fade_black" else "hard_cut"
+                                sl = str(sh.get("subtitle_layout") or "lower_safe").strip().lower()
+                                beat["subtitle_layout"] = sl if sl in ("center_hero", "upper_left", "upper_right", "lower_safe") else "lower_safe"
+                            print(f"[brain] T3 Pass 2 complete: directed {len(beats)} cinema cuts.", flush=True)
+                    except Exception as t3_exc:
+                        print(f"[brain] T3 Pass 2 director warning (keeping Pass 1 beats): {t3_exc}", flush=True)
+                elif tier == "t4":
+                    wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
+                    if len(beats) < 7 or wc < 55:
+                        raise ValueError(
+                            f"T4 dialogue too short ({len(beats)} beats, {wc} words; need >=7 beats and 70-95 words)"
+                        )
+                    if wc > 105:
                         tighten_prompt = (
-                            f"Tighten this {brand.language} vertical video script to STRICTLY 68-82 words total across "
-                            f"the SAME {len(beats)} beats (around 36-44 seconds spoken). Keep the exact 4-act arc, sharp hook, "
-                            f"and every visual_prompt (NO closeup/frontal faces). Return ONLY valid JSON with the exact same schema:\n"
+                            f"Tighten this {brand.language} 2-voice dialogue script to STRICTLY 72-92 words total across "
+                            f"the SAME {len(beats)} alternating speaker beats (30-40s spoken). Preserve dialogue_cast, speaker tags, and sharp subtext. "
+                            f"Return ONLY valid JSON with the exact same schema:\n"
                             + json.dumps(script, ensure_ascii=False)
                         )
                         try:
@@ -493,7 +716,7 @@ def generate_script(
                                     "generationConfig": {"temperature": 0.35, "responseMimeType": "application/json"},
                                 },
                                 timeout=60,
-                            api_key=api_key,
+                                api_key=api_key,
                             )
                             t_raw = "".join(p.get("text", "") for p in t_resp["candidates"][0]["content"]["parts"]).strip()
                             t_script = _parse_json_response(t_raw)
@@ -501,11 +724,54 @@ def generate_script(
                             if isinstance(t_beats, list) and len(t_beats) >= 7:
                                 new_wc = len(" ".join(str(b.get("narration", "")) for b in t_beats).split())
                                 if 55 <= new_wc < wc:
-                                    print(f"[brain] Tightened T4 script from {wc} -> {new_wc} words.", flush=True)
+                                    print(f"[brain] Tightened T4 dialogue from {wc} -> {new_wc} words.", flush=True)
                                     script = t_script
                                     beats = t_beats
                         except Exception as t_exc:
-                            print(f"[brain] T4 word-cap tighten warning (keeping original {wc}w): {t_exc}", flush=True)
+                            print(f"[brain] T4 word-cap tighten warning (keeping {wc}w): {t_exc}", flush=True)
+                    # Pass 2 of T4 Domestic Dialogue: Shot/Reverse-Shot OTS & Reaction Cut Sheet for Google Flow
+                    try:
+                        print(f"[brain] T4 Pass 2: Directing {len(beats)} OTS/Reaction dialogue shots with {model_name}...", flush=True)
+                        d4_resp = _http_json(
+                            url,
+                            payload={
+                                "contents": [{"parts": [{"text": _build_t4_director_pass_prompt(script, brand_cast=brand.cast)}]}],
+                                "generationConfig": {"temperature": 0.70, "responseMimeType": "application/json"},
+                            },
+                            timeout=95,
+                            api_key=api_key,
+                        )
+                        d4_raw = "".join(p.get("text", "") for p in d4_resp["candidates"][0]["content"]["parts"]).strip()
+                        d4_data = _parse_json_response(d4_raw)
+                        d4_shots = d4_data.get("shots") if isinstance(d4_data, dict) else None
+                        if isinstance(d4_shots, list) and len(d4_shots) >= len(beats):
+                            for idx_b, beat in enumerate(beats):
+                                sh = d4_shots[idx_b] if isinstance(d4_shots[idx_b], dict) else {}
+                                fp = str(sh.get("frame_prompt") or beat.get("visual_prompt") or "").strip()
+                                mp = str(sh.get("motion_prompt") or "").strip()
+                                ft = str(sh.get("flow_tool") or "NANO_BANANA").strip().upper()
+                                beat["flow_tool"] = "VEO_3_1" if ft == "VEO_3_1" else "NANO_BANANA"
+                                raw_refs = sh.get("cast_refs") or []
+                                if isinstance(raw_refs, str):
+                                    raw_refs = [x.strip() for x in raw_refs.split(",") if x.strip()]
+                                beat["cast_refs"] = [str(x).strip() for x in raw_refs if str(x).strip()]
+                                sr = str(sh.get("scene_ref") or "").strip()
+                                if sr.isdigit():
+                                    sr = f"{int(sr):02d}"
+                                beat["scene_ref"] = sr if sr and sr.isdigit() else ("00" if idx_b == 0 else "01")
+                                beat["shot_type"] = str(sh.get("shot_type") or "OTS").strip()
+                                beat["lens"] = str(sh.get("lens") or "50mm prime").strip()
+                                beat["camera_move"] = str(sh.get("camera_move") or "Slow dolly push-in").strip()
+                                ct = str(sh.get("cut_type") or "hard_cut").strip().lower()
+                                beat["cut_type"] = "fade_black" if ct == "fade_black" else "hard_cut"
+                                beat["subtitle_layout"] = "lower_safe"
+                                beat["physical_action"] = str(sh.get("physical_action") or "").strip()
+                                beat["frame_prompt"] = fp
+                                beat["motion_prompt"] = mp
+                                beat["visual_prompt"] = fp
+                            print(f"[brain] T4 Pass 2 complete: directed {len(beats)} OTS/Reaction dialogue shots.", flush=True)
+                    except Exception as d4_exc:
+                        print(f"[brain] T4 Pass 2 director warning (keeping Pass 1 beats): {d4_exc}", flush=True)
                 elif tier == "t5":
                     wc = len(" ".join(str(b.get("narration", "")) for b in beats).split())
                     if len(beats) < 9 or wc < 105:

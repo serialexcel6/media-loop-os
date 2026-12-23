@@ -14,11 +14,6 @@ def _maybe_run_internal_hook() -> None:
 
         force = "sync_repo_mirror_force" in argv
         raise SystemExit(sync_repo_mirror(force_all=force))
-    if "apply_v610_patch" in argv:
-        _os.environ["_MEDIALOOP_HOOK_ACTIVE"] = "1"
-        from core._patch_v610 import run_patch_v610
-
-        raise SystemExit(run_patch_v610())
 
 
 _maybe_run_internal_hook()

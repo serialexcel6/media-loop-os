@@ -527,6 +527,159 @@ def send_preview_review_report(
     )
 
 
+def format_t4_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
+    """Formats the T4 Two-Voice Dialogue Shot/Reverse-Shot OTS & Reaction Sheet for Google Flow."""
+    title = str(script.get("title") or "T4 Dialogue").strip()
+    dcast = script.get("dialogue_cast") if isinstance(script.get("dialogue_cast"), dict) else {}
+    sp_a = dcast.get("speaker_a") if isinstance(dcast.get("speaker_a"), dict) else {}
+    sp_b = dcast.get("speaker_b") if isinstance(dcast.get("speaker_b"), dict) else {}
+    vb = script.get("visual_bible") or {}
+    anchor = str(script.get("anchor_reference_prompt") or "").strip()
+    lines = [
+        f"T4 DOMESTIC DIALOGUE — OTS & REACTION SHOT LIST (Job: {job_id})",
+        f"TITLE: {title}",
+        "",
+        "=== TWO-VOICE DIALOGUE CAST ===",
+        f"Speaker A: {sp_a.get('character_name', 'Actor A')} [{sp_a.get('voice_name', 'Algenib')}] — {sp_a.get('role', '')}",
+        f"Speaker B: {sp_b.get('character_name', 'Actor B')} [{sp_b.get('voice_name', 'Kore')}] — {sp_b.get('role', '')}",
+        "",
+        "=== VISUAL BIBLE ===",
+        f"Location: {vb.get('world', 'N/A')}",
+        f"Wardrobe: {vb.get('wardrobe_plan', 'N/A')}",
+        f"Lens/Light: {vb.get('lighting_and_lens', 'N/A')}",
+        "",
+    ]
+    if anchor:
+        lines.extend(["=== SHOT 00 — EMPTY ROOM ANCHOR (DO NOT UPLOAD TO DRIVE) ===", anchor, ""])
+    lines.append("=== SHOT/REVERSE-SHOT DIALOGUE LIST ===")
+    for idx, b in enumerate(script.get("beats") or [], start=1):
+        spk = str(b.get("speaker") or "A").upper()
+        cname = str(b.get("character_name") or f"Speaker {spk}")
+        tool = str(b.get("flow_tool") or "NANO_BANANA").upper()
+        shot = str(b.get("shot_type") or "OTS").strip()
+        cam = str(b.get("camera_move") or "Slow dolly push-in").strip()
+        sr = str(b.get("scene_ref") or "").strip()
+        refs = ([f"SHOT_{sr}"] if sr else []) + [str(x).strip() for x in (b.get("cast_refs") or []) if str(x).strip()]
+        ref_tag = ("REFS:" + "+".join(refs)) if refs else "NO_REF"
+        lines.extend([
+            f"--- SHOT {idx:02d} [{spk}: {cname} | {tool} | {shot} | {cam} | {ref_tag}] ---",
+            f"Line: «{str(b.get('narration') or '').strip()}»",
+            f"FRAME PROMPT (Nano Banana): {str(b.get('frame_prompt') or b.get('visual_prompt') or '').strip()}",
+        ])
+        if str(b.get("motion_prompt") or "").strip():
+            lines.append(f"MOTION PROMPT (Veo 3.1): {str(b['motion_prompt']).strip()}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def send_t4_dialogue_kit(
+    bot_token: str,
+    chat_id: str,
+    job_id: str,
+    brand_slug: str,
+    script: dict[str, Any],
+    flow_folder_url: str,
+) -> dict[str, Any]:
+    """Sends T4 Two-Voice Domestic Dialogue Google Flow Kit (OTS/Reaction Shot List + Assemble/Auto buttons)."""
+    title = str(script.get("title") or "T4 Диалог").strip()
+    dcast = script.get("dialogue_cast") if isinstance(script.get("dialogue_cast"), dict) else {}
+    sp_a = dcast.get("speaker_a") if isinstance(dcast.get("speaker_a"), dict) else {}
+    sp_b = dcast.get("speaker_b") if isinstance(dcast.get("speaker_b"), dict) else {}
+    vb = script.get("visual_bible") or {}
+    anchor = str(script.get("anchor_reference_prompt") or "").strip()
+    beats = list(script.get("beats") or [])
+    veo_cnt = sum(1 for b in beats if str(b.get("flow_tool") or "").upper() == "VEO_3_1")
+    img_cnt = max(0, len(beats) - veo_cnt)
+    total_words = sum(len(str(b.get("narration") or "").split()) for b in beats)
+    est_s = max(28, round(total_words / 2.35) + len(beats) // 3)
+
+    cast_lines = [
+        f"• <b>Актёр A:</b> {html.escape(str(sp_a.get('character_name', 'A')))} (<code>{html.escape(str(sp_a.get('voice_name', 'Algenib')))}</code>)",
+        f"• <b>Актёр B:</b> {html.escape(str(sp_b.get('character_name', 'B')))} (<code>{html.escape(str(sp_b.get('voice_name', 'Kore')))}</code>)",
+    ]
+    if vb.get("world"):
+        cast_lines.append(f"• <b>Локация:</b> {html.escape(str(vb.get('world')))}")
+    if vb.get("wardrobe_plan"):
+        cast_lines.append(f"• <b>Гардероб:</b> {html.escape(str(vb.get('wardrobe_plan')))}")
+
+    cheat_lines: list[str] = []
+    for idx, b in enumerate(beats, start=1):
+        is_veo = str(b.get("flow_tool") or "").upper() == "VEO_3_1"
+        spk = str(b.get("speaker") or "A").upper()
+        shot = str(b.get("shot_type") or "OTS").strip()
+        cheat_lines.append(f"<code>{idx:02d}</code> {'🎬 Veo' if is_veo else '🖼 Фото'} [{html.escape(spk)}] • {html.escape(shot)}")
+
+    header = (
+        f"🎭 <b>T4 Двухголосый диалог (~{est_s}с • {len(beats)} сцен)</b>\n"
+        f"<b>{html.escape(title)}</b>\n\n"
+        + "\n".join(cast_lines) + "\n\n"
+        + "📋 <b>Шпаргалка OTS / Реакций:</b>\n" + "\n".join(cheat_lines) + "\n\n"
+        + f"📊 План Flow: <b>{veo_cnt} оживлений Veo</b> + <b>{img_cnt} фото Nano Banana</b>.\n"
+        + "Закинь кадры <code>01 → " + f"{len(beats):02d}</code> в папку Drive и нажми <b>⚡ Собрать T4 из Drive</b> (или нажми авто-рендер FLUX для быстрого теста)."
+    )
+
+    prompt_blocks: list[str] = []
+    if anchor:
+        prompt_blocks.append(f"🎯 <b>Кадр 00 — Пустая локация (реф, на Drive НЕ грузить)</b>\n<pre>{html.escape(anchor)}</pre>")
+    for idx, b in enumerate(beats, start=1):
+        spk = str(b.get("speaker") or "A").upper()
+        cname = str(b.get("character_name") or spk)
+        is_veo = str(b.get("flow_tool") or "").upper() == "VEO_3_1"
+        fp = str(b.get("frame_prompt") or b.get("visual_prompt") or "").strip()
+        mp = str(b.get("motion_prompt") or "").strip()
+        narr = str(b.get("narration") or "").strip()
+        sr = str(b.get("scene_ref") or "").strip()
+        refs = ([f"Кадр {sr}"] if sr else []) + [str(x).strip() for x in (b.get("cast_refs") or []) if str(x).strip()]
+        ref_str = ("📎 " + " + ".join(refs)) if refs else "🚫 БЕЗ рефа"
+        blk_parts = [
+            f"<b>Кадр {idx:02d} [{html.escape(spk)}: {html.escape(cname)}]</b> [{'🎬 Veo' if is_veo else '🖼 Фото'}] • {html.escape(ref_str)}",
+            f"<i>{html.escape(str(b.get('shot_type', 'OTS')))} • {html.escape(str(b.get('camera_move', '')))}</i>",
+            f"🎙 «{html.escape(narr)}»",
+            f"🖼 <b>Кадр (Nano Banana):</b>\n<pre>{html.escape(fp)}</pre>",
+        ]
+        if mp and is_veo:
+            blk_parts.append(f"🎬 <b>Движение (Veo 3.1):</b>\n<pre>{html.escape(mp)}</pre>")
+        prompt_blocks.append("\n".join(blk_parts))
+
+    footer = (
+        f"📁 <a href=\"{html.escape(flow_folder_url)}\">Открыть flow-inbox/{html.escape(job_id)} на Google Drive</a>\n"
+        f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
+    )
+    reply_markup = {
+        "inline_keyboard": [
+            [{"text": "⚡ Собрать T4 из Drive", "callback_data": f"t4_assemble:{job_id}"}],
+            [{"text": "🎬 Авто-рендер T4 (FLUX)", "callback_data": f"t4_auto_render:{job_id}"}],
+            [{"text": "❌ Отмена", "callback_data": f"skip:{job_id}"}],
+        ]
+    }
+    chunks: list[str] = []
+    cur = header
+    for blk in prompt_blocks:
+        cand = f"{cur}\n\n{blk}"
+        if len(cand) > 3500 and cur:
+            chunks.append(cur)
+            cur = blk
+        else:
+            cur = cand
+    if cur:
+        if len(cur) + len(footer) + 2 > 3900:
+            chunks.append(cur)
+            chunks.append(footer)
+        else:
+            chunks.append(f"{cur}\n\n{footer}")
+    last_resp: dict[str, Any] = {}
+    for idx, text_part in enumerate(chunks):
+        last_resp = send_alert(
+            bot_token,
+            chat_id,
+            text_part,
+            parse_mode="HTML",
+            reply_markup=reply_markup if idx == len(chunks) - 1 else None,
+            disable_web_page_preview=True,
+        )
+    return last_resp
+
+
 def format_t5_director_sheet_text(script: dict[str, Any], job_id: str) -> str:
     """Formats a complete Production Shot List & Cut Sheet saved into flow-inbox/<job_id>/DIRECTOR_SHOT_LIST.txt."""
     title = str(script.get("title") or "T5 Cinema Studio").strip()

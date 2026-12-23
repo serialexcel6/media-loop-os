@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.1.0" in line for line in lines))
+        self.assertTrue(any("v6.2.0" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -97,6 +97,75 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             th_src = (Path(__file__).resolve().parent / "telegram_handoff.py").read_text(encoding="utf-8")
             self.assertIn("<blockquote expandable>", th_src)
             self.assertIn("🏛 Разбор ИИ", th_src)
+
+    def test_v620_t3_cinema_and_t4_dialogue_engine(self) -> None:
+        import math
+        import struct
+        import tempfile
+        import wave
+        from core.tts import stitch_dialogue_wavs
+        from core.subtitles import (
+            WordTiming,
+            _strip_whisper_hallucination_tokens,
+            align_dialogue_turns,
+            group_word_chunks,
+        )
+        from core.render import _compute_scene_durations, build_interactive_ass
+
+        raw_w = [
+            WordTiming("Тиша", 0.1, 0.4),
+            WordTiming("ламає", 0.4, 0.8),
+            WordTiming("тиск.", 0.8, 1.2),
+            WordTiming("Yeah.", 1.5, 1.8),
+        ]
+        cleaned = _strip_whisper_hallucination_tokens(raw_w, "Тиша ламає тиск.")
+        self.assertEqual([w.text for w in cleaned], ["Тиша", "ламає", "тиск."])
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            def _make_wav(path: Path, dur: float, freq: float) -> Path:
+                sr = 24000
+                n = int(sr * dur)
+                pcm = [int(3000 * math.sin(2 * math.pi * freq * i / sr)) for i in range(n)]
+                with wave.open(str(path), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    wf.writeframes(struct.pack(f"<{n}h", *pcm))
+                return path
+            w1 = _make_wav(td_p / "a.wav", 1.8, 220.0)
+            w2 = _make_wav(td_p / "b.wav", 2.0, 330.0)
+            stitched = td_p / "dialogue.wav"
+            total_d, segs = stitch_dialogue_wavs(
+                [
+                    {"beat_idx": 0, "speaker": "A", "voice_name": "Algenib", "narration": "Ти знову перекручуєш мої слова.", "wav_path": w1},
+                    {"beat_idx": 1, "speaker": "B", "voice_name": "Kore", "narration": "Це все, що ти хотів сказати?", "wav_path": w2, "pause_before_ms": 420},
+                ],
+                stitched,
+            )
+            self.assertGreater(total_d, 3.0)
+            self.assertEqual(len(segs), 2)
+            self.assertGreater(segs[1]["start"] - segs[0]["end"], 0.35)
+
+            aligned, method = align_dialogue_turns(segs, total_duration=total_d)
+            self.assertEqual(method, "dialogue-forced-align")
+            self.assertEqual(aligned[0].speaker, "A")
+            self.assertEqual(aligned[-1].speaker, "B")
+            chunks = group_word_chunks(aligned, max_words=3, max_chars=22)
+            for ch in chunks:
+                self.assertEqual(len({w.speaker for w in ch}), 1)
+            ass_p = td_p / "dialogue.ass"
+            build_interactive_ass(ass_p, "UA.DARKMIND", chunks, total_d)
+            ass_txt = ass_p.read_text(encoding="utf-8")
+            self.assertIn("SpeakerA", ass_txt)
+            self.assertIn("SpeakerB", ass_txt)
+            self.assertIn("&H0083B4D4&", ass_txt)
+
+            durs_t4 = _compute_scene_durations(
+                [{"narration": "a"}, {"narration": "b"}], aligned, total_d, 2, min_scene_dur=1.15, turn_segments=segs
+            )
+            self.assertIsNotNone(durs_t4)
+            self.assertEqual(len(durs_t4), 2)
 
     def test_v592_ux_and_security_invariants(self):
         repo_root = Path(__file__).resolve().parent.parent

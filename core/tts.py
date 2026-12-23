@@ -292,6 +292,24 @@ def _trim_trailing_tts_static(wav_path: Path) -> None:
             print(f"[tts] Cleaned leading silence/micro-glitch: -{start_cut / sr * 1000:.0f}ms", flush=True)
             trimmed = trimmed[start_cut:]
 
+    # Strip trailing dead silence / isolated tail micro-breaths so Whisper never hallucinates "Yeah." at end
+    if win_ms > 0 and len(trimmed) > win_ms * 20:
+        tail_thr = 0.011
+        end_cut = len(trimmed)
+        n_win = len(trimmed) // win_ms
+        for wi in range(n_win - 1, 2, -1):
+            s0 = wi * win_ms
+            seg_a = trimmed[s0 : s0 + win_ms]
+            seg_b = trimmed[s0 - win_ms : s0]
+            ra = math.sqrt(sum(x * x for x in seg_a) / max(1, len(seg_a))) / 32768.0
+            rb = math.sqrt(sum(x * x for x in seg_b) / max(1, len(seg_b))) / 32768.0
+            if ra >= tail_thr and rb >= tail_thr:
+                end_cut = min(len(trimmed), s0 + int(0.050 * sr))
+                break
+        if len(trimmed) - end_cut > int(0.18 * sr):
+            print(f"[tts] Cleaned trailing silence/tail artifact: -{(len(trimmed) - end_cut) / sr * 1000:.0f}ms", flush=True)
+            trimmed = trimmed[:end_cut]
+
     # Gentle 35ms fade-in at start + 30ms fade-out at end to eliminate clicks/pops
     fade_in_len = min(len(trimmed), int(0.035 * sr))
     for i in range(fade_in_len):
@@ -484,3 +502,140 @@ def synthesize_voiceover(
                 break
 
     raise RuntimeError(f"All Gemini TTS models failed. Last error: {last_error}")
+
+
+def _read_mono_pcm_trimmed(wav_path: Path, strip_lead_s: float = 0.16, strip_tail_s: float = 0.24) -> tuple[int, list[int]]:
+    """Reads 16-bit mono WAV and strips outer padding added by single-turn synthesis."""
+    import struct
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    samples = list(struct.unpack(f"<{len(raw) // 2}h", raw))
+    if len(samples) > int((strip_lead_s + strip_tail_s + 0.25) * sr):
+        l_cut = int(strip_lead_s * sr)
+        r_cut = len(samples) - int(strip_tail_s * sr)
+        samples = samples[l_cut:r_cut]
+    return sr, samples
+
+
+def stitch_dialogue_wavs(
+    turn_items: list[dict[str, Any]],
+    output_wav: Path,
+) -> tuple[float, list[dict[str, Any]]]:
+    """Stitches per-turn mono 24kHz WAVs with natural conversational pauses and returns (duration, turn_segments)."""
+    import struct
+    if not turn_items:
+        raise ValueError("No dialogue turns to stitch")
+    sr = 24000
+    lead_pad_s = 0.20
+    tail_pad_s = 0.30
+    stitched: list[int] = [0] * int(lead_pad_s * sr)
+    segments: list[dict[str, Any]] = []
+    prev_speaker = ""
+
+    for idx, item in enumerate(turn_items):
+        wav_p = Path(item["wav_path"])
+        spk = str(item.get("speaker") or "A").strip().upper()
+        cur_sr, pcm = _read_mono_pcm_trimmed(wav_p)
+        if idx == 0:
+            sr = cur_sr
+            stitched = [0] * int(lead_pad_s * sr)
+        if idx > 0:
+            req_gap_ms = int(item.get("pause_before_ms") or 0)
+            if req_gap_ms >= 100:
+                gap_ms = min(650, req_gap_ms)
+            elif str(item.get("cut_type") or "").lower() == "fade_black":
+                gap_ms = 420
+            elif prev_speaker and spk != prev_speaker:
+                gap_ms = 230
+            else:
+                gap_ms = 140
+            stitched.extend([0] * int((gap_ms / 1000.0) * sr))
+
+        t_start = len(stitched) / float(sr)
+        fl = min(len(pcm), int(0.015 * sr))
+        for i in range(fl):
+            pcm[i] = int(pcm[i] * (i / max(1, fl)))
+            pcm[len(pcm) - 1 - i] = int(pcm[len(pcm) - 1 - i] * (i / max(1, fl)))
+        stitched.extend(pcm)
+        t_end = len(stitched) / float(sr)
+        segments.append({
+            "beat_idx": int(item.get("beat_idx", idx)),
+            "speaker": spk,
+            "character_name": str(item.get("character_name") or "").strip(),
+            "voice_name": str(item.get("voice_name") or "").strip(),
+            "narration": str(item.get("narration") or "").strip(),
+            "start": round(t_start, 3),
+            "end": round(t_end, 3),
+        })
+        prev_speaker = spk
+
+    stitched.extend([0] * int(tail_pad_s * sr))
+    output_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(struct.pack(f"<{len(stitched)}h", *stitched))
+    total_dur = len(stitched) / float(sr)
+    return total_dur, segments
+
+
+def synthesize_dialogue_voiceover(
+    api_key: str,
+    script: dict[str, Any],
+    output_wav: Path,
+    temp_dir: Path,
+    fallback_voice_a: str = "Algenib",
+    fallback_voice_b: str = "Kore",
+) -> tuple[str, float, list[dict[str, Any]], str]:
+    """Synthesizes T4 two-voice domestic dialogue turn-by-turn and stitches with natural conversational gaps."""
+    beats = list(script.get("beats") or [])
+    dcast = script.get("dialogue_cast") if isinstance(script.get("dialogue_cast"), dict) else {}
+    sp_a = dcast.get("speaker_a") if isinstance(dcast.get("speaker_a"), dict) else {}
+    sp_b = dcast.get("speaker_b") if isinstance(dcast.get("speaker_b"), dict) else {}
+    voice_a = normalize_voice_name(str(sp_a.get("voice_name") or ""), fallback=fallback_voice_a)
+    voice_b = normalize_voice_name(str(sp_b.get("voice_name") or ""), fallback=fallback_voice_b)
+    if voice_b.lower() == voice_a.lower():
+        voice_b = "Kore" if voice_a != "Kore" else "Orus"
+    base_style_a = str(sp_a.get("default_style") or "").strip()
+    base_style_b = str(sp_b.get("default_style") or "").strip()
+
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    turn_items: list[dict[str, Any]] = []
+    last_model = ""
+    for idx, beat in enumerate(beats):
+        text = str(beat.get("narration") or "").strip()
+        if not text:
+            continue
+        spk = str(beat.get("speaker") or ("A" if idx % 2 == 0 else "B")).strip().upper()
+        if spk == "B":
+            vname = normalize_voice_name(str(beat.get("voice_name") or ""), fallback=voice_b)
+            vstyle = str(beat.get("voice_style") or base_style_b or CINEMA_VOICES.get(vname, {}).get("default_style", "")).strip()
+        elif spk == "NARRATOR":
+            vname = normalize_voice_name(str(beat.get("voice_name") or ""), fallback=voice_a)
+            vstyle = str(beat.get("voice_style") or CINEMA_VOICES.get(vname, {}).get("default_style", "")).strip()
+        else:
+            spk = "A"
+            vname = normalize_voice_name(str(beat.get("voice_name") or ""), fallback=voice_a)
+            vstyle = str(beat.get("voice_style") or base_style_a or CINEMA_VOICES.get(vname, {}).get("default_style", "")).strip()
+        if "natural" not in vstyle.lower() and "conversational" not in vstyle.lower():
+            vstyle = f"{vstyle}. Natural lived-in conversational realism, crisp modern pacing, never theatrical."
+        turn_wav = temp_dir / f"turn_{idx + 1:02d}_{spk}.wav"
+        model_used, _ = synthesize_voiceover(api_key, text, vname, turn_wav, voice_style=vstyle)
+        last_model = model_used
+        turn_items.append({
+            "beat_idx": idx,
+            "speaker": spk,
+            "character_name": str(beat.get("character_name") or "").strip(),
+            "voice_name": vname,
+            "narration": text,
+            "wav_path": turn_wav,
+            "pause_before_ms": int(beat.get("pause_before_ms") or 0),
+            "cut_type": str(beat.get("cut_type") or "hard_cut"),
+        })
+
+    total_dur, segments = stitch_dialogue_wavs(turn_items, output_wav)
+    voice_pair_label = f"{voice_display_label(voice_a)} + {voice_display_label(voice_b)}"
+    print(f"[tts] T4 Dialogue stitched ({len(segments)} turns, {total_dur:.2f}s): {voice_pair_label}", flush=True)
+    return last_model, total_dur, segments, voice_pair_label

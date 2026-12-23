@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from core.subtitles import WordTiming, align_words, group_word_chunks
+from core.subtitles import WordTiming, align_dialogue_turns, align_words, group_word_chunks
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 
@@ -72,6 +72,8 @@ Style: T5CenterHero,{sub_font},74,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,
 Style: T5UpperLeft,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,7,88,260,310,1
 Style: T5UpperRight,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,9,260,135,310,1
 Style: T5LowerSafe,{sub_font},66,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,2,90,135,470,1
+Style: SpeakerA,{sub_font},68,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,2,92,135,495,1
+Style: SpeakerB,{sub_font},68,&H00E4E8EE,&H000000FF,&H00090D16,&H80000000,1,1,0,0,100,100,0,0,1,6,3,2,92,135,495,1
 Style: BrandMark,{sub_font},28,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,64,64,275,1
 
 [Events]
@@ -80,9 +82,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     active_open = r"{\c&H0083B4D4&}"
     active_close = r"{\c&H00FFFFFF&}"
 
-    raw_events: list[tuple[float, float, str, str]] = []
+    raw_events: list[tuple[float, float, str, str, str]] = []
     for chunk_idx, chunk in enumerate(chunks):
         next_chunk_start = chunks[chunk_idx + 1][0].start if chunk_idx + 1 < len(chunks) else total_duration
+        chunk_spk = str(chunk[0].speaker or "").strip().upper() if chunk else ""
         for word_idx, word in enumerate(chunk):
             w_start = max(0.0, word.start)
             if word_idx + 1 < len(chunk):
@@ -101,11 +104,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             line_text = " ".join(styled_words)
             fade = r"{\fad(80,0)}" if word_idx == 0 else ""
-            raw_events.append((w_start, w_end, fade, line_text))
+            raw_events.append((w_start, w_end, fade, line_text, chunk_spk))
 
     # Guarantee strict non-overlapping intervals so libass can never stack captions vertically
     events: list[str] = []
-    for idx, (w_start, w_end, fade, line_text) in enumerate(raw_events):
+    for idx, (w_start, w_end, fade, line_text, chunk_spk) in enumerate(raw_events):
         if idx + 1 < len(raw_events):
             nxt_start = raw_events[idx + 1][0]
             if w_end > nxt_start:
@@ -113,8 +116,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         w_end = min(w_end, total_duration + 0.25)
         if w_end - w_start < 0.02:
             continue
-        style_name = "Caption"
-        if beat_layouts:
+        style_name = "SpeakerA" if chunk_spk == "A" else ("SpeakerB" if chunk_spk == "B" else "Caption")
+        if beat_layouts and chunk_spk not in ("A", "B"):
             mid_t = (w_start + w_end) / 2.0
             layout_key = "lower_safe"
             for b_st, b_en, b_lay in beat_layouts:
@@ -149,10 +152,28 @@ def _compute_scene_durations(
     words: list[WordTiming],
     total_dur: float,
     num_scenes: int,
+    min_scene_dur: float = 1.15,
+    turn_segments: list[dict[str, Any]] | None = None,
 ) -> list[float] | None:
-    """Computes exact punchline-synced scene durations from acoustic word timings (J-cut -0.08s lead)."""
+    """Computes exact punchline/turn-synced scene durations from acoustic timings (J-cut -0.08s lead, supports 1.15s+ fast hooks)."""
     if num_scenes <= 1 or not beats or not words:
         return None
+    if turn_segments and len(turn_segments) == num_scenes:
+        raw_t: list[float] = []
+        prev_t = 0.0
+        for idx, seg in enumerate(turn_segments):
+            if idx == num_scenes - 1:
+                end_t = total_dur
+            else:
+                nxt_s = float(turn_segments[idx + 1].get("start") or 0.0)
+                cur_e = float(seg.get("end") or nxt_s)
+                end_t = max(cur_e, nxt_s - 0.08) if nxt_s > cur_e else nxt_s
+            raw_t.append(max(min_scene_dur, end_t - prev_t))
+            prev_t = end_t
+        sc_t = total_dur / max(0.1, sum(raw_t))
+        durs_t = [max(min_scene_dur, d * sc_t) for d in raw_t]
+        durs_t[-1] = max(min_scene_dur, durs_t[-1] + (total_dur - sum(durs_t)))
+        return durs_t
 
     beat_word_counts = [
         max(1, len([w for w in str(b.get("narration", "")).split() if w.strip() and w.strip() not in ("—", "–", "-")]))
@@ -186,16 +207,16 @@ def _compute_scene_durations(
                 lead_cut = max(words[end_idx].end, words[nxt_idx].start - 0.08)
                 end_t = min(words[nxt_idx].start, lead_cut) if words[nxt_idx].start > words[end_idx].end else words[nxt_idx].start
                 cursor_idx += cnt
-            raw_durs.append(max(1.5, end_t - prev_t))
+            raw_durs.append(max(min_scene_dur, end_t - prev_t))
             prev_t = end_t
     else:
         for cnt in beat_word_counts:
-            raw_durs.append(max(1.5, (cnt / max(1, total_beat_words)) * total_dur))
+            raw_durs.append(max(min_scene_dur, (cnt / max(1, total_beat_words)) * total_dur))
 
     scale = total_dur / max(0.1, sum(raw_durs))
-    durs = [max(1.4, d * scale) for d in raw_durs]
+    durs = [max(min_scene_dur, d * scale) for d in raw_durs]
     diff = total_dur - sum(durs)
-    durs[-1] = max(1.4, durs[-1] + diff)
+    durs[-1] = max(min_scene_dur, durs[-1] + diff)
     return durs
 
 def _probe_media_duration(media_path: Path) -> float:
@@ -229,6 +250,7 @@ def _render_animated_scenes_backdrop(
     scene_durations: list[float] | None = None,
     t5_cinema_mode: bool = False,
     beats: list[dict[str, Any]] | None = None,
+    cinema_cut_sheet: bool = False,
 ) -> Path:
     """Animates 9:16 images (2.5D Ken Burns) and/or video clips (Veo/Flow).
 
@@ -242,8 +264,8 @@ def _render_animated_scenes_backdrop(
     n = len(scene_media)
     beat_list = list(beats or [])
 
-    if t5_cinema_mode:
-        # Compute per-cut transition type from Editor Cut Sheet
+    if t5_cinema_mode or cinema_cut_sheet:
+        # Compute per-cut transition type from Editor Cut Sheet (used by T3, T4, and T5)
         cut_types: list[str] = []
         for idx in range(1, n):
             b_meta = beat_list[idx] if idx < len(beat_list) and isinstance(beat_list[idx], dict) else {}
@@ -488,31 +510,38 @@ def render_vertical_video(
     scene_images: list[Path] | None = None,
     cinematic_grade: bool = False,
     t5_cinema_mode: bool = False,
+    cinema_cut_sheet: bool = False,
+    turn_segments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Renders 1080x1920 H.264/AAC MP4 with word-highlighted ASS captions & Render QA."""
+    """Renders 1080x1920 H.264/AAC MP4 with forced-aligned ASS captions & Cinema Cut Sheet."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     ass_path = output_mp4.with_suffix(".ass")
 
     narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
-    words, align_method = align_words(
-        audio_wav=audio_wav,
-        narration_text=narration_text,
-        language=brand_language,
-        total_duration=duration,
-        allow_whisper=allow_whisper,
-    )
+    if turn_segments:
+        words, align_method = align_dialogue_turns(turn_segments, total_duration=duration)
+    else:
+        words, align_method = align_words(
+            audio_wav=audio_wav,
+            narration_text=narration_text,
+            language=brand_language,
+            total_duration=duration,
+            allow_whisper=allow_whisper,
+        )
     chunks = group_word_chunks(words, max_words=3, max_chars=22)
     total_dur = duration + (0.8 if t5_cinema_mode else 0.4)
     beats_list = list(script.get("beats") or [])
     valid_scenes = [p for p in (scene_images or []) if p and p.is_file()]
     beat_durs = (
-        _compute_scene_durations(beats_list, words, total_dur, len(valid_scenes))
+        _compute_scene_durations(
+            beats_list, words, total_dur, len(valid_scenes), min_scene_dur=1.15, turn_segments=turn_segments
+        )
         if valid_scenes
         else []
     )
 
     beat_layouts: list[tuple[float, float, str]] | None = None
-    if t5_cinema_mode and beats_list:
+    if (t5_cinema_mode or cinema_cut_sheet) and beats_list:
         durs_for_layout = beat_durs if len(beat_durs) == len(beats_list) else _compute_scene_durations(beats_list, words, total_dur, len(beats_list))
         beat_layouts = []
         t_cur = 0.0
@@ -538,9 +567,10 @@ def render_vertical_video(
             scene_durations=beat_durs,
             t5_cinema_mode=t5_cinema_mode,
             beats=beats_list,
+            cinema_cut_sheet=cinema_cut_sheet,
         )
         video_input_args = ["-i", str(backdrop_mp4)]
-        scrim_alpha = "0.12" if t5_cinema_mode else "0.24"
+        scrim_alpha = "0.12" if t5_cinema_mode else ("0.16" if cinema_cut_sheet else "0.24")
         scrim = f"drawbox=x=0:y=0:w=1080:h=1920:color=0x000000@{scrim_alpha}:t=fill,"
     else:
         video_input_args = ["-f", "lavfi", "-i", f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}"]
@@ -1046,6 +1076,8 @@ def render_hybrid_videos(
     t5_cinema_mode: bool = False,
     sound_design: dict[str, Any] | None = None,
     sfx_files: dict[str, Path] | None = None,
+    cinema_cut_sheet: bool = False,
+    turn_segments: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], Path, str]:
     """Renders Variant 2 Hybrid: clean voice MP4 (TikTok) + auto-ducked music MP4 (YouTube/Telegram)."""
     qa_clean = render_vertical_video(
@@ -1059,6 +1091,8 @@ def render_hybrid_videos(
         scene_images=scene_images,
         cinematic_grade=cinematic_grade,
         t5_cinema_mode=t5_cinema_mode,
+        cinema_cut_sheet=cinema_cut_sheet,
+        turn_segments=turn_segments,
     )
 
     mood = str(script.get("music_mood") or "dark")

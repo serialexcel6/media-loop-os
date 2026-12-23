@@ -18,6 +18,7 @@ class WordTiming:
     text: str
     start: float
     end: float
+    speaker: str = ""
 
 
 _SUBWORD_PREFIXES = ("-", "–", "—", "'", "’", "`", ".", ",", "!", "?", ":", ";")
@@ -84,6 +85,37 @@ def _merge_subword_tokens(raw_words: list[WordTiming]) -> list[WordTiming]:
         else:
             merged.append(WordTiming(text=tok, start=w.start, end=w.end))
     return merged
+
+
+_WHISPER_HALLUCINATION_NORMS = {
+    "yeah", "yep", "yes", "okay", "ok", "thanks", "thank", "watching", "subscribe",
+    "subtitle", "subtitles", "amara", "org", "субтитри", "субтитры", "продолжение",
+    "підписуйтесь", "подписывайтесь", "дякую", "спасибо",
+}
+
+
+def _strip_whisper_hallucination_tokens(
+    words: list[WordTiming],
+    narration_text: str,
+) -> list[WordTiming]:
+    """Drops stray Whisper tail/edge hallucination words (e.g. English "Yeah.") absent from ground-truth narration."""
+    if not words:
+        return words
+    ref_set = {_norm_token(w) for w in _split_narration_words(narration_text)}
+    out = list(words)
+    while out:
+        tail_n = _norm_token(out[-1].text)
+        if tail_n and tail_n in _WHISPER_HALLUCINATION_NORMS and tail_n not in ref_set:
+            out.pop()
+            continue
+        break
+    while out:
+        head_n = _norm_token(out[0].text)
+        if head_n and head_n in _WHISPER_HALLUCINATION_NORMS and head_n not in ref_set:
+            out.pop(0)
+            continue
+        break
+    return out
 
 
 def _strip_trailing_hallucination_burst(words: list[WordTiming]) -> list[WordTiming]:
@@ -213,7 +245,10 @@ def _snap_to_narration(
     if not ref_words or not whisper_words:
         return None
 
-    clean_hyp = _strip_trailing_hallucination_burst(_merge_subword_tokens(whisper_words))
+    clean_hyp = _strip_whisper_hallucination_tokens(
+        _strip_trailing_hallucination_burst(_merge_subword_tokens(whisper_words)),
+        narration_text,
+    )
     if not clean_hyp:
         return None
 
@@ -770,6 +805,7 @@ def group_word_chunks(words: list[WordTiming], max_words: int = 3, max_chars: in
                 len(current) >= max_words
                 or (current_chars + 1 + token_len > max_chars)
                 or current[-1].text.endswith((".", "!", "?"))
+                or (w.speaker != current[-1].speaker)
             )
         )
         if should_split:
@@ -783,3 +819,35 @@ def group_word_chunks(words: list[WordTiming], max_words: int = 3, max_chars: in
     if current:
         chunks.append(current)
     return chunks
+
+
+def align_dialogue_turns(
+    turn_segments: list[dict[str, object]],
+    total_duration: float,
+) -> tuple[list[WordTiming], str]:
+    """Strict turn-locked forced alignment for T4 dialogues (100% verbatim script words, zero cross-speaker drift)."""
+    all_words: list[WordTiming] = []
+    for seg in turn_segments:
+        text = str(seg.get("narration") or "").strip()
+        spk = str(seg.get("speaker") or "A").strip().upper()
+        t_s = max(0.0, float(seg.get("start") or 0.0))
+        t_e = min(total_duration, max(t_s + 0.12, float(seg.get("end") or (t_s + 1.0))))
+        words = _split_narration_words(text)
+        if not words:
+            continue
+        weights: list[float] = []
+        for w in words:
+            pause = 2.6 if w.endswith((".", "!", "?")) else (1.2 if w.endswith((",", ";", ":", "—", "-")) else 0.0)
+            weights.append(max(2.0, float(len(w))) + pause)
+        total_w = sum(weights)
+        span = max(0.10, t_e - t_s)
+        cursor = t_s
+        for idx, (w, wt) in enumerate(zip(words, weights)):
+            dur = (wt / total_w) * span
+            w_end = t_e if idx == len(words) - 1 else min(t_e, cursor + dur)
+            if all_words and cursor < all_words[-1].end:
+                cursor = all_words[-1].end
+            w_end = max(cursor + 0.05, min(total_duration, w_end))
+            all_words.append(WordTiming(text=w, start=cursor, end=w_end, speaker=spk))
+            cursor = w_end
+    return all_words, "dialogue-forced-align"
