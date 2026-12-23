@@ -268,13 +268,24 @@ export async function syncThreadsAnalytics(env, brandSlug) {
   return { ok: true, ...statsObj };
 }
 
-export async function publishThreadsPost(env, brandSlug, { text = "" }) {
+async function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl = "", imageUrls = [] } = {}) {
   const cfg = await refreshThreadsTokenIfNeeded(env, brandSlug);
   if (!cfg?.access_token) {
     return { ok: false, error: "Threads не подключён (/auth/threads/start)" };
   }
   const cleanText = clampThreadsText(text, 500);
-  if (!cleanText) return { ok: false, error: "пустой текст поста" };
+  const validUrls = (Array.isArray(imageUrls) ? imageUrls : [])
+    .map((u) => String(u || "").trim())
+    .filter((u) => /^https:\/\//i.test(u))
+    .slice(0, 10);
+  const singleUrl = /^https:\/\//i.test(String(imageUrl || "").trim()) ? String(imageUrl).trim() : "";
+  if (!cleanText && !singleUrl && !validUrls.length) {
+    return { ok: false, error: "пустой текст и нет изображений" };
+  }
 
   let userId = cfg.user_id;
   if (!userId) {
@@ -284,22 +295,71 @@ export async function publishThreadsPost(env, brandSlug, { text = "" }) {
     userId = String(meData.id);
   }
 
-  const createParams = new URLSearchParams({
-    media_type: "TEXT",
-    text: cleanText,
-    access_token: cfg.access_token,
-  });
-  const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, {
-    method: "POST",
-    body: createParams,
-  });
-  const cData = await cRes.json().catch(() => ({}));
-  if (!cRes.ok || !cData?.id) {
-    return { ok: false, error: String(cData?.error?.message || `container HTTP ${cRes.status}`) };
+  let creationId = "";
+  let mediaType = "TEXT";
+
+  if (validUrls.length >= 2) {
+    mediaType = "CAROUSEL";
+    const childIds = [];
+    for (const imgU of validUrls) {
+      const itemParams = new URLSearchParams({
+        media_type: "IMAGE",
+        image_url: imgU,
+        is_carousel_item: "true",
+        access_token: cfg.access_token,
+      });
+      const iRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: itemParams });
+      const iData = await iRes.json().catch(() => ({}));
+      if (!iRes.ok || !iData?.id) {
+        return { ok: false, error: String(iData?.error?.message || `carousel item HTTP ${iRes.status}`) };
+      }
+      childIds.push(String(iData.id));
+    }
+    await sleepMs(2200);
+    const carParams = new URLSearchParams({
+      media_type: "CAROUSEL",
+      children: childIds.join(","),
+      access_token: cfg.access_token,
+    });
+    if (cleanText) carParams.set("text", cleanText);
+    const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: carParams });
+    const cData = await cRes.json().catch(() => ({}));
+    if (!cRes.ok || !cData?.id) {
+      return { ok: false, error: String(cData?.error?.message || `carousel container HTTP ${cRes.status}`) };
+    }
+    creationId = String(cData.id);
+    await sleepMs(2000);
+  } else if (singleUrl || validUrls.length === 1) {
+    mediaType = "IMAGE";
+    const imgParams = new URLSearchParams({
+      media_type: "IMAGE",
+      image_url: singleUrl || validUrls[0],
+      access_token: cfg.access_token,
+    });
+    if (cleanText) imgParams.set("text", cleanText);
+    const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: imgParams });
+    const cData = await cRes.json().catch(() => ({}));
+    if (!cRes.ok || !cData?.id) {
+      return { ok: false, error: String(cData?.error?.message || `image container HTTP ${cRes.status}`) };
+    }
+    creationId = String(cData.id);
+    await sleepMs(2000);
+  } else {
+    const createParams = new URLSearchParams({
+      media_type: "TEXT",
+      text: cleanText,
+      access_token: cfg.access_token,
+    });
+    const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: createParams });
+    const cData = await cRes.json().catch(() => ({}));
+    if (!cRes.ok || !cData?.id) {
+      return { ok: false, error: String(cData?.error?.message || `container HTTP ${cRes.status}`) };
+    }
+    creationId = String(cData.id);
   }
 
   const pubParams = new URLSearchParams({
-    creation_id: cData.id,
+    creation_id: creationId,
     access_token: cfg.access_token,
   });
   const pRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads_publish`, {
@@ -310,7 +370,7 @@ export async function publishThreadsPost(env, brandSlug, { text = "" }) {
   if (!pRes.ok || !pData?.id) {
     return { ok: false, error: String(pData?.error?.message || `publish HTTP ${pRes.status}`) };
   }
-  return { ok: true, post_id: pData.id };
+  return { ok: true, post_id: pData.id, media_type: mediaType };
 }
 
 export async function handleThreadsOAuthStart(request, env) {

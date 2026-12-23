@@ -174,3 +174,61 @@ def regenerate_single_scene(prompt: str, output_path: Path) -> Path:
             if attempt < 2:
                 time.sleep(2 if attempt == 0 else 5)
     raise RuntimeError(f"Single scene regeneration failed: {last_exc}")
+
+
+NOIR_CARD_SUFFIX = (
+    ", dark minimalist neo-noir editorial photography on deep matte obsidian shadows, "
+    "subtle warm champagne-amber light shaft, deep dark negative space at top and bottom edges for clean fade, "
+    "35mm film grain, atmospheric stillness, strictly no text, no letters, no numbers, no faces looking at camera, no watermark"
+)
+
+
+def generate_noir_card_backdrop(prompt: str, output_path: Path) -> Path | None:
+    """Generates 1 atmospheric low-key noir photo via Cloudflare FLUX ($0, 60 Neurons) for T1.1/T2.1."""
+    account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    if not (account_id and api_token):
+        print("[visuals] Missing Cloudflare credentials for noir card backdrop; falling back to pure obsidian.", flush=True)
+        return None
+    base = sanitize_flux_prompt(prompt)
+    full_prompt = f"{base[:420]}{NOIR_CARD_SUFFIX}"
+    for attempt in range(2):
+        try:
+            return _generate_cf_flux_image(account_id, api_token, full_prompt, output_path)
+        except Exception as exc:
+            print(f"[visuals] Noir card backdrop attempt {attempt + 1} warning: {exc}", flush=True)
+            if attempt == 0:
+                time.sleep(2)
+    return None
+
+
+def generate_carousel_backdrops(
+    script: dict[str, Any],
+    dest_dir: Path,
+    count: int = 5,
+) -> list[Path | None]:
+    """Generates up to `count` cohesive dark-noir photos for T2.1 carousel slides ($0 FLUX)."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    beats = list(script.get("beats") or [])
+    slides = list(script.get("carousel_slides") or [])
+    title = str(script.get("title") or "psychological tension").strip()
+    default_moods = [
+        f"Narrow vertical shaft of warm golden light cutting through a dark obsidian doorway, symbolizing {title}",
+        "Dimly lit empty minimalist corridor at twilight, dramatic architectural shadows and quiet tension",
+        "Raindrops sliding down dark glass overlooking distant blurred city lights at night, solitary calm mood",
+        "Two dark human silhouettes seen from behind standing apart in soft evening mist, cinematic stillness",
+        "Lone silhouette seated on a quiet dark bench under moody twilight sky, subtle warm rim light",
+    ]
+    results: list[Path | None] = []
+    for idx in range(count):
+        prompt = ""
+        if idx < len(beats) and str(beats[idx].get("visual_prompt") or "").strip():
+            prompt = str(beats[idx]["visual_prompt"]).strip()
+        elif 1 <= idx <= len(slides) and str(slides[idx - 1].get("visual_prompt") or "").strip():
+            prompt = str(slides[idx - 1]["visual_prompt"]).strip()
+        else:
+            prompt = default_moods[idx % len(default_moods)]
+        out_p = dest_dir / f"bg_{idx + 1:02d}.jpg"
+        res = generate_noir_card_backdrop(prompt, out_p)
+        results.append(res)
+    return results

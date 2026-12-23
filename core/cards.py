@@ -1,20 +1,24 @@
-"""Editorial Card & Carousel Renderer (T1 & T2) using Pillow with Swiss-minimalist Cyrillic typography.
+"""Editorial Card & Carousel Renderer (T1/T1.1 & T2/T2.1) — Dual 9:16 + 4:5 PNG System.
 
-Brand-agnostic design system (matches pure editorial poster standard):
-- Pure matte obsidian canvas (#0E0F11), pure white (#FFFFFF), muted gold (#D4B483)
-- Zero AI background clutter, zero card boxes/borders on T1 — pure typographic hierarchy
-- Supports brand-downloaded Montserrat fonts from ~/.local/share/fonts (falls back to DejaVu/Noto/Liberation)
-- Inline **gold bold** phrase highlighting inside flowing paragraphs + dynamic auto-fit (NEVER clips text!)
-- Universal IG/TikTok/Shorts safe zones (right 165px clear, bottom clear)
+Brand-agnostic editorial design engine (v6.0.0):
+- Pure matte obsidian canvas (#0E0F11), pure white (#FFFFFF), champagne gold (#D4B483)
+- T1 / T2: Pure Swiss-minimalist typography, zero boxes/borders, zero AI clutter
+- T1.1 / T2.1: Organic noir photo blending — desaturated low-key grading, 22% smoothstep
+  alpha feathering directly into #0E0F11 (ZERO harsh rectangular seams), and automatic
+  dark text-legibility scrim behind overlapping typography
+- Dual aspect-ratio export: 9:16 (1080x1920) + 4:5 (1080x1350 with 1:1 center-safe margins)
+- 5-slide golden standard for T2 / T2.1 (Cover + 3 Points + Payoff/Question)
 """
 
 from __future__ import annotations
 
+import math
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 FONT_BOLD_CANDIDATES = (
     "/tmp/medialoop_fonts/Montserrat-ExtraBold.ttf",
@@ -34,16 +38,15 @@ FONT_REG_CANDIDATES = (
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 )
 
-# Matte Obsidian + Pure White + Muted Gold editorial palette (1:1 editorial standard)
-BG_SOLID = (14, 15, 17)      # #0E0F11
-BG_TOP = (14, 15, 17)        # #0E0F11
-BG_BOTTOM = (18, 20, 23)     # #121417
-WHITE = (255, 255, 255)      # #FFFFFF
+BG_SOLID = (14, 15, 17)  # #0E0F11
+BG_TOP = (14, 15, 17)
+BG_BOTTOM = (18, 20, 23)
+WHITE = (255, 255, 255)  # #FFFFFF
 BODY_TEXT = (232, 234, 238)  # #E8EAEE
-GOLD = (212, 180, 131)       # #D4B483
-MUTED = (182, 186, 194)      # #B6BAC2
-SUBTLE = (126, 132, 142)     # #7E848E
-CARD_BG = (21, 23, 27)       # #15171B
+GOLD = (212, 180, 131)  # #D4B483
+MUTED = (182, 186, 194)  # #B6BAC2
+SUBTLE = (126, 132, 142)  # #7E848E
+CARD_BG = (21, 23, 27)
 CARD_BORDER = (52, 48, 42)
 
 _SHORT_UNBREAKABLE = {
@@ -55,7 +58,6 @@ _SHORT_UNBREAKABLE = {
 
 
 def _find_custom_brand_font(bold: bool) -> str | None:
-    """Finds brand-downloaded TTF/OTF fonts in ~/.local/share/fonts or /tmp/medialoop_fonts."""
     dirs = [Path.home() / ".local" / "share" / "fonts", Path("/tmp/medialoop_fonts")]
     files: list[Path] = []
     for d in dirs:
@@ -111,7 +113,6 @@ def _wrap_text(
     max_lines: int = 8,
     prefer_colon_break: bool = False,
 ) -> list[str]:
-    """Typographic word-wrap avoiding orphan digits/prepositions."""
     cleaned = re.sub(r"\s+", " ", str(text or "").strip())
     if not cleaned:
         return []
@@ -150,10 +151,6 @@ def _wrap_text(
 
 
 def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str, bool]]:
-    """Parses inline **bold gold** markers into (word, is_gold) tokens.
-
-    If no **...** markers exist and auto_highlight=True, highlights one strong 2-3 word phrase near the end.
-    """
     raw = re.sub(r"\s+", " ", str(text or "").strip())
     if not raw:
         return []
@@ -178,7 +175,6 @@ def _parse_rich_tokens(text: str, auto_highlight: bool = True) -> list[tuple[str
     if not auto_highlight or len(words) < 6:
         return [(w, False) for w in words]
 
-    # Auto-highlight a 2-3 word phrase with digits or quotes, else the last 3 meaningful words
     hl_indices: set[int] = set()
     for idx, w in enumerate(words):
         if idx == 0 and re.match(r"^\d+[\.\)]$", w):
@@ -204,7 +200,6 @@ def _wrap_rich_tokens(
     bold_font: Any,
     max_width: int,
 ) -> list[list[tuple[str, bool]]]:
-    """Wraps rich (word, is_gold) tokens cleanly without clipping."""
     if not tokens:
         return []
     space_w = _text_width(draw, " ", reg_font)
@@ -238,7 +233,6 @@ def _draw_rich_lines(
     gold_color: tuple[int, int, int],
     line_step: int,
 ) -> int:
-    """Draws wrapped rich lines with inline bold gold emphasis and returns ending y."""
     space_w = _text_width(draw, " ", reg_font)
     for line in lines:
         cx = x
@@ -251,31 +245,167 @@ def _draw_rich_lines(
     return y
 
 
-def _make_backdrop(width: int, height: int, bg_image: Path | None = None, scrim_alpha: int = 210) -> Image.Image:
-    if bg_image and bg_image.is_file():
-        img = Image.open(bg_image).convert("RGB")
-        src_ratio = img.width / max(1, img.height)
-        dst_ratio = width / max(1, height)
-        if src_ratio > dst_ratio:
-            new_h = height
-            new_w = int(round(height * src_ratio))
-        else:
-            new_w = width
-            new_h = int(round(width / src_ratio))
-        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        left = (new_w - width) // 2
-        top = (new_h - height) // 2
-        img = img.crop((left, top, left + width, top + height)).convert("RGBA")
-        overlay = Image.new("RGBA", (width, height), (14, 15, 17, scrim_alpha))
-        return Image.alpha_composite(img, overlay).convert("RGB")
+def _smoothstep(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return 0.5 - 0.5 * math.cos(math.pi * t)
 
-    return Image.new("RGB", (width, height), BG_SOLID)
+
+def _grade_noir_photo(
+    img: Image.Image,
+    brightness: float = 0.66,
+    saturation: float = 0.48,
+    contrast: float = 1.12,
+) -> Image.Image:
+    """Desaturated low-key editorial noir grade harmonizing with #0E0F11 & #D4B483."""
+    rgb = img.convert("RGB")
+    rgb = ImageEnhance.Color(rgb).enhance(saturation)
+    rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
+    rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
+    # Subtle obsidian-warm tint blend (12% matte obsidian)
+    tint = Image.new("RGB", rgb.size, (18, 17, 16))
+    return Image.blend(rgb, tint, 0.16)
+
+
+def _cover_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    src_ratio = img.width / max(1, img.height)
+    dst_ratio = target_w / max(1, target_h)
+    if src_ratio > dst_ratio:
+        new_h = target_h
+        new_w = int(round(target_h * src_ratio))
+    else:
+        new_w = target_w
+        new_h = int(round(target_w / src_ratio))
+    resized = img.resize((max(1, new_w), max(1, new_h)), Image.Resampling.LANCZOS)
+    left = max(0, (resized.width - target_w) // 2)
+    top = max(0, (resized.height - target_h) // 2)
+    return resized.crop((left, top, left + target_w, top + target_h))
+
+
+def _build_feathered_alpha(
+    width: int,
+    height: int,
+    feather_top_pct: float = 0.24,
+    feather_bottom_pct: float = 0.24,
+    feather_side_pct: float = 0.08,
+    max_opacity: int = 235,
+) -> Image.Image:
+    """Creates a smoothstep feathered alpha mask so photo edges melt seamlessly into #0E0F11."""
+    ft = max(1, int(round(height * feather_top_pct)))
+    fb = max(1, int(round(height * feather_bottom_pct)))
+    fs = max(1, int(round(width * feather_side_pct))) if feather_side_pct > 0 else 0
+
+    row_alpha: list[float] = []
+    for y in range(height):
+        a = 1.0
+        if y < ft:
+            a = min(a, _smoothstep(y / ft))
+        if y >= height - fb:
+            a = min(a, _smoothstep((height - 1 - y) / fb))
+        row_alpha.append(a)
+
+    col_alpha: list[float] = []
+    for x in range(width):
+        a = 1.0
+        if fs > 0:
+            if x < fs:
+                a = min(a, _smoothstep(x / fs))
+            if x >= width - fs:
+                a = min(a, _smoothstep((width - 1 - x) / fs))
+        col_alpha.append(a)
+
+    buf = bytearray(width * height)
+    for y in range(height):
+        ra = row_alpha[y] * max_opacity
+        row_off = y * width
+        if fs == 0:
+            val = int(round(ra))
+            buf[row_off : row_off + width] = bytes([val]) * width
+        else:
+            for x in range(width):
+                buf[row_off + x] = int(round(ra * col_alpha[x]))
+    return Image.frombytes("L", (width, height), bytes(buf))
+
+
+def _composite_noir_photo(
+    canvas: Image.Image,
+    bg_image: Path | None,
+    box: tuple[int, int, int, int],
+    *,
+    brightness: float = 0.66,
+    saturation: float = 0.48,
+    feather_top_pct: float = 0.24,
+    feather_bottom_pct: float = 0.24,
+    feather_side_pct: float = 0.06,
+    max_opacity: int = 230,
+) -> Image.Image:
+    """Blends an organic noir photo smoothly into #0E0F11 with zero hard crop borders."""
+    if not bg_image or not Path(bg_image).is_file():
+        return canvas
+    x0, y0, x1, y1 = box
+    bw = max(16, x1 - x0)
+    bh = max(16, y1 - y0)
+    try:
+        raw = Image.open(bg_image).convert("RGB")
+        cropped = _cover_crop(raw, bw, bh)
+        graded = _grade_noir_photo(cropped, brightness=brightness, saturation=saturation)
+        alpha = _build_feathered_alpha(
+            bw,
+            bh,
+            feather_top_pct=feather_top_pct,
+            feather_bottom_pct=feather_bottom_pct,
+            feather_side_pct=feather_side_pct,
+            max_opacity=max_opacity,
+        )
+        rgba_photo = graded.convert("RGBA")
+        rgba_photo.putalpha(alpha)
+        base_rgba = canvas.convert("RGBA")
+        layer = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+        layer.paste(rgba_photo, (x0, y0))
+        return Image.alpha_composite(base_rgba, layer).convert("RGB")
+    except Exception:
+        return canvas
+
+
+def _apply_text_scrim(
+    canvas: Image.Image,
+    y_start: int,
+    y_end: int,
+    *,
+    max_alpha: int = 168,
+    fade_px: int = 85,
+) -> Image.Image:
+    """Applies a soft matte #0E0F11 legibility scrim behind text overlapping imagery."""
+    w, h = canvas.size
+    ys = max(0, y_start - fade_px)
+    ye = min(h, y_end + fade_px)
+    if ye <= ys:
+        return canvas
+    band_h = ye - ys
+    buf = bytearray(w * band_h)
+    for idx in range(band_h):
+        y = ys + idx
+        if y < y_start and fade_px > 0:
+            a = _smoothstep((y - ys) / fade_px)
+        elif y > y_end and fade_px > 0:
+            a = _smoothstep((ye - y) / fade_px)
+        else:
+            a = 1.0
+        val = int(round(a * max_alpha))
+        buf[idx * w : (idx + 1) * w] = bytes([val]) * w
+    mask = Image.frombytes("L", (w, band_h), bytes(buf))
+    scrim_band = Image.new("RGBA", (w, band_h), (14, 15, 17, 255))
+    scrim_band.putalpha(mask)
+    base_rgba = canvas.convert("RGBA")
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    layer.paste(scrim_band, (0, ys))
+    return Image.alpha_composite(base_rgba, layer).convert("RGB")
 
 
 def _draw_brand_header(
     draw: ImageDraw.ImageDraw,
     width: int,
     margin_x: int,
+    margin_r: int,
     top_y: int,
     brand_label: str,
     counter_text: str,
@@ -287,7 +417,7 @@ def _draw_brand_header(
     if counter_text:
         bbox = draw.textbbox((0, 0), counter_text, font=badge_font)
         cw = bbox[2] - bbox[0]
-        draw.text((width - margin_x - cw, top_y), counter_text, font=badge_font, fill=SUBTLE)
+        draw.text((width - margin_r - cw, top_y), counter_text, font=badge_font, fill=SUBTLE)
 
 
 def _strip_md(text: str) -> str:
@@ -300,23 +430,47 @@ def render_t1_editorial_card(
     output_png: Path,
     bg_image: Path | None = None,
     brand_label: str = "",
+    aspect: str = "9:16",
 ) -> Path:
-    """Renders a 1080x1920 T1 Swiss-editorial poster card (pure matte obsidian, zero boxes/AI clutter, auto-fit)."""
-    width, height = 1080, 1920
-    # Pure matte obsidian canvas — intentionally NO AI background image for clean luxury editorial look
-    canvas = Image.new("RGB", (width, height), BG_SOLID)
-    draw = ImageDraw.Draw(canvas)
+    """Renders a static T1 (pure obsidian) or T1.1 (organic feathered noir photo) PNG card.
 
-    # Asymmetric safe zones: right 165px clear for TikTok/Reels action icons, bottom clear above 1540px
-    margin_l = 84
-    margin_r = 165
+    Supports aspect="9:16" (1080x1920) and aspect="4:5" (1080x1350, 1:1 center-safe).
+    """
+    is_4x5 = str(aspect or "").strip() in ("4:5", "4x5")
+    if is_4x5:
+        width, height = 1080, 1350
+        margin_l, margin_r = 80, 80
+        top_y, max_bottom_y = 148, 1205
+        base_scale = 0.88
+    else:
+        width, height = 1080, 1920
+        margin_l, margin_r = 84, 165
+        top_y, max_bottom_y = 205, 1525
+        base_scale = 1.0
+
     max_w = width - margin_l - margin_r
-    top_y = 205
-    max_bottom_y = 1525
+    canvas = Image.new("RGB", (width, height), BG_SOLID)
+    has_bg = bool(bg_image and Path(bg_image).is_file())
 
+    if has_bg:
+        # Organic noir photo melted seamlessly into the mid/lower focal zone
+        photo_y0 = int(height * (0.20 if is_4x5 else 0.24))
+        photo_y1 = int(height * (0.94 if is_4x5 else 0.88))
+        canvas = _composite_noir_photo(
+            canvas,
+            bg_image,
+            (0, photo_y0, width, photo_y1),
+            brightness=0.60,
+            saturation=0.45,
+            feather_top_pct=0.26,
+            feather_bottom_pct=0.26,
+            feather_side_pct=0.04,
+            max_opacity=220,
+        )
+
+    probe_draw = ImageDraw.Draw(canvas)
     title = _strip_md(str(script.get("title") or "Untitled")).upper()
     lead = _strip_md(str(script.get("pitch_summary") or script.get("hook") or ""))
-    # Avoid duplicating title inside lead
     if lead and title and lead.lower().startswith(title.lower()[:18]):
         lead = _strip_md(str(script.get("hook") or ""))
 
@@ -325,16 +479,14 @@ def render_t1_editorial_card(
         raw_points = [str(b.get("narration") or b.get("on_screen_text") or "").strip() for b in (script.get("beats") or [])[:3]]
     raw_points = [re.sub(r"^\d+[\.\)]\s*", "", p).strip() for p in raw_points if p]
 
-    # Default to 3 rich paragraphs; only cap to 2 or 4 if title explicitly starts with a list count (e.g. "2 правила:")
     m_num = re.match(r"^\s*([2-4])\s+(?:правил|причин|ознак|крок|фраз|спосіб|способи|принцип|секрет|помил)", title, flags=re.I)
     target_pts = int(m_num.group(1)) if m_num else 3
     points = raw_points[:max(target_pts, min(3, len(raw_points)))]
-
     closing = str(script.get("t1_closing") or script.get("viewer_value") or "").strip()
 
-    # Dynamic vertical fit loop: try full editorial sizes first, step down gently if text is long — NEVER clip!
     chosen_layout: dict[str, Any] | None = None
-    for scale in (1.0, 0.93, 0.87, 0.81, 0.75, 0.69, 0.64):
+    for mult in (1.0, 0.93, 0.87, 0.81, 0.75, 0.69, 0.64, 0.59):
+        scale = mult * base_scale
         f_brand = _load_font(int(round(30 * scale)), bold=True)
         f_title = _load_font(int(round(56 * scale)), bold=True)
         f_lead = _load_font(int(round(40 * scale)), bold=True)
@@ -342,34 +494,34 @@ def render_t1_editorial_card(
         f_body_bold = _load_font(int(round(33 * scale)), bold=True)
         f_close_bold = _load_font(int(round(39 * scale)), bold=True)
 
-        title_lines = _wrap_text(draw, title, f_title, max_w, max_lines=0, prefer_colon_break=False)
-        lead_lines = _wrap_text(draw, lead, f_lead, max_w, max_lines=0) if lead else []
+        title_lines = _wrap_text(probe_draw, title, f_title, max_w, max_lines=0, prefer_colon_break=False)
+        lead_lines = _wrap_text(probe_draw, lead, f_lead, max_w, max_lines=0) if lead else []
 
         pt_blocks: list[list[list[tuple[str, bool]]]] = []
         for idx, pt in enumerate(points, start=1):
             toks = _parse_rich_tokens(f"{idx}. {pt}", auto_highlight=True)
-            pt_blocks.append(_wrap_rich_tokens(draw, toks, f_body_reg, f_body_bold, max_w))
+            pt_blocks.append(_wrap_rich_tokens(probe_draw, toks, f_body_reg, f_body_bold, max_w))
 
         close_lines: list[list[tuple[str, bool]]] = []
         if closing:
             c_toks = _parse_rich_tokens(closing, auto_highlight=True)
-            close_lines = _wrap_rich_tokens(draw, c_toks, f_close_bold, f_close_bold, max_w)
+            close_lines = _wrap_rich_tokens(probe_draw, c_toks, f_close_bold, f_close_bold, max_w)
 
-        lh_title = _line_height(draw, f_title) + int(round(12 * scale))
-        lh_lead = _line_height(draw, f_lead) + int(round(11 * scale))
-        lh_body = _line_height(draw, f_body_reg) + int(round(11 * scale))
-        lh_close = _line_height(draw, f_close_bold) + int(round(11 * scale))
+        lh_title = _line_height(probe_draw, f_title) + int(round(12 * scale))
+        lh_lead = _line_height(probe_draw, f_lead) + int(round(11 * scale))
+        lh_body = _line_height(probe_draw, f_body_reg) + int(round(11 * scale))
+        lh_close = _line_height(probe_draw, f_close_bold) + int(round(11 * scale))
 
         y = top_y
         if brand_label and brand_label.strip().upper() not in ("DEFAULT", "NONE"):
-            y += _line_height(draw, f_brand) + int(round(34 * scale))
-        y += len(title_lines) * lh_title + int(round(38 * scale))
+            y += _line_height(probe_draw, f_brand) + int(round(32 * scale))
+        y += len(title_lines) * lh_title + int(round(34 * scale))
         if lead_lines:
-            y += len(lead_lines) * lh_lead + int(round(42 * scale))
+            y += len(lead_lines) * lh_lead + int(round(38 * scale))
         for blk in pt_blocks:
-            y += len(blk) * lh_body + int(round(28 * scale))
+            y += len(blk) * lh_body + int(round(26 * scale))
         if close_lines:
-            y += int(round(18 * scale)) + len(close_lines) * lh_close
+            y += int(round(16 * scale)) + len(close_lines) * lh_close
 
         chosen_layout = {
             "scale": scale,
@@ -393,29 +545,30 @@ def render_t1_editorial_card(
             break
 
     assert chosen_layout is not None
+    if has_bg:
+        # Soft legibility scrim across the exact text region so copy is always razor-sharp
+        canvas = _apply_text_scrim(canvas, top_y - 20, min(height - 40, chosen_layout["end_y"] + 25), max_alpha=150, fade_px=95)
+
+    draw = ImageDraw.Draw(canvas)
     sc = chosen_layout["scale"]
     y = top_y
 
-    # 1. Top-left Brand Mark (gold bold, clean)
     clean_brand = str(brand_label or "").strip().upper()
     if clean_brand and clean_brand not in ("DEFAULT", "NONE"):
         draw.text((margin_l, y), clean_brand, font=chosen_layout["f_brand"], fill=GOLD)
-        y += _line_height(draw, chosen_layout["f_brand"]) + int(round(34 * sc))
+        y += _line_height(draw, chosen_layout["f_brand"]) + int(round(32 * sc))
 
-    # 2. ALL-CAPS GOLD Headline
     for line in chosen_layout["title_lines"]:
         draw.text((margin_l, y), line, font=chosen_layout["f_title"], fill=GOLD)
         y += chosen_layout["lh_title"]
-    y += int(round(38 * sc))
+    y += int(round(34 * sc))
 
-    # 3. Bold White Lead
     if chosen_layout["lead_lines"]:
         for line in chosen_layout["lead_lines"]:
             draw.text((margin_l, y), line, font=chosen_layout["f_lead"], fill=WHITE)
             y += chosen_layout["lh_lead"]
-        y += int(round(42 * sc))
+        y += int(round(38 * sc))
 
-    # 4. Numbered Rich Paragraphs (NO boxes, NO borders — inline bold gold phrases!)
     for blk in chosen_layout["pt_blocks"]:
         y = _draw_rich_lines(
             draw,
@@ -428,11 +581,10 @@ def render_t1_editorial_card(
             GOLD,
             chosen_layout["lh_body"],
         )
-        y += int(round(28 * sc))
+        y += int(round(26 * sc))
 
-    # 5. Bold White Closing Reflection / Question (inline bold gold phrase — NEVER truncated!)
     if chosen_layout["close_lines"]:
-        y += int(round(18 * sc))
+        y += int(round(16 * sc))
         _draw_rich_lines(
             draw,
             margin_l,
@@ -450,23 +602,51 @@ def render_t1_editorial_card(
     return output_png
 
 
+def render_t1_dual(
+    script: dict[str, Any],
+    out_dir: Path,
+    bg_image: Path | None = None,
+    brand_label: str = "",
+) -> dict[str, Path]:
+    """Renders BOTH 9:16 and 4:5 static PNG masters for T1 / T1.1."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p_9x16 = render_t1_editorial_card(script, out_dir / "card_9x16.png", bg_image=bg_image, brand_label=brand_label, aspect="9:16")
+    p_4x5 = render_t1_editorial_card(script, out_dir / "card_4x5.png", bg_image=bg_image, brand_label=brand_label, aspect="4:5")
+    return {"9x16": p_9x16, "4x5": p_4x5}
+
+
 def render_t2_carousel(
     script: dict[str, Any],
     output_dir: Path,
     bg_image: Path | None = None,
     brand_label: str = "",
+    aspect: str = "4:5",
+    bg_images: list[Path | None] | None = None,
+    max_body_slides: int = 3,
 ) -> list[Path]:
-    """Renders 5-7 clean 1080x1350 (4:5) Swiss-editorial slides matching the T1 brand standard."""
+    """Renders 5-slide golden standard T2 (pure obsidian) or T2.1 (organic feathered noir photo) carousel."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    width, height = 1080, 1350
-    margin_x = 92
-    max_w = width - 2 * margin_x
+    is_9x16 = str(aspect or "").strip() in ("9:16", "9x16")
+    if is_9x16:
+        width, height = 1080, 1920
+        margin_x, margin_r = 84, 165
+        header_y = 205
+        cta_y = 1510
+        body_start_base = 340
+    else:
+        width, height = 1080, 1350
+        margin_x, margin_r = 84, 84
+        header_y = 145
+        cta_y = 1190
+        body_start_base = 240
+
+    max_w = width - margin_x - margin_r
 
     badge_font = _load_font(26, bold=True)
-    cover_title_font = _load_font(62, bold=True)
+    cover_title_font = _load_font(62 if not is_9x16 else 64, bold=True)
     cover_hook_font = _load_font(36, bold=True)
-    slide_num_font = _load_font(84, bold=True)
-    slide_head_font = _load_font(50, bold=True)
+    slide_num_font = _load_font(76 if not is_9x16 else 84, bold=True)
+    slide_head_font = _load_font(48 if not is_9x16 else 52, bold=True)
     slide_body_reg = _load_font(35, bold=False)
     slide_body_bold = _load_font(35, bold=True)
     cta_font = _load_font(28, bold=True)
@@ -475,100 +655,206 @@ def render_t2_carousel(
     raw_slides = list(script.get("carousel_slides") or [])
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
-        raw_slides = [{"headline": f"Теза {i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
-    raw_slides = raw_slides[:5]  # Strictly 5–7 slides total (1 cover + up to 5 body + 1 final)
+        raw_slides = [{"headline": f"Теза {i}", "body": p} for i, p in enumerate(pts[:max_body_slides], start=1)]
+    raw_slides = raw_slides[: max(1, int(max_body_slides))]
     total_slides = len(raw_slides) + 2
+
+    def _slide_bg(idx_zero: int) -> Path | None:
+        if bg_images and idx_zero < len(bg_images) and bg_images[idx_zero]:
+            return bg_images[idx_zero]
+        return bg_image
 
     saved: list[Path] = []
 
-    # Slide 1: Cover (pure matte obsidian, Swiss editorial typography)
+    # --- Slide 1: Cover Hook ---
     cover = Image.new("RGB", (width, height), BG_SOLID)
+    bg0 = _slide_bg(0)
+    if bg0 and Path(bg0).is_file():
+        cover = _composite_noir_photo(
+            cover,
+            bg0,
+            (0, int(height * 0.22), width, int(height * (0.88 if is_9x16 else 0.96))),
+            brightness=0.66,
+            saturation=0.50,
+            feather_top_pct=0.25,
+            feather_bottom_pct=0.25,
+            feather_side_pct=0.04,
+            max_opacity=235,
+        )
+        cover = _apply_text_scrim(cover, header_y - 10, int(height * 0.62), max_alpha=145, fade_px=95)
     draw = ImageDraw.Draw(cover)
-    _draw_brand_header(draw, width, margin_x, 96, brand_label, f"01 / {total_slides:02d}", badge_font)
+    _draw_brand_header(draw, width, margin_x, margin_r, header_y, brand_label, f"01 / {total_slides:02d}", badge_font)
 
     title_lines = _wrap_text(draw, _strip_md(str(script.get("title") or "Untitled")).upper(), cover_title_font, max_w, max_lines=5)
-    y = 250
+    y = body_start_base + 20
     for line in title_lines:
         draw.text((margin_x, y), line, font=cover_title_font, fill=GOLD)
         y += _line_height(draw, cover_title_font) + 14
 
     hook_text = str(script.get("hook") or script.get("pitch_summary") or "").strip()
     if hook_text:
-        y += 42
+        y += 38
         h_toks = _parse_rich_tokens(hook_text, auto_highlight=True)
         h_lines = _wrap_rich_tokens(draw, h_toks, cover_hook_font, cover_hook_font, max_w)
         _draw_rich_lines(draw, margin_x, y, h_lines, cover_hook_font, cover_hook_font, WHITE, GOLD, _line_height(draw, cover_hook_font) + 12)
 
-    draw.text((margin_x, height - 175), "ГОРТАЙ ДАЛІ  →", font=cta_font, fill=GOLD)
+    draw.text((margin_x, cta_y), "ГОРТАЙ ДАЛІ →", font=cta_font, fill=GOLD)
     p1 = output_dir / "slide_01_cover.png"
     cover.save(p1, format="PNG")
     saved.append(p1)
 
-    # Slides 2..N-1: Content slides (pure matte obsidian, zero boxes, inline bold gold highlights)
+    # --- Slides 2..N-1: Breakdown ---
     for idx, slide in enumerate(raw_slides, start=2):
         img = Image.new("RGB", (width, height), BG_SOLID)
-        d = ImageDraw.Draw(img)
-        _draw_brand_header(d, width, margin_x, 96, brand_label, f"{idx:02d} / {total_slides:02d}", badge_font)
+        sbg = _slide_bg(idx - 1)
+        has_sbg = bool(sbg and Path(sbg).is_file())
+        if has_sbg:
+            # Place atmospheric noir photo in the middle editorial band, melting seamlessly into #0E0F11
+            p_y0 = int(height * (0.28 if is_9x16 else 0.30))
+            p_y1 = int(height * (0.76 if is_9x16 else 0.84))
+            img = _composite_noir_photo(
+                img,
+                sbg,
+                (0, p_y0, width, p_y1),
+                brightness=0.62,
+                saturation=0.48,
+                feather_top_pct=0.25,
+                feather_bottom_pct=0.25,
+                feather_side_pct=0.04,
+                max_opacity=225,
+            )
 
-        d.text((margin_x, 220), f"{idx - 1:02d}", font=slide_num_font, fill=GOLD)
+        probe_d = ImageDraw.Draw(img)
+        num_y = body_start_base - 15
         head = _strip_md(str(slide.get("headline") or f"Крок {idx - 1}"))
         body = str(slide.get("body") or "").strip()
 
-        hy = 345
-        for line in _wrap_text(d, head, slide_head_font, max_w, max_lines=3):
-            d.text((margin_x, hy), line, font=slide_head_font, fill=WHITE)
-            hy += _line_height(d, slide_head_font) + 12
+        hy = num_y + _line_height(probe_d, slide_num_font) + 28
+        head_lines = _wrap_text(probe_d, head, slide_head_font, max_w, max_lines=3)
+        head_end_y = hy + len(head_lines) * (_line_height(probe_d, slide_head_font) + 12)
 
-        by = hy + 42
-        max_body_y = height - 215
+        # In visual mode (T2.1), give the noir photo breathing room in the middle and place body below
+        by = max(head_end_y + 42, int(height * (0.56 if is_9x16 else 0.56))) if has_sbg else (head_end_y + 40)
+        max_body_y = cta_y - 48
         b_toks = _parse_rich_tokens(body, auto_highlight=True)
         reg_f, bold_f = slide_body_reg, slide_body_bold
-        for sz in (35, 32, 29, 26):
+        b_lines: list[list[tuple[str, bool]]] = []
+        for sz in (35, 32, 29, 26, 24):
             reg_f = _load_font(sz, bold=False)
             bold_f = _load_font(sz, bold=True)
-            b_lines = _wrap_rich_tokens(d, b_toks, reg_f, bold_f, max_w)
-            lh = _line_height(d, reg_f) + 12
+            b_lines = _wrap_rich_tokens(probe_d, b_toks, reg_f, bold_f, max_w)
+            lh = _line_height(probe_d, reg_f) + 12
             if by + len(b_lines) * lh <= max_body_y:
                 break
-        _draw_rich_lines(d, margin_x, by, b_lines, reg_f, bold_f, BODY_TEXT, GOLD, _line_height(d, reg_f) + 12)
+        body_end_y = by + len(b_lines) * (_line_height(probe_d, reg_f) + 12)
 
-        d.text((margin_x, height - 175), f"{idx:02d} / {total_slides:02d}  →", font=badge_font, fill=SUBTLE)
+        if has_sbg:
+            img = _apply_text_scrim(img, num_y - 10, head_end_y + 15, max_alpha=155, fade_px=75)
+            img = _apply_text_scrim(img, by - 20, min(cta_y + 45, body_end_y + 25), max_alpha=185, fade_px=80)
+
+        d = ImageDraw.Draw(img)
+        _draw_brand_header(d, width, margin_x, margin_r, header_y, brand_label, f"{idx:02d} / {total_slides:02d}", badge_font)
+        d.text((margin_x, num_y), f"{idx - 1:02d}", font=slide_num_font, fill=GOLD)
+        cy = hy
+        for line in head_lines:
+            d.text((margin_x, cy), line, font=slide_head_font, fill=WHITE)
+            cy += _line_height(d, slide_head_font) + 12
+        _draw_rich_lines(d, margin_x, by, b_lines, reg_f, bold_f, BODY_TEXT, GOLD, _line_height(d, reg_f) + 12)
+        d.text((margin_x, cta_y), f"{idx:02d} / {total_slides:02d} →", font=badge_font, fill=SUBTLE)
+
         sp = output_dir / f"slide_{idx:02d}.png"
         img.save(sp, format="PNG")
         saved.append(sp)
 
-    # Final Slide: Takeaway + Research Basis (pure matte obsidian, zero boxes, never clipped)
+    # --- Final Slide: Payoff + Polarizing Question / Save Cue ---
     fin = Image.new("RGB", (width, height), BG_SOLID)
-    df = ImageDraw.Draw(fin)
-    _draw_brand_header(df, width, margin_x, 96, brand_label, f"{total_slides:02d} / {total_slides:02d}", badge_font)
-    df.text((margin_x, 240), "ГОЛОВНИЙ ВИСНОВОК", font=cta_font, fill=GOLD)
+    fbg = _slide_bg(total_slides - 1)
+    has_fbg = bool(fbg and Path(fbg).is_file())
+    if has_fbg:
+        fin = _composite_noir_photo(
+            fin,
+            fbg,
+            (0, int(height * 0.24), width, int(height * (0.85 if is_9x16 else 0.94))),
+            brightness=0.58,
+            saturation=0.45,
+            feather_top_pct=0.26,
+            feather_bottom_pct=0.26,
+            feather_side_pct=0.04,
+            max_opacity=220,
+        )
 
+    probe_f = ImageDraw.Draw(fin)
+    label_y = body_start_base
+    fy_start = label_y + 62
+    max_fin_y = cta_y - 48
     val_text = str(script.get("t1_closing") or script.get("viewer_value") or script.get("pitch_summary") or "").strip()
     basis = _strip_md(str(script.get("research_basis") or ""))
-    fy = 310
-    max_fin_y = height - 215
     v_toks = _parse_rich_tokens(val_text, auto_highlight=True)
     val_font = slide_head_font
-    basis_lines = _wrap_text(df, f"Опора: {basis}", source_font, max_w, max_lines=4) if basis else []
-    basis_h = (46 + len(basis_lines) * (_line_height(df, source_font) + 10)) if basis_lines else 0
-    for sz in (50, 44, 38, 34):
+    basis_lines = _wrap_text(probe_f, f"Опора: {basis}", source_font, max_w, max_lines=4) if basis else []
+    basis_h = (44 + len(basis_lines) * (_line_height(probe_f, source_font) + 10)) if basis_lines else 0
+    v_lines: list[list[tuple[str, bool]]] = []
+    for sz in (48, 42, 36, 32):
         val_font = _load_font(sz, bold=True)
-        v_lines = _wrap_rich_tokens(df, v_toks, val_font, val_font, max_w)
-        lh = _line_height(df, val_font) + 12
-        if fy + len(v_lines) * lh + basis_h <= max_fin_y:
+        v_lines = _wrap_rich_tokens(probe_f, v_toks, val_font, val_font, max_w)
+        lh = _line_height(probe_f, val_font) + 12
+        if fy_start + len(v_lines) * lh + basis_h <= max_fin_y:
             break
-    fy = _draw_rich_lines(df, margin_x, fy, v_lines, val_font, val_font, WHITE, GOLD, _line_height(df, val_font) + 12)
+    fin_end_y = fy_start + len(v_lines) * (_line_height(probe_f, val_font) + 12) + basis_h
+
+    if has_fbg:
+        fin = _apply_text_scrim(fin, label_y - 20, min(cta_y + 45, fin_end_y + 30), max_alpha=175, fade_px=90)
+
+    df = ImageDraw.Draw(fin)
+    _draw_brand_header(df, width, margin_x, margin_r, header_y, brand_label, f"{total_slides:02d} / {total_slides:02d}", badge_font)
+    df.text((margin_x, label_y), "ГОЛОВНИЙ ВИСНОВОК", font=cta_font, fill=GOLD)
+    fy = _draw_rich_lines(df, margin_x, fy_start, v_lines, val_font, val_font, WHITE, GOLD, _line_height(df, val_font) + 12)
 
     if basis_lines:
-        fy += 40
+        fy += 38
         for line in basis_lines:
             if fy + _line_height(df, source_font) > max_fin_y:
                 break
             df.text((margin_x, fy), line, font=source_font, fill=MUTED)
             fy += _line_height(df, source_font) + 10
 
-    df.text((margin_x, height - 175), "ЗБЕРЕЖИ, ЩОБ НЕ ЗАГУБИТИ", font=cta_font, fill=GOLD)
+    df.text((margin_x, cta_y), "ЗБЕРЕЖИ, ЩОБ НЕ ЗАГУБИТИ", font=cta_font, fill=GOLD)
     pf = output_dir / f"slide_{total_slides:02d}_final.png"
     fin.save(pf, format="PNG")
     saved.append(pf)
     return saved
+
+
+def render_t2_dual(
+    script: dict[str, Any],
+    out_dir: Path,
+    bg_images: list[Path | None] | None = None,
+    brand_label: str = "",
+    max_body_slides: int = 3,
+) -> dict[str, Any]:
+    """Renders 5-slide golden standard carousel in BOTH 4:5 and 9:16 + standalone cover_4x5.png."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    slides_4x5 = render_t2_carousel(
+        script,
+        out_dir / "4x5",
+        brand_label=brand_label,
+        aspect="4:5",
+        bg_images=bg_images,
+        max_body_slides=max_body_slides,
+    )
+    slides_9x16 = render_t2_carousel(
+        script,
+        out_dir / "9x16",
+        brand_label=brand_label,
+        aspect="9:16",
+        bg_images=bg_images,
+        max_body_slides=max_body_slides,
+    )
+    cover_4x5 = out_dir / "cover_4x5.png"
+    if slides_4x5 and slides_4x5[0].is_file():
+        shutil.copy2(slides_4x5[0], cover_4x5)
+    return {
+        "slides_4x5": slides_4x5,
+        "slides_9x16": slides_9x16,
+        "cover_4x5": cover_4x5,
+    }

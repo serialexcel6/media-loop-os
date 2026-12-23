@@ -342,6 +342,69 @@ def upload_job_bundle(
     return master_info
 
 
+def make_file_public_readonly(access_token: str, file_id: str) -> str:
+    """Grants anyone-with-link read permission on a public social-post image and returns direct HTTPS URL."""
+    fid = str(file_id or "").strip()
+    if not fid:
+        return ""
+    try:
+        _drive_json(
+            access_token,
+            f"https://www.googleapis.com/drive/v3/files/{fid}/permissions",
+            payload={"role": "reader", "type": "anyone"},
+        )
+    except Exception as exc:
+        print(f"[gdrive] Public-read permission warning ({fid}): {exc}", flush=True)
+    return f"https://lh3.googleusercontent.com/d/{fid}=s0"
+
+
+def upload_t1_static_bundle(
+    access_token: str,
+    brand_slug: str,
+    title: str,
+    job_id: str,
+    png_9x16: Path,
+    png_4x5: Path,
+    script_json: Path | None = None,
+    bg_image: Path | None = None,
+) -> dict[str, str]:
+    """Uploads dual-aspect static PNGs (9:16 + 4:5) for T1/T1.1 into 02-MASTERS and sources into 03-SOURCES."""
+    tree = ensure_project_tree(access_token, brand_slug)
+    base = make_readable_basename(title, job_id)
+    proj_folder = make_project_folder_name(title, job_id)
+    masters_id = ensure_folder(access_token, proj_folder, parent_id=tree["masters_month"])
+    sources_id = ensure_folder(access_token, proj_folder, parent_id=tree["sources_month"])
+    folder_url = f"https://drive.google.com/drive/folders/{masters_id}"
+
+    info_9x16 = upsert_file_in_folder(access_token, png_9x16, masters_id, f"{base} [9x16].png", "image/png")
+    info_4x5 = upsert_file_in_folder(access_token, png_4x5, masters_id, f"{base} [4x5].png", "image/png")
+    public_url_4x5 = make_file_public_readonly(access_token, info_4x5["id"])
+
+    out: dict[str, str] = {
+        "folder_id": masters_id,
+        "folder_url": folder_url,
+        "id_9x16": info_9x16["id"],
+        "url_9x16": info_9x16["webViewLink"],
+        "id_4x5": info_4x5["id"],
+        "url_4x5": info_4x5["webViewLink"],
+        "public_url_4x5": public_url_4x5,
+        "drive_file_id": info_9x16["id"],
+        "drive_url": folder_url,
+    }
+    if script_json and script_json.is_file():
+        try:
+            upsert_file_in_folder(access_token, script_json, sources_id, "script.json", "application/json")
+        except Exception as exc:
+            print(f"[gdrive] T1 script upload warning: {exc}", flush=True)
+    if bg_image and bg_image.is_file():
+        try:
+            bg_info = upsert_file_in_folder(access_token, bg_image, sources_id, "bg_noir.jpg", "image/jpeg")
+            out["bg_file_id"] = bg_info["id"]
+        except Exception as exc:
+            print(f"[gdrive] T1 bg upload warning: {exc}", flush=True)
+    return out
+
+
 def upload_carousel_folder(
     access_token: str,
     brand_slug: str,
@@ -349,28 +412,72 @@ def upload_carousel_folder(
     job_id: str,
     slide_paths: list[Path],
     script_json: Path | None = None,
+    slides_9x16: list[Path] | None = None,
+    cover_4x5: Path | None = None,
+    bg_images: list[Path | None] | None = None,
 ) -> dict[str, Any]:
-    """Creates a dedicated Carousel folder in PROJECTS/<brand>/02-MASTERS and uploads all slide PNGs."""
+    """Uploads dual-aspect Carousel folders (4x5/ + 9x16/ + cover_4x5.png) into 02-MASTERS and sources into 03-SOURCES."""
     tree = ensure_project_tree(access_token, brand_slug)
-    base = make_readable_basename(title, job_id)
-    folder_id = ensure_folder(access_token, f"{base} [Carousel]", parent_id=tree["masters_month"])
+    proj_folder = make_project_folder_name(title, job_id)
+    folder_id = ensure_folder(access_token, f"{proj_folder} [Carousel]", parent_id=tree["masters_month"])
     folder_url = f"https://drive.google.com/drive/folders/{folder_id}"
+    f_4x5_id = ensure_folder(access_token, "4x5", parent_id=folder_id)
+    f_4x5_url = f"https://drive.google.com/drive/folders/{f_4x5_id}"
 
     file_ids: list[str] = []
+    public_urls_4x5: list[str] = []
     for slide in slide_paths:
-        info = upload_file_to_folder(access_token, slide, folder_id, slide.name, "image/png")
+        info = upsert_file_in_folder(access_token, slide, f_4x5_id, slide.name, "image/png")
         file_ids.append(info["id"])
+        public_urls_4x5.append(make_file_public_readonly(access_token, info["id"]))
 
+    f_9x16_id = ""
+    f_9x16_url = ""
+    file_ids_9x16: list[str] = []
+    if slides_9x16:
+        f_9x16_id = ensure_folder(access_token, "9x16", parent_id=folder_id)
+        f_9x16_url = f"https://drive.google.com/drive/folders/{f_9x16_id}"
+        for slide in slides_9x16:
+            info9 = upsert_file_in_folder(access_token, slide, f_9x16_id, slide.name, "image/png")
+            file_ids_9x16.append(info9["id"])
+
+    cover_4x5_id = ""
+    cover_4x5_url = ""
+    if cover_4x5 and cover_4x5.is_file():
+        cinfo = upsert_file_in_folder(access_token, cover_4x5, folder_id, "cover_4x5.png", "image/png")
+        cover_4x5_id = cinfo["id"]
+        cover_4x5_url = cinfo["webViewLink"]
+
+    sources_id = ensure_folder(access_token, proj_folder, parent_id=tree["sources_month"])
     if script_json and script_json.is_file():
         try:
-            upload_file_to_folder(access_token, script_json, tree["sources_month"], f"{base}.json", "application/json")
+            upsert_file_in_folder(access_token, script_json, sources_id, "script.json", "application/json")
         except Exception as exc:
             print(f"[gdrive] Carousel script upload warning: {exc}", flush=True)
+
+    bg_folder_id = ""
+    valid_bgs = [b for b in (bg_images or []) if b and Path(b).is_file()]
+    if valid_bgs:
+        try:
+            bg_folder_id = ensure_folder(access_token, "bg_slides", parent_id=sources_id)
+            for idx, bp in enumerate(valid_bgs, start=1):
+                upsert_file_in_folder(access_token, Path(bp), bg_folder_id, f"bg_{idx:02d}.jpg", "image/jpeg")
+        except Exception as exc:
+            print(f"[gdrive] Carousel bg_slides upload warning: {exc}", flush=True)
 
     return {
         "folder_id": folder_id,
         "folder_url": folder_url,
+        "folder_4x5_id": f_4x5_id,
+        "folder_4x5_url": f_4x5_url,
+        "folder_9x16_id": f_9x16_id,
+        "folder_9x16_url": f_9x16_url,
+        "cover_4x5_id": cover_4x5_id,
+        "cover_4x5_url": cover_4x5_url,
         "file_ids": file_ids,
+        "file_ids_9x16": file_ids_9x16,
+        "public_urls_4x5": public_urls_4x5,
+        "bg_folder_id": bg_folder_id,
     }
 
 

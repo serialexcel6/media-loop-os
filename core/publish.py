@@ -16,6 +16,7 @@ from core.http_retry import urlopen_with_retry
 
 from core.gdrive import download_file, get_google_access_token, make_readable_basename
 from core.telegram_handoff import (
+    publish_photo_to_channel,
     publish_video_to_channel,
     send_alert,
     send_media_group,
@@ -119,6 +120,15 @@ def main() -> int:
     if tt_mode not in ("inbox", "inbox_draft", "manual", "off"):
         tt_mode = "manual"
 
+    th_mode = "manual"
+    try:
+        st_th = _worker_request("GET", "/api/settings/threads_mode")
+        th_mode = str(st_th.get("threads_mode") or "manual").strip().lower()
+    except Exception:
+        th_mode = "manual"
+    if th_mode not in ("auto", "manual"):
+        th_mode = "manual"
+
     job = _worker_request("GET", f"/api/jobs/{job_id}")
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
@@ -133,10 +143,73 @@ def main() -> int:
     published_targets: list[str] = []
     errors: list[tuple[str, str]] = []
 
-    # --- CAROUSEL PATH (T2): Telegram Album + TikTok/IG Drive Folder Kit (Skip YouTube) ---
-    if tier == "t2":
+    is_static_t1 = tier in ("t1", "t1_1") and bool(video_meta.get("is_static_card") or video_meta.get("file_id_4x5") or video_meta.get("file_id_9x16"))
+    brand_slug_pub = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
+
+    # --- STATIC CARD PATH (T1 / T1.1): Telegram 4:5 Photo + Threads 4:5 IMAGE + Dual Drive Kit ---
+    if is_static_t1:
+        fid_4x5 = str(video_meta.get("file_id_4x5") or video_meta.get("drive_file_id") or "").strip()
+        url_9x16 = str(video_meta.get("drive_url_9x16") or video_meta.get("drive_url") or "").strip()
+        url_4x5 = str(video_meta.get("drive_url_4x5") or "").strip()
+        pub_url_4x5 = str(video_meta.get("public_url_4x5") or "").strip()
+        tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+
+        if only in ("all", "telegram"):
+            if only == "all" and tg_mode != "auto":
+                published_targets.append("📎 Telegram-канал (вручную): автопостинг отключён в настройках")
+            elif tg_channel and g_token and fid_4x5:
+                try:
+                    photo_4x5 = download_file(g_token, fid_4x5, out_dir / f"{job_id}_4x5.png")
+                    pub_resp = publish_photo_to_channel(tg_token, tg_channel, photo_4x5, tg_caption)
+                    if pub_resp.get("ok"):
+                        published_targets.append(f"✅ Telegram-канал ({tg_channel}): фото 4:5")
+                    else:
+                        errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+                except Exception as exc:
+                    errors.append(("tg", f"Telegram-канал: {exc}"))
+            else:
+                errors.append(("tg", "Telegram-канал: нет TG_CHANNEL_ID или PNG 4:5 на Drive"))
+
+        if only == "all":
+            if th_mode == "auto" and pub_url_4x5:
+                try:
+                    th_res = _worker_request("POST", "/api/threads/publish", {
+                        "brand_slug": brand_slug_pub,
+                        "text": tg_caption or str(script.get("title") or ""),
+                        "image_url": pub_url_4x5,
+                    })
+                    if th_res.get("ok"):
+                        published_targets.append("✅ Threads: автопост фото 4:5")
+                    else:
+                        errors.append(("th", f"Threads: {th_res.get('error', 'error')}"))
+                except Exception as exc:
+                    errors.append(("th", f"Threads: {exc}"))
+            published_targets.append("⏭ YouTube Shorts: пропущен (статика T1/T1.1 — для YT Дописів)")
+
+        if only in ("all", "tiktok"):
+            try:
+                send_tiktok_publish_kit(
+                    bot_token=tg_token,
+                    chat_id=tg_chat,
+                    script=script,
+                    job_id=job_id,
+                    drive_url_9x16=url_9x16,
+                    drive_url_4x5=url_4x5,
+                    is_static_card=True,
+                )
+                published_targets.append("✅ Publish Kit (ссылки 9:16 + 4:5 + описание/хэштеги)")
+            except Exception as exc:
+                errors.append(("tt", f"Publish Kit: {exc}"))
+
+    # --- CAROUSEL PATH (T2 / T2.1): Telegram 4:5 Album + Threads 4:5 CAROUSEL + Dual Drive Kit ---
+    elif tier in ("t2", "t2_1"):
         carousel_file_ids = list(video_meta.get("carousel_file_ids") or [])
         carousel_drive_url = str(video_meta.get("carousel_drive_url") or video_meta.get("drive_url") or "")
+        url_9x16 = str(video_meta.get("drive_url_9x16") or "")
+        url_4x5 = str(video_meta.get("drive_url_4x5") or carousel_drive_url)
+        cover_4x5_url = str(video_meta.get("cover_4x5_url") or "")
+        pub_urls_4x5 = [str(u) for u in (video_meta.get("public_urls_4x5") or []) if str(u).startswith("http")]
+        tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
@@ -146,10 +219,9 @@ def main() -> int:
                     slide_paths: list[Path] = []
                     for idx, fid in enumerate(carousel_file_ids, start=1):
                         slide_paths.append(download_file(g_token, str(fid), out_dir / f"slide_{idx:02d}.png"))
-                    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
                     pub_resp = send_media_group(tg_token, tg_channel, slide_paths, caption=tg_caption)
                     if pub_resp.get("ok"):
-                        published_targets.append(f"✅ Telegram-канал ({tg_channel}): альбом ({len(slide_paths)} сл.)")
+                        published_targets.append(f"✅ Telegram-канал ({tg_channel}): альбом 4:5 ({len(slide_paths)} сл.)")
                     else:
                         errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
                 except Exception as exc:
@@ -158,7 +230,20 @@ def main() -> int:
                 errors.append(("tg", "Telegram-канал: нет TG_CHANNEL_ID или слайдов на Drive"))
 
         if only == "all":
-            published_targets.append("⏭ YouTube: пропущен (карусель T2)")
+            if th_mode == "auto" and len(pub_urls_4x5) >= 2:
+                try:
+                    th_res = _worker_request("POST", "/api/threads/publish", {
+                        "brand_slug": brand_slug_pub,
+                        "text": tg_caption or str(script.get("title") or ""),
+                        "image_urls": pub_urls_4x5[:10],
+                    })
+                    if th_res.get("ok"):
+                        published_targets.append(f"✅ Threads: автопост карусели 4:5 ({len(pub_urls_4x5)} сл.)")
+                    else:
+                        errors.append(("th", f"Threads: {th_res.get('error', 'error')}"))
+                except Exception as exc:
+                    errors.append(("th", f"Threads: {exc}"))
+            published_targets.append("⏭ YouTube Shorts: пропущен (карусель T2/T2.1 — YT Дописи 1×/2 нед)")
 
         if only in ("all", "tiktok"):
             try:
@@ -168,13 +253,16 @@ def main() -> int:
                     script=script,
                     job_id=job_id,
                     drive_url=carousel_drive_url,
+                    drive_url_9x16=url_9x16,
+                    drive_url_4x5=url_4x5,
+                    cover_4x5_url=cover_4x5_url,
                     is_carousel=True,
                 )
-                published_targets.append("✅ TikTok / IG Carousel Kit (папка на Drive + SEO/музыка)")
+                published_targets.append("✅ Carousel Kit (папки 9:16 + 4:5 + обложка X)")
             except Exception as exc:
-                errors.append(("tt", f"TikTok Kit: {exc}"))
+                errors.append(("tt", f"Carousel Kit: {exc}"))
     else:
-        # --- VIDEO PATH (T1, T3, T5) ---
+        # --- VIDEO PATH (T3, T4, T5, legacy T1 MP4) ---
         drive_file_id = video_meta.get("drive_file_id", "")
         drive_url = video_meta.get("drive_url", "")
         tiktok_drive_url = drive_url or video_meta.get("tiktok_drive_url") or ""

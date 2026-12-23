@@ -153,14 +153,18 @@ def send_pitch_for_approval(
         "inline_keyboard": [
             [
                 {"text": "🖼 T1 Карточка", "callback_data": f"tier_t1:{job_id}"},
+                {"text": "🌑 T1.1 + Фото", "callback_data": f"tier_t1_1:{job_id}"},
+            ],
+            [
                 {"text": "🎠 T2 Карусель", "callback_data": f"tier_t2:{job_id}"},
+                {"text": "🌌 T2.1 + Фото", "callback_data": f"tier_t2_1:{job_id}"},
             ],
             [
-                {"text": "🎬 T3 Авто-видео", "callback_data": f"tier_t3:{job_id}"},
-                {"text": "🎞 T4 Про-монтаж", "callback_data": f"tier_t4:{job_id}"},
+                {"text": "🎬 T3 Мини-фильм", "callback_data": f"tier_t3:{job_id}"},
+                {"text": "🎭 T4 Диалог", "callback_data": f"tier_t4:{job_id}"},
             ],
             [
-                {"text": "🔥 T5 Google Flow", "callback_data": f"tier_t5:{job_id}"},
+                {"text": "🔥 T5 Флагман", "callback_data": f"tier_t5:{job_id}"},
                 {"text": "🔄 Угол", "callback_data": f"repitch:{job_id}"},
                 {"text": "❌", "callback_data": f"skip:{job_id}"},
             ],
@@ -256,6 +260,79 @@ def send_video_for_approval(
     return _post_with_retry(url, body, content_type, timeout=120, label="sendVideo")
 
 
+def send_photo_for_approval(
+    bot_token: str,
+    chat_id: str,
+    photo_path: Path,
+    job_id: str,
+    brand_slug: str,
+    script: dict[str, Any],
+    qa_info: dict[str, Any],
+) -> dict[str, Any]:
+    """Sends a static T1 / T1.1 PNG preview with compact 6-button controls (no video, no music)."""
+    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+    tier_raw = str(qa_info.get("tier") or "t1").lower()
+    tier_lbl = "T1.1 + Фото" if tier_raw == "t1_1" else "T1 Карточка"
+    url_9x16 = str(qa_info.get("drive_url_9x16") or "")
+    url_4x5 = str(qa_info.get("drive_url_4x5") or "")
+    links: list[str] = []
+    if url_9x16:
+        links.append(f'<a href="{html.escape(url_9x16)}">9:16</a>')
+    if url_4x5:
+        links.append(f'<a href="{html.escape(url_4x5)}">4:5</a>')
+    drive_line = f"\n📁 Оригиналы PNG: {' · '.join(links)}" if links else ""
+    repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
+    repair_line = f"\n🔧 Правки: {html.escape(repair_note)}" if repair_note else ""
+    caption = (
+        f"🖼 <b>[{html.escape(brand_slug)} • {tier_lbl}]</b> {html.escape(str(script.get('title', 'Untitled')))}\n\n"
+        f"{html.escape(tg_caption)}{drive_line}{repair_line}\n\n"
+        f"<code>Статика PNG (9:16 + 4:5) • Job: {html.escape(job_id)}</code>"
+    )
+    if len(caption) > 1000:
+        caption = caption[:997] + "..."
+    reply_markup = {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
+                {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+            ],
+            [
+                {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
+                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+            ],
+            [
+                {"text": "🎛 Правки", "callback_data": f"edit_menu:{job_id}"},
+                {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
+            ],
+        ]
+    }
+    fields = {
+        "chat_id": str(chat_id),
+        "caption": caption,
+        "parse_mode": "HTML",
+        "reply_markup": json.dumps(reply_markup, ensure_ascii=False),
+    }
+    body, content_type = _encode_multipart(fields, "photo", photo_path, "image/png")
+    url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    return _post_with_retry(url, body, content_type, timeout=90, label="sendPhoto")
+
+
+def publish_photo_to_channel(
+    bot_token: str,
+    channel_id: str,
+    photo_path: Path,
+    telegram_caption: str,
+) -> dict[str, Any]:
+    fields = {
+        "chat_id": str(channel_id),
+        "caption": telegram_caption.strip()[:1000],
+    }
+    mime = "image/jpeg" if photo_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+    body, content_type = _encode_multipart(fields, "photo", photo_path, mime)
+    url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    return _post_with_retry(url, body, content_type, timeout=90, label="channel sendPhoto")
+
+
 def send_media_group(
     bot_token: str,
     chat_id: str,
@@ -296,33 +373,40 @@ def send_carousel_for_approval(
     script: dict[str, Any],
     qa_info: dict[str, Any],
 ) -> dict[str, Any]:
-    """Sends T2 carousel album preview + control card with Approve/Skip buttons."""
+    """Sends T2 / T2.1 carousel album preview + compact 6-button control card."""
     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
     send_media_group(bot_token, chat_id, slide_paths, caption=tg_caption)
 
-    drive_url = str(qa_info.get("carousel_drive_url") or "")
-    drive_line = f'\n📁 <a href="{html.escape(drive_url)}">Открыть папку со слайдами на Drive</a>' if drive_url else ""
+    tier_raw = str(qa_info.get("tier") or "t2").lower()
+    tier_lbl = "T2.1 + Фото" if tier_raw == "t2_1" else "T2 Карусель"
+    url_9x16 = str(qa_info.get("drive_url_9x16") or "")
+    url_4x5 = str(qa_info.get("drive_url_4x5") or qa_info.get("carousel_drive_url") or "")
+    links: list[str] = []
+    if url_9x16:
+        links.append(f'<a href="{html.escape(url_9x16)}">9:16 (TikTok)</a>')
+    if url_4x5:
+        links.append(f'<a href="{html.escape(url_4x5)}">4:5 (IG/YT)</a>')
+    drive_line = f"\n📁 Папки на Drive: {' · '.join(links)}" if links else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
     repair_line = f"\n🔧 <b>Правки:</b> {html.escape(repair_note)}" if repair_note else ""
     msg = (
-        f"🎠 <b>Карусель T2 готова</b> ({len(slide_paths)} слайдов)\n"
+        f"🎠 <b>{tier_lbl} готова</b> ({len(slide_paths)} слайдов)\n"
         f"<b>{html.escape(str(script.get('title') or ''))}</b>{drive_line}{repair_line}\n\n"
-        f"<i>При публикации: Telegram-канал (альбом) + TikTok/IG Kit. YouTube пропускается.</i>\n"
+        f"<i>Авто: Telegram (альбом 4:5) + Threads (карусель 4:5). Вручную: TikTok 9:16, IG 4:5, X обложка.</i>\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
-    car_rows = [
+    reply_markup = {
+        "inline_keyboard": [
             [
                 {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
                 {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
                 {"text": "🏛 Разбор агентов", "callback_data": f"ai_review:{job_id}"},
-            ],
-    ]
-    reply_markup = {
-        "inline_keyboard": car_rows + [
-            [
                 {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+            ],
+            [
+                {"text": "🎛 Правки", "callback_data": f"edit_menu:{job_id}"},
                 {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
             ],
         ]
@@ -350,7 +434,7 @@ def send_preview_review_report(
 ) -> dict[str, Any]:
     """Sends an on-demand Russian AI Council review message with a 1-tap AI Auto-Fix button."""
     score = review.get("score", "—")
-    is_carousel = tier.lower() == "t2"
+    is_carousel = tier.lower() in ("t2", "t2_1", "t1", "t1_1")
     if is_carousel:
         n_rev = int(review.get("slides_reviewed") or 0)
         scope_tag = f"все {n_rev} слайдов" if n_rev else "слайды"
@@ -682,44 +766,40 @@ def send_tiktok_publish_kit(
     job_id: str,
     drive_url: str = "",
     is_carousel: bool = False,
+    drive_url_9x16: str = "",
+    drive_url_4x5: str = "",
+    cover_4x5_url: str = "",
+    is_static_card: bool = False,
 ) -> None:
-    """Sends TikTok Publish Kit with clickable Google Drive link, 1-tap copy SEO + 5 hashtags, and music."""
+    """Sends Drive-link-only Publish Kit with 1-tap copy combined Description + Hashtags."""
     seo_text = (script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
     hashtags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or [])
     copy_block = f"{seo_text}\n\n{hashtags}".strip()
 
     music = script.get("tiktok_music") or {}
-    track = music.get("track") or "Спокойный инструментальный фон (под настроение ролика)"
-    mood = music.get("mood") or "спокойный, интеллектуальный"
-    vol = music.get("volume_pct") or "10%"
-
-    if drive_url:
-        label = "📁 Папка со слайдами (скачать для TikTok / IG):" if is_carousel else "📥 Готовое видео (с музыкой 10%):"
-        drive_block = (
-            f"<b>1. {label}</b>\n"
-            f'<a href="{html.escape(drive_url)}">Открыть на Google Drive</a>\n\n'
-        )
-    else:
-        drive_block = ""
-
-    step_desc = "2" if drive_url else "1"
-    step_music = "3" if drive_url else "2"
-    kit_title = "TikTok / IG Carousel Kit" if is_carousel else "TikTok Publish Kit"
-
-    music_block = ""
-    if is_carousel:
-        music_block = (
-            f"\n\n<b>{step_music}. 🎵 Музыка для TikTok:</b>\n"
-            f"• Трек: <code>{html.escape(str(track))}</code>\n"
-            f"• Настроение: {html.escape(str(mood))}\n"
-            f"• Громкость: {html.escape(str(vol))}"
-        )
-
+    mood = music.get("mood") or "спокойный нуар / dark ambient"
+    links_lines: list[str] = []
+    if drive_url_9x16:
+        links_lines.append(f'• <a href="{html.escape(drive_url_9x16)}">📁 Оригинал 9:16 (TikTok / Reels / Stories)</a>')
+    if drive_url_4x5:
+        links_lines.append(f'• <a href="{html.escape(drive_url_4x5)}">📁 Оригинал 4:5 (IG Пост / Карусель / YT Допис)</a>')
+    if cover_4x5_url:
+        links_lines.append(f'• <a href="{html.escape(cover_4x5_url)}">🖼 Обложка 4:5 (для X-треда)</a>')
+    if not links_lines and drive_url:
+        lbl = "📁 Папка со слайдами" if is_carousel else "📁 Мастер-файл на Google Drive"
+        links_lines.append(f'• <a href="{html.escape(drive_url)}">{lbl}</a>')
+    drive_block = ("<b>1. Файлы на Google Drive:</b>\n" + "\n".join(links_lines) + "\n\n") if links_lines else ""
+    kit_title = "Static Card Kit (T1/T1.1)" if is_static_card else ("Carousel Kit (T2/T2.1)" if is_carousel else "TikTok / Reels Publish Kit")
+    step_desc = "2" if drive_block else "1"
+    hint = (
+        f"\n\n<b>3. Рекомендации:</b>\n• TikTok/Reels: добавь трендовый звук ({html.escape(str(mood))}, 15–20%)."
+        if (is_static_card or is_carousel)
+        else ""
+    )
     msg = (
         f"📱 <b>{kit_title}</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
         f"{drive_block}"
-        f"<b>{step_desc}. Описание + хэштеги</b> <i>(нажми на блок, чтобы скопировать)</i>:\n"
-        f"<pre>{html.escape(copy_block)}</pre>"
-        f"{music_block}"
+        f"<b>{step_desc}. Описание + хэштеги</b> <i>(тапни, чтобы скопировать целиком)</i>:\n"
+        f"<pre>{html.escape(copy_block)}</pre>{hint}"
     )
     send_alert(bot_token, chat_id, msg, parse_mode="HTML", disable_web_page_preview=True)

@@ -43,6 +43,7 @@ from core.gdrive import (
     pick_and_download_drive_music,
     sync_brands_from_drive,
     upload_carousel_folder,
+    upload_t1_static_bundle,
     upload_job_bundle,
     upload_file_to_folder,
     upload_single_master,
@@ -51,6 +52,7 @@ from core.render import mix_background_music, render_hybrid_videos, render_t1_ca
 from core.telegram_handoff import (
     send_alert,
     send_carousel_for_approval,
+    send_photo_for_approval,
     send_preview_review_report,
     send_pitch_for_approval,
     format_t5_director_sheet_text,
@@ -58,7 +60,12 @@ from core.telegram_handoff import (
     send_video_for_approval,
 )
 from core.tts import probe_duration, resolve_voice_and_style, synthesize_voiceover, voice_display_label
-from core.visuals import generate_scene_images, regenerate_single_scene
+from core.visuals import (
+    generate_carousel_backdrops,
+    generate_noir_card_backdrop,
+    generate_scene_images,
+    regenerate_single_scene,
+)
 
 
 def _worker_request(method: str, path: str, payload: dict | None = None) -> dict | None:
@@ -370,20 +377,21 @@ def _run_repair_carousel(
     video_meta: dict[str, Any],
     brand: Any,
 ) -> int:
-    """Applies AI QA slide_fixes to a T2 carousel, re-renders all slides, re-reviews, and sends updated preview."""
+    """Handles T2 / T2.1 repairs, T2 <-> T2.1 visual toggle, and noir background regeneration."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     topic = str(job.get("topic") or "")
     voice_name = str(job.get("voice") or "Algenib")
     ai_fix_plan = video_meta.get("ai_fix_plan") or {}
+    repair_action = str(video_meta.get("repair_action") or "").strip().lower()
     slide_fixes = list(ai_fix_plan.get("slide_fixes") or [])
 
     raw_slides = list(script.get("carousel_slides") or [])
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
         if pts:
-            raw_slides = [{"headline": f"#{i}", "body": p} for i, p in enumerate(pts[:5], start=1)]
-    total_slides = len(raw_slides) + 2
+            raw_slides = [{"headline": f"#{i}", "body": p} for i, p in enumerate(pts[:3], start=1)]
+    total_slides = min(3, len(raw_slides)) + 2
 
     applied = 0
     for fx in slide_fixes:
@@ -410,45 +418,91 @@ def _run_repair_carousel(
             applied += 1
         elif sno == total_slides:
             if hl:
+                script["t1_closing"] = hl
                 script["viewer_value"] = hl
             if bd:
                 script["research_basis"] = bd
             applied += 1
-
     if raw_slides:
         script["carousel_slides"] = raw_slides
-    print(f"[pipeline] T2 AI-fix applied {applied} slide updates for job {job_id}", flush=True)
 
-    # Pure matte obsidian editorial style (zero wasted FLUX calls on T2)
-    bg_image = None
+    cur_tier = str(video_meta.get("tier") or "t2").lower()
+    if repair_action == "toggle_visual":
+        next_tier = "t2" if cur_tier == "t2_1" else "t2_1"
+    else:
+        next_tier = "t2_1" if (cur_tier == "t2_1" or repair_action == "regen_bg") else "t2"
 
-    from core.cards import render_t2_carousel
-    slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image, brand_label=brand.display_name)
+    g_token = get_google_access_token()
+    bg_images: list[Path | None] | None = None
+    flux_calls = int(video_meta.get("flux_calls") or 0)
+    if next_tier == "t2_1":
+        saved_bg_folder = str(video_meta.get("bg_folder_id") or "").strip()
+        if repair_action != "regen_bg" and g_token and saved_bg_folder:
+            try:
+                dl = sorted(download_folder_media(g_token, saved_bg_folder, out_dir / "bg_slides"), key=lambda x: x.name)
+                if dl:
+                    bg_images = list(dl)
+            except Exception as exc:
+                print(f"[pipeline] T2.1 saved bg download warning: {exc}", flush=True)
+        if not bg_images:
+            bg_images = generate_carousel_backdrops(script, out_dir / "bg_slides", count=5)
+            flux_calls += sum(1 for x in bg_images if x)
+
+    from core.cards import render_t2_dual
+    bundle = render_t2_dual(script, out_dir / "carousel", bg_images=bg_images, brand_label=brand.display_name, max_body_slides=3)
+    slides_4x5 = bundle["slides_4x5"]
+    slides_9x16 = bundle["slides_9x16"]
+    cover_4x5 = bundle["cover_4x5"]
     script_json_path = out_dir / "script.json"
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
     qa_info = dict(video_meta)
-    qa_info["tier"] = "t2"
-    qa_info["slide_count"] = len(slide_paths)
+    qa_info["tier"] = next_tier
+    qa_info["visual_style"] = "photo" if next_tier == "t2_1" else "pure"
+    qa_info["slide_count"] = len(slides_4x5)
+    qa_info["flux_calls"] = flux_calls
     qa_info["qa_passed"] = True
     qa_info["ai_fix_plan"] = {}
+    qa_info["repair_action"] = ""
     qa_info.pop("preview_review", None)
-    fixed_nums = [f"#{int(fx.get('slide_no') or fx.get('index') or 0)}" for fx in slide_fixes if isinstance(fx, dict) and (fx.get("slide_no") or fx.get("index"))]
-    qa_info["repair_applied_summary"] = f"слайды {', '.join(fixed_nums)}" if fixed_nums else f"обновлено слайдов: {applied}"
+    if repair_action == "toggle_visual":
+        qa_info["repair_applied_summary"] = "переключено в T2.1 (+ фото)" if next_tier == "t2_1" else "переключено в T2 (чистая типографика)"
+    elif repair_action == "regen_bg":
+        qa_info["repair_applied_summary"] = "обновлены фоновые нуар-фото (T2.1)"
+    else:
+        fixed_nums = [f"#{int(fx.get('slide_no') or fx.get('index') or 0)}" for fx in slide_fixes if isinstance(fx, dict) and (fx.get("slide_no") or fx.get("index"))]
+        qa_info["repair_applied_summary"] = f"слайды {', '.join(fixed_nums)}" if fixed_nums else f"пересборка {next_tier.upper()}"
 
-    g_token = get_google_access_token()
     if g_token:
-        up = upload_carousel_folder(g_token, brand.slug, str(script.get("title", "")), job_id, slide_paths, script_json_path)
-        qa_info["carousel_folder_id"] = up["folder_id"]
+        up = upload_carousel_folder(
+            g_token,
+            brand.slug,
+            str(script.get("title", "")),
+            job_id,
+            slides_4x5,
+            script_json_path,
+            slides_9x16=slides_9x16,
+            cover_4x5=cover_4x5,
+            bg_images=bg_images,
+        )
+        qa_info["carousel_folder_id"] = up["folder_4x5_id"]
         qa_info["carousel_drive_url"] = up["folder_url"]
         qa_info["carousel_file_ids"] = up["file_ids"]
+        qa_info["carousel_file_ids_9x16"] = up["file_ids_9x16"]
+        qa_info["drive_url_4x5"] = up["folder_4x5_url"]
+        qa_info["drive_url_9x16"] = up["folder_9x16_url"]
+        qa_info["cover_4x5_id"] = up["cover_4x5_id"]
+        qa_info["cover_4x5_url"] = up["cover_4x5_url"]
+        qa_info["public_urls_4x5"] = up["public_urls_4x5"]
+        if up.get("bg_folder_id"):
+            qa_info["bg_folder_id"] = up["bg_folder_id"]
         qa_info["drive_file_id"] = up["folder_id"]
         qa_info["drive_url"] = up["folder_url"]
-    if slide_paths:
-        thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
+    if slides_4x5:
+        thumb_b64 = _extract_preview_thumb_b64(slides_4x5[0], out_dir)
         if thumb_b64:
             qa_info["preview_thumb_b64"] = thumb_b64
-    resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
+    resp = send_carousel_for_approval(tg_token, tg_chat, slides_4x5, job_id, brand.slug, script, qa_info)
     msg_id = resp.get("result", {}).get("message_id")
     _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
     return 0
@@ -463,12 +517,13 @@ def _run_repair_t1(
     video_meta: dict[str, Any],
     brand: Any,
 ) -> int:
-    """Surgical T1 repair: applies only agents' t1_fixes / music tweaks and re-renders the 9s card."""
+    """Static T1 / T1.1 repair: text fixes, T1 <-> T1.1 toggle, or noir backdrop regeneration (pure dual PNG)."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     topic = str(job.get("topic") or "")
     voice_name = str(job.get("voice") or "Algenib")
     ai_fix_plan = video_meta.get("ai_fix_plan") or {}
+    repair_action = str(video_meta.get("repair_action") or "").strip().lower()
     t1_fx = ai_fix_plan.get("t1_fixes") if isinstance(ai_fix_plan.get("t1_fixes"), dict) else {}
 
     applied_parts: list[str] = []
@@ -483,68 +538,76 @@ def _run_repair_t1(
         script["t1_closing"] = str(t1_fx["t1_closing"]).strip()
         applied_parts.append("финал")
 
-    g_token = get_google_access_token()
-    mood = str(script.get("music_mood") or "dark")
-    prev_track = "" if ai_fix_plan.get("remix_music") else str(video_meta.get("music_track") or "")
-    if ai_fix_plan.get("remix_music"):
-        applied_parts.append("музыка")
-    drive_music_path: Path | None = None
-    if g_token:
-        try:
-            drive_music_path, _ = pick_and_download_drive_music(
-                access_token=g_token,
-                brand_slug=brand.slug,
-                mood=mood,
-                dest_dir=out_dir / "bg_music",
-                preferred_name=prev_track,
-            )
-        except Exception as exc:
-            print(f"[pipeline] T1 repair music warning: {exc}", flush=True)
+    cur_tier = str(video_meta.get("tier") or "t1").lower()
+    if repair_action == "toggle_visual":
+        next_tier = "t1" if cur_tier == "t1_1" else "t1_1"
+        applied_parts.append("T1.1 (+ фото)" if next_tier == "t1_1" else "T1 (без фото)")
+    else:
+        next_tier = "t1_1" if (cur_tier == "t1_1" or repair_action == "regen_bg") else "t1"
 
-    from core.cards import render_t1_editorial_card
-    card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=None, brand_label=brand.display_name)
-    readable_name = make_readable_basename(str(script.get("title", "")), job_id)
-    output_mp4 = out_dir / f"{readable_name}.mp4"
-    output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
+    g_token = get_google_access_token()
+    bg_image: Path | None = None
+    flux_calls = int(video_meta.get("flux_calls") or 0)
+    if next_tier == "t1_1":
+        saved_bg_id = str(video_meta.get("bg_file_id") or "").strip()
+        if repair_action != "regen_bg" and g_token and saved_bg_id:
+            try:
+                bg_image = download_file(g_token, saved_bg_id, out_dir / "bg_noir.jpg")
+            except Exception as exc:
+                print(f"[pipeline] T1.1 saved bg download warning: {exc}", flush=True)
+        if not bg_image:
+            beats = list(script.get("beats") or [])
+            bg_prompt = str(beats[0].get("visual_prompt") or "").strip() if beats else ""
+            if not bg_prompt:
+                bg_prompt = f"Minimalist dark architectural shadow and warm golden light beam evoking {script.get('title', topic)}"
+            bg_image = generate_noir_card_backdrop(bg_prompt, out_dir / "bg_noir.jpg")
+            if bg_image:
+                flux_calls += 1
+            if repair_action == "regen_bg":
+                applied_parts.append("новый нуар-фон")
+
+    from core.cards import render_t1_dual
+    dual = render_t1_dual(script, out_dir / "t1_static", bg_image=bg_image, brand_label=brand.display_name)
+    png_9x16 = dual["9x16"]
+    png_4x5 = dual["4x5"]
     script_json_path = out_dir / "script.json"
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    qa_info, output_clean_mp4, _ = render_t1_card_videos(
-        card_png=card_png,
-        output_music_mp4=output_mp4,
-        output_clean_mp4=output_clean_mp4,
-        repo_root=repo_root,
-        mood=mood,
-        duration=9.0,
-        bg_music_override=drive_music_path,
-    )
-    qa_info["readable_filename"] = output_mp4.name
-    qa_info["music_volume_pct"] = int(video_meta.get("music_volume_pct") or 28)
+    qa_info = dict(video_meta)
+    qa_info["tier"] = next_tier
+    qa_info["visual_style"] = "photo" if next_tier == "t1_1" else "pure"
+    qa_info["is_static_card"] = True
+    qa_info["flux_calls"] = flux_calls
+    qa_info["qa_passed"] = True
     qa_info["ai_fix_plan"] = {}
-    qa_info["repair_applied_summary"] = ", ".join(applied_parts) if applied_parts else "пересборка карточки T1"
+    qa_info["repair_action"] = ""
+    qa_info["repair_applied_summary"] = ", ".join(applied_parts) if applied_parts else f"пересборка {next_tier.upper()}"
+    qa_info.pop("preview_review", None)
+
     if g_token:
-        drive_info = upload_job_bundle(
+        up = upload_t1_static_bundle(
             access_token=g_token,
             brand_slug=brand.slug,
             title=str(script.get("title", "")),
             job_id=job_id,
-            master_mp4=output_mp4,
-            tiktok_clean_mp4=output_clean_mp4,
+            png_9x16=png_9x16,
+            png_4x5=png_4x5,
             script_json=script_json_path,
-            scene_files=[card_png],
+            bg_image=bg_image,
         )
-        qa_info["drive_file_id"] = drive_info["id"]
-        qa_info["drive_url"] = drive_info["webViewLink"]
-        if drive_info.get("tiktok_id"):
-            qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
-        if drive_info.get("tiktok_webViewLink"):
-            qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
-        if drive_info.get("scenes_folder_id"):
-            qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
-    thumb_b64 = _extract_preview_thumb_b64(card_png, out_dir) or _extract_preview_thumb_b64(output_mp4, out_dir)
+        qa_info["drive_file_id"] = up["drive_file_id"]
+        qa_info["drive_url"] = up["drive_url"]
+        qa_info["file_id_9x16"] = up["id_9x16"]
+        qa_info["drive_url_9x16"] = up["url_9x16"]
+        qa_info["file_id_4x5"] = up["id_4x5"]
+        qa_info["drive_url_4x5"] = up["url_4x5"]
+        qa_info["public_url_4x5"] = up["public_url_4x5"]
+        if up.get("bg_file_id"):
+            qa_info["bg_file_id"] = up["bg_file_id"]
+    thumb_b64 = _extract_preview_thumb_b64(png_9x16, out_dir)
     if thumb_b64:
         qa_info["preview_thumb_b64"] = thumb_b64
-    resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
+    resp = send_photo_for_approval(tg_token, tg_chat, png_9x16, job_id, brand.slug, script, qa_info)
     msg_id = resp.get("result", {}).get("message_id")
     _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
     return 0
@@ -565,9 +628,9 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     video_meta = json.loads(job.get("video_meta_json") or "{}")
     brand = load_brand(repo_root, brand_slug)
     tier_lower = str(video_meta.get("tier") or "").lower()
-    if tier_lower == "t2":
+    if tier_lower in ("t2", "t2_1"):
         return _run_repair_carousel(job_id, repo_root, out_dir, job, script, video_meta, brand)
-    if tier_lower == "t1":
+    if tier_lower in ("t1", "t1_1"):
         return _run_repair_t1(job_id, repo_root, out_dir, job, script, video_meta, brand)
 
     g_token = get_google_access_token()
@@ -896,11 +959,18 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
         return 1
 
     media_paths: list[Path] = []
-    is_video = tier != "t2"
+    is_static_t1 = tier in ("t1", "t1_1") and bool(video_meta.get("is_static_card") or video_meta.get("file_id_9x16"))
+    is_video = tier not in ("t2", "t2_1") and not is_static_t1
     review_dir = out_dir / "review_media"
     review_dir.mkdir(parents=True, exist_ok=True)
 
-    if not is_video:
+    if is_static_t1:
+        fid9 = str(video_meta.get("file_id_9x16") or video_meta.get("drive_file_id") or "").strip()
+        if fid9:
+            dest = review_dir / f"{job_id}_card_9x16.png"
+            download_file(g_token, fid9, dest)
+            media_paths = [dest]
+    elif not is_video:
         folder_id = str(video_meta.get("carousel_folder_id") or video_meta.get("drive_file_id") or "").strip()
         file_ids = list(video_meta.get("carousel_file_ids") or [])
         if folder_id:
@@ -1108,7 +1178,7 @@ def main() -> int:
     parser.add_argument(
         "--tier",
         default="t3",
-        choices=("t1", "t2", "t3", "t4", "t5"),
+        choices=("t1", "t1_1", "t2", "t2_1", "t3", "t4", "t5"),
         help="Production tier: t1 (static card 9s), t2 (carousel), t3 (auto-video), t5 (Google Flow)",
     )
     parser.add_argument("--output-dir", default="build", help="Directory for output artifacts")
@@ -1221,102 +1291,131 @@ def main() -> int:
         print(f"[pipeline] T5 Google Flow Kit sent (Job {job_id}).", flush=True)
         return 0
 
-    # TIER T1: 9s static vertical editorial card + music (no voiceover)
-    if tier == "t1":
-        g_token = get_google_access_token() if not args.dry_run else None
-        drive_music_path: Path | None = None
-        bg_image: Path | None = None
-        if not args.dry_run:
-            try:
-                if g_token:
-                    mood = str(script.get("music_mood") or "dark")
-                    drive_music_path, _ = pick_and_download_drive_music(
-                        access_token=g_token,
-                        brand_slug=brand.slug,
-                        mood=mood,
-                        dest_dir=out_dir / "bg_music",
-                    )
-            except Exception as exc:
-                print(f"[pipeline] T1 Drive music warning: {exc}", flush=True)
-            # Pure matte obsidian editorial style (zero AI backdrop clutter)
-            bg_image = None
+    # Check D1 visual_style flag so workflow_dispatch can stay on tier=t1/t2 (skipping faster-whisper install)
+    if tier in ("t1", "t2") and not args.dry_run and raw_job_id:
+        try:
+            job_row_pre = _worker_request("GET", f"/api/jobs/{job_id}")
+            if job_row_pre and job_row_pre.get("video_meta_json"):
+                vm_pre = json.loads(job_row_pre["video_meta_json"] or "{}")
+                if str(vm_pre.get("tier") or "").lower() in ("t1_1", "t2_1"):
+                    tier = str(vm_pre["tier"]).lower()
+                elif str(vm_pre.get("visual_style") or "").lower() == "photo":
+                    tier = "t1_1" if tier == "t1" else "t2_1"
+        except Exception:
+            pass
 
-        from core.cards import render_t1_editorial_card
-        card_png = render_t1_editorial_card(script, out_dir / "t1_card.png", bg_image=bg_image, brand_label=brand.display_name)
-        readable_name = make_readable_basename(str(script.get("title", "")), job_id)
-        output_mp4 = out_dir / f"{readable_name}.mp4"
-        output_clean_mp4 = out_dir / f"{readable_name} [TikTok-NoMusic].mp4"
-        qa_info, output_clean_mp4, _ = render_t1_card_videos(
-            card_png=card_png,
-            output_music_mp4=output_mp4,
-            output_clean_mp4=output_clean_mp4,
-            repo_root=repo_root,
-            mood=str(script.get("music_mood") or "dark"),
-            duration=9.0,
-            bg_music_override=drive_music_path,
-        )
-        qa_info["readable_filename"] = output_mp4.name
-        qa_info["music_volume_pct"] = 28
-        print(f"[pipeline] T1 Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
+    # TIER T1 / T1.1: Pure static dual-aspect PNG card (9:16 + 4:5), NO video, NO music
+    if tier in ("t1", "t1_1"):
+        g_token = get_google_access_token() if not args.dry_run else None
+        bg_image: Path | None = None
+        flux_calls = 0
+        if tier == "t1_1" and not args.dry_run:
+            beats = list(script.get("beats") or [])
+            bg_prompt = str(beats[0].get("visual_prompt") or "").strip() if beats else ""
+            if not bg_prompt:
+                bg_prompt = f"Minimalist dark architectural light and shadow evoking {script.get('title', topic)}"
+            bg_image = generate_noir_card_backdrop(bg_prompt, out_dir / "bg_noir.jpg")
+            if bg_image:
+                flux_calls = 1
+
+        from core.cards import render_t1_dual
+        dual = render_t1_dual(script, out_dir / "t1_static", bg_image=bg_image, brand_label=brand.display_name)
+        png_9x16 = dual["9x16"]
+        png_4x5 = dual["4x5"]
+        qa_info: dict[str, Any] = {
+            "tier": tier,
+            "visual_style": "photo" if tier == "t1_1" else "pure",
+            "is_static_card": True,
+            "width": 1080,
+            "height": 1920,
+            "flux_calls": flux_calls,
+            "qa_passed": True,
+        }
+        print(f"[pipeline] {tier.upper()} static dual PNG rendered (9:16 + 4:5)", flush=True)
 
         if not args.dry_run:
             if g_token:
-                drive_info = upload_job_bundle(
+                up = upload_t1_static_bundle(
                     access_token=g_token,
                     brand_slug=brand.slug,
                     title=str(script.get("title", "")),
                     job_id=job_id,
-                    master_mp4=output_mp4,
-                    tiktok_clean_mp4=output_clean_mp4,
+                    png_9x16=png_9x16,
+                    png_4x5=png_4x5,
                     script_json=script_json_path,
-                    scene_files=[card_png],
+                    bg_image=bg_image,
                 )
-                qa_info["drive_file_id"] = drive_info["id"]
-                qa_info["drive_url"] = drive_info["webViewLink"]
-                if drive_info.get("tiktok_id"):
-                    qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
-                if drive_info.get("tiktok_webViewLink"):
-                    qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
-                if drive_info.get("audio_file_id"):
-                    qa_info["audio_file_id"] = drive_info["audio_file_id"]
-                if drive_info.get("scenes_folder_id"):
-                    qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
-            thumb_b64 = _extract_preview_thumb_b64(card_png, out_dir) or _extract_preview_thumb_b64(output_mp4, out_dir)
+                qa_info["drive_file_id"] = up["drive_file_id"]
+                qa_info["drive_url"] = up["drive_url"]
+                qa_info["file_id_9x16"] = up["id_9x16"]
+                qa_info["drive_url_9x16"] = up["url_9x16"]
+                qa_info["file_id_4x5"] = up["id_4x5"]
+                qa_info["drive_url_4x5"] = up["url_4x5"]
+                qa_info["public_url_4x5"] = up["public_url_4x5"]
+                if up.get("bg_file_id"):
+                    qa_info["bg_file_id"] = up["bg_file_id"]
+            thumb_b64 = _extract_preview_thumb_b64(png_9x16, out_dir)
             if thumb_b64:
                 qa_info["preview_thumb_b64"] = thumb_b64
-            resp = send_video_for_approval(tg_token, tg_chat, output_mp4, job_id, brand.slug, script, qa_info)
+            resp = send_photo_for_approval(tg_token, tg_chat, png_9x16, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
         return 0
 
-    # TIER T2: 5-7 slide Carousel (TG native album + Drive folder for TikTok/IG; skips YouTube)
-    if tier == "t2":
-        bg_image: Path | None = None
-        bg_image = None
+    # TIER T2 / T2.1: 5-slide golden standard Carousel (dual 4:5 + 9:16 + cover_4x5.png)
+    if tier in ("t2", "t2_1"):
+        bg_images: list[Path | None] | None = None
+        flux_calls = 0
+        if tier == "t2_1" and not args.dry_run:
+            bg_images = generate_carousel_backdrops(script, out_dir / "bg_slides", count=5)
+            flux_calls = sum(1 for x in bg_images if x)
 
-        from core.cards import render_t2_carousel
-        slide_paths = render_t2_carousel(script, out_dir / "carousel", bg_image=bg_image, brand_label=brand.display_name)
+        from core.cards import render_t2_dual
+        bundle = render_t2_dual(script, out_dir / "carousel", bg_images=bg_images, brand_label=brand.display_name, max_body_slides=3)
+        slides_4x5 = bundle["slides_4x5"]
+        slides_9x16 = bundle["slides_9x16"]
+        cover_4x5 = bundle["cover_4x5"]
         qa_info = {
-            "tier": "t2",
-            "slide_count": len(slide_paths),
+            "tier": tier,
+            "visual_style": "photo" if tier == "t2_1" else "pure",
+            "slide_count": len(slides_4x5),
+            "flux_calls": flux_calls,
             "qa_passed": True,
         }
-        print(f"[pipeline] T2 Carousel rendered: {len(slide_paths)} slides", flush=True)
+        print(f"[pipeline] {tier.upper()} Carousel rendered: {len(slides_4x5)} slides (4:5 + 9:16)", flush=True)
 
         if not args.dry_run:
             g_token = get_google_access_token()
             if g_token:
-                up = upload_carousel_folder(g_token, brand.slug, str(script.get("title", "")), job_id, slide_paths, script_json_path)
-                qa_info["carousel_folder_id"] = up["folder_id"]
+                up = upload_carousel_folder(
+                    g_token,
+                    brand.slug,
+                    str(script.get("title", "")),
+                    job_id,
+                    slides_4x5,
+                    script_json_path,
+                    slides_9x16=slides_9x16,
+                    cover_4x5=cover_4x5,
+                    bg_images=bg_images,
+                )
+                qa_info["carousel_folder_id"] = up["folder_4x5_id"]
                 qa_info["carousel_drive_url"] = up["folder_url"]
                 qa_info["carousel_file_ids"] = up["file_ids"]
+                qa_info["carousel_file_ids_9x16"] = up["file_ids_9x16"]
+                qa_info["drive_url_4x5"] = up["folder_4x5_url"]
+                qa_info["drive_url_9x16"] = up["folder_9x16_url"]
+                qa_info["cover_4x5_id"] = up["cover_4x5_id"]
+                qa_info["cover_4x5_url"] = up["cover_4x5_url"]
+                qa_info["public_urls_4x5"] = up["public_urls_4x5"]
+                if up.get("bg_folder_id"):
+                    qa_info["bg_folder_id"] = up["bg_folder_id"]
                 qa_info["drive_file_id"] = up["folder_id"]
                 qa_info["drive_url"] = up["folder_url"]
-            if slide_paths:
-                thumb_b64 = _extract_preview_thumb_b64(slide_paths[0], out_dir)
+            if slides_4x5:
+                thumb_b64 = _extract_preview_thumb_b64(slides_4x5[0], out_dir)
                 if thumb_b64:
                     qa_info["preview_thumb_b64"] = thumb_b64
-            resp = send_carousel_for_approval(tg_token, tg_chat, slide_paths, job_id, brand.slug, script, qa_info)
+            resp = send_carousel_for_approval(tg_token, tg_chat, slides_4x5, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
             _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
         return 0

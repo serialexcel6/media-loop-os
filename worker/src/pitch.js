@@ -48,14 +48,18 @@ export function buildPitchKeyboard(jobId) {
     inline_keyboard: [
       [
         { text: "🖼 T1 Карточка", callback_data: `tier_t1:${jobId}` },
+        { text: "🌑 T1.1 + Фото", callback_data: `tier_t1_1:${jobId}` },
+      ],
+      [
         { text: "🎠 T2 Карусель", callback_data: `tier_t2:${jobId}` },
+        { text: "🌌 T2.1 + Фото", callback_data: `tier_t2_1:${jobId}` },
       ],
       [
-        { text: "🎬 T3 Авто-видео", callback_data: `tier_t3:${jobId}` },
-        { text: "🎞 T4 Про-монтаж", callback_data: `tier_t4:${jobId}` },
+        { text: "🎬 T3 Мини-фильм", callback_data: `tier_t3:${jobId}` },
+        { text: "🎭 T4 Диалог", callback_data: `tier_t4:${jobId}` },
       ],
       [
-        { text: "🔥 T5 Google Flow", callback_data: `tier_t5:${jobId}` },
+        { text: "🔥 T5 Флагман", callback_data: `tier_t5:${jobId}` },
         { text: "💡 В идеи", callback_data: `save_idea:${jobId}` },
       ],
       [
@@ -379,41 +383,72 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   }
 
   if (action === "edit_menu" || action === "edit_back") {
+    const existingJob = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(jobId).first().catch(() => null);
+    let meta = {};
+    try { if (existingJob?.video_meta_json) meta = JSON.parse(existingJob.video_meta_json); } catch {}
+    const tier = String(meta.tier || "t3").toLowerCase();
+    const isStatic = tier === "t1" || tier === "t1_1";
+    const isCarousel = tier === "t2" || tier === "t2_1";
+    const hasPhoto = tier === "t1_1" || tier === "t2_1";
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: action === "edit_menu" ? "🎛 Правки и звук" : "◀️ Основное меню",
+      text: action === "edit_menu" ? "🎛 Правки" : "◀️ Основное меню",
     });
-    const kb =
-      action === "edit_menu"
-        ? [
-            [
-              { text: "🎵 Сменить трек", callback_data: `remix_music:${jobId}` },
-              { text: "🔉 −2%", callback_data: `vol_down:${jobId}` },
-              { text: "🔊 +2%", callback_data: `vol_up:${jobId}` },
-            ],
-            [
-              { text: "🛠 Пересобрать", callback_data: `repair:${jobId}` },
-              { text: "✏️ Команды", callback_data: `repair_help:${jobId}` },
-            ],
-            [
-              { text: "🔄 Перегенерировать", callback_data: `regen:${jobId}` },
-              { text: "◀️ Назад", callback_data: `edit_back:${jobId}` },
-            ],
-          ]
-        : [
-            [
-              { text: "✅ Опубликовать", callback_data: `approve:${jobId}` },
-              { text: "📅 В календарь", callback_data: `vault_sched_menu:${jobId}` },
-            ],
-            [
-              { text: "🏛 Разбор агентов", callback_data: `ai_review:${jobId}` },
-              { text: "📦 В хранилище", callback_data: `vault:${jobId}` },
-            ],
-            [
-              { text: "🎛 Правки / Звук", callback_data: `edit_menu:${jobId}` },
-              { text: "❌ Пропустить", callback_data: `skip:${jobId}` },
-            ],
-          ];
+    let kb;
+    if (action === "edit_menu") {
+      if (isStatic || isCarousel) {
+        const toggleLbl = isStatic
+          ? (hasPhoto ? "⬛ В T1 (без фото)" : "🌑 В T1.1 (+ фото)")
+          : (hasPhoto ? "⬛ В T2 (без фото)" : "🌌 В T2.1 (+ фото)");
+        const row1 = [{ text: toggleLbl, callback_data: `toggle_visual:${jobId}` }];
+        if (hasPhoto) {
+          row1.push({ text: isStatic ? "🖼 Новый фон" : "🖼 Новые фоны", callback_data: `regen_bg:${jobId}` });
+        }
+        kb = [
+          row1,
+          [
+            { text: "📐 Ссылки 9:16 и 4:5", callback_data: `show_ratios:${jobId}` },
+            { text: "🛠 Пересобрать", callback_data: `repair:${jobId}` },
+          ],
+          [
+            { text: "🔄 Перегенерировать", callback_data: `regen:${jobId}` },
+            { text: "◀️ Назад", callback_data: `edit_back:${jobId}` },
+          ],
+        ];
+      } else {
+        kb = [
+          [
+            { text: "🎵 Сменить трек", callback_data: `remix_music:${jobId}` },
+            { text: "🔉 −2%", callback_data: `vol_down:${jobId}` },
+            { text: "🔊 +2%", callback_data: `vol_up:${jobId}` },
+          ],
+          [
+            { text: "🛠 Пересобрать", callback_data: `repair:${jobId}` },
+            { text: "✏️ Команды", callback_data: `repair_help:${jobId}` },
+          ],
+          [
+            { text: "🔄 Перегенерировать", callback_data: `regen:${jobId}` },
+            { text: "◀️ Назад", callback_data: `edit_back:${jobId}` },
+          ],
+        ];
+      }
+    } else {
+      const editBtnText = (isStatic || isCarousel) ? "🎛 Правки" : "🎛 Правки / Звук";
+      kb = [
+        [
+          { text: "✅ Опубликовать", callback_data: `approve:${jobId}` },
+          { text: "📅 В календарь", callback_data: `vault_sched_menu:${jobId}` },
+        ],
+        [
+          { text: "🏛 Разбор агентов", callback_data: `ai_review:${jobId}` },
+          { text: "📦 В хранилище", callback_data: `vault:${jobId}` },
+        ],
+        [
+          { text: editBtnText, callback_data: `edit_menu:${jobId}` },
+          { text: "❌ Пропустить", callback_data: `skip:${jobId}` },
+        ],
+      ];
+    }
     if (cb?.message?.message_id) {
       await tgApi(token, "editMessageReplyMarkup", {
         chat_id: chatId,
@@ -421,6 +456,56 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
         reply_markup: { inline_keyboard: kb },
       });
     }
+    return true;
+  }
+
+  if (action === "show_ratios") {
+    const existingJob = await env.DB.prepare(`SELECT video_meta_json, topic FROM jobs WHERE job_id = ?`).bind(jobId).first().catch(() => null);
+    let meta = {};
+    try { if (existingJob?.video_meta_json) meta = JSON.parse(existingJob.video_meta_json); } catch {}
+    const u9 = String(meta.drive_url_9x16 || "");
+    const u4 = String(meta.drive_url_4x5 || meta.drive_url || "");
+    const uc = String(meta.cover_4x5_url || "");
+    const lines = [`📐 <b>Оригиналы на Google Drive</b> (<code>${escapeHtml(jobId)}</code>)`];
+    if (u9) lines.push(`• <a href="${escapeHtml(u9)}">9:16 (TikTok / Reels / Stories)</a>`);
+    if (u4) lines.push(`• <a href="${escapeHtml(u4)}">4:5 (IG Пост / Карусель / YT Дописи)</a>`);
+    if (uc) lines.push(`• <a href="${escapeHtml(uc)}">Обложка 4:5 (X-тред)</a>`);
+    if (lines.length === 1) lines.push("Ссылки ещё не сохранены — пересобери карточку.");
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📐 Ссылки на Drive" });
+    await tgApi(token, "sendMessage", { chat_id: chatId, text: lines.join("\n"), parse_mode: "HTML", disable_web_page_preview: true });
+    return true;
+  }
+
+  if (action === "toggle_visual" || action === "regen_bg") {
+    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if (!existingJob) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      return true;
+    }
+    let meta = {};
+    try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
+    meta.repair_action = action;
+    await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
+      .bind(JSON.stringify(meta), nowIso(), jobId).run();
+    const rawTier = String(meta.tier || "t1").toLowerCase();
+    const dispatchTier = rawTier.startsWith("t2") ? "t2" : "t1";
+    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
+      brand: existingJob.brand_slug || activeBrand,
+      topic: existingJob.topic || action,
+      voice: existingJob.voice || env.DEFAULT_VOICE || "Algenib",
+      job_id: jobId,
+      mode: "repair",
+      tier: dispatchTier,
+    });
+    const toast = action === "toggle_visual" ? "🔄 Переключаю стиль..." : "🖼 Генерирую новый фон...";
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: dispatch.ok ? toast : "⚠️ Ошибка" });
+    await sendText(
+      token,
+      chatId,
+      dispatch.ok
+        ? `${toast} (Job: ${jobId}, 9:16 + 4:5 обновятся через ~15–25 сек).`
+        : `⚠️ Не удалось запустить правку: ${dispatch.error}`
+    );
     return true;
   }
 
@@ -625,15 +710,35 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     tier_t1: {
       mode: "render",
       tier: "t1",
-      toast: "🖼 Запускаю T1 Карточку!",
-      msg: `🖼 Питч утверждён (T1 Карточка 8–10с + музыка, Job: ${jobId}) — собираю превью...`,
+      visualStyle: "pure",
+      toast: "🖼 Запускаю T1 (PNG 9:16 + 4:5)!",
+      msg: `🖼 Питч утверждён (T1 чистая статика PNG 9:16 + 4:5, Job: ${jobId}) — собираю превью (~15 сек)...`,
+      clearButtons: true,
+    },
+    tier_t1_1: {
+      mode: "render",
+      tier: "t1",
+      logicalTier: "t1_1",
+      visualStyle: "photo",
+      toast: "🌑 Запускаю T1.1 (+ нуар-фото)!",
+      msg: `🌑 Питч утверждён (T1.1 статика с нуар-фото 9:16 + 4:5, Job: ${jobId}) — собираю превью (~20 сек)...`,
       clearButtons: true,
     },
     tier_t2: {
       mode: "render",
       tier: "t2",
-      toast: "🎠 Запускаю T2 Карусель!",
-      msg: `🎠 Питч утверждён (T2 Карусель 5–7 слайдов, Job: ${jobId}) — рисую слайды...`,
+      visualStyle: "pure",
+      toast: "🎠 Запускаю T2 Карусель (5 сл.)!",
+      msg: `🎠 Питч утверждён (T2 Карусель 5 слайдов 9:16 + 4:5, Job: ${jobId}) — рисую слайды...`,
+      clearButtons: true,
+    },
+    tier_t2_1: {
+      mode: "render",
+      tier: "t2",
+      logicalTier: "t2_1",
+      visualStyle: "photo",
+      toast: "🌌 Запускаю T2.1 Карусель (+ фото)!",
+      msg: `🌌 Питч утверждён (T2.1 визуальная карусель 5 слайдов 9:16 + 4:5, Job: ${jobId}) — генерирую нуар-фоны и слайды...`,
       clearButtons: true,
     },
     tier_t3: {
@@ -687,10 +792,12 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const topic = existingJob?.topic || "render";
     const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
 
-    if (action === "remix_music" && existingJob) {
+    if ((action === "remix_music" || cfg.visualStyle || cfg.logicalTier) && existingJob) {
       let meta = {};
       try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
-      meta.keep_same_track = false;
+      if (action === "remix_music") meta.keep_same_track = false;
+      if (cfg.visualStyle) meta.visual_style = cfg.visualStyle;
+      if (cfg.logicalTier) meta.tier = cfg.logicalTier;
       await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
         .bind(JSON.stringify(meta), nowIso(), jobId).run();
     }
@@ -799,9 +906,11 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
         reply_markup: { inline_keyboard: [] },
       });
       const destText =
-        tier === "t2"
-          ? "Telegram-канал (альбом) + TikTok/IG Carousel Kit (YouTube пропущен)"
-          : "Telegram-канал, YouTube Shorts и TikTok Publish Kit";
+        (tier === "t2" || tier === "t2_1")
+          ? "Telegram (альбом 4:5) + Threads (карусель 4:5) + Drive Kit (9:16/4:5)"
+          : (tier === "t1" || tier === "t1_1")
+            ? "Telegram (фото 4:5) + Threads (фото 4:5) + Drive Kit (9:16/4:5)"
+            : "Telegram-канал, YouTube Shorts и TikTok Publish Kit";
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
         text: `🚀 Запустил публикацию (Job: ${jobId}) → ${destText}...`,

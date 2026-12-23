@@ -69,4 +69,11 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(repSrc.includes("sys_open:tiktok"));
   assert.ok(repSrc.includes("sys_open:tg_channel_help"));
   assert.ok(repSrc.includes("/auth/threads/start"));
+  assert.ok(pitchSrc.includes("tier_t1_1"));
+  assert.ok(pitchSrc.includes("tier_t2_1"));
+  assert.ok(pitchSrc.includes("toggle_visual"));
+  const thSrc = fs.readFileSync(new URL("../src/threads.js", import.meta.url), "utf8");
+  assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
+  assert.ok(thSrc.includes('media_type: "IMAGE"'));
+  assert.ok(idxSrc.includes("/api/threads/publish"));
 });

@@ -46,7 +46,49 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v5.9.3" in line for line in lines))
+        self.assertTrue(any("v6.0.0" in line for line in lines))
+
+    def test_v600_dual_png_and_organic_noir_blending(self):
+        import tempfile
+        from PIL import Image
+        from core.cards import render_t1_dual, render_t2_dual
+        sample_script = {
+            "title": "4 фрази проти тихого тиску",
+            "pitch_summary": "Коли співрозмовник маскує докір під жарт.",
+            "hook": "Тобі здалося, я просто пожартував — як відповісти спокійно?",
+            "key_points": [
+                "Поверни **сенс фрази** без виправдань і крику.",
+                "Витримай **коротку паузу** перед відповіддю.",
+                "Зафіксуй **особисту межу** одним реченням.",
+            ],
+            "t1_closing": "А яка фраза **найчастіше вибиває** тебе з рівноваги?",
+            "research_basis": "Дослідження деескалації у міжособистісних конфліктах.",
+            "carousel_slides": [
+                {"headline": "Я просто пожартував", "body": "Запитай спокійно: **у чому саме жарт?** Тиск зникає миттєво."},
+                {"headline": "Ти занадто чутливий", "body": "Відповідь: **я чітко бачу різницю** між гумором і неповагою."},
+                {"headline": "Я ж як краще", "body": "Відповідь: **дякую, але це рішення** я ухвалю самостійно."},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            bg = td_p / "test_noir.jpg"
+            Image.new("RGB", (768, 1024), (90, 82, 74)).save(bg, format="JPEG")
+            t1 = render_t1_dual(sample_script, td_p / "t1", bg_image=None, brand_label="UA.DARKMIND")
+            t1_1 = render_t1_dual(sample_script, td_p / "t1_1", bg_image=bg, brand_label="UA.DARKMIND")
+            self.assertEqual(Image.open(t1["9x16"]).size, (1080, 1920))
+            self.assertEqual(Image.open(t1["4x5"]).size, (1080, 1350))
+            self.assertEqual(Image.open(t1_1["9x16"]).size, (1080, 1920))
+            self.assertEqual(Image.open(t1_1["4x5"]).size, (1080, 1350))
+            # Top edge of T1.1 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
+            self.assertEqual(Image.open(t1_1["9x16"]).getpixel((540, 10)), (14, 15, 17))
+            t2 = render_t2_dual(sample_script, td_p / "t2", bg_images=None, brand_label="UA.DARKMIND")
+            t2_1 = render_t2_dual(sample_script, td_p / "t2_1", bg_images=[bg] * 5, brand_label="UA.DARKMIND")
+            self.assertEqual(len(t2["slides_4x5"]), 5)
+            self.assertEqual(len(t2["slides_9x16"]), 5)
+            self.assertTrue(t2["cover_4x5"].is_file())
+            self.assertEqual(len(t2_1["slides_4x5"]), 5)
+            self.assertEqual(Image.open(t2_1["slides_4x5"][0]).size, (1080, 1350))
+            self.assertEqual(Image.open(t2_1["slides_9x16"][0]).size, (1080, 1920))
 
     def test_v592_ux_and_security_invariants(self):
         repo_root = Path(__file__).resolve().parent.parent

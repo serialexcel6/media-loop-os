@@ -68,7 +68,7 @@ import {
 } from "./competitors.js";
 import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
 import { syncInstagramAnalytics } from "./instagram.js";
-import { handleThreadsOAuthCallback, handleThreadsOAuthStart, syncThreadsAnalytics } from "./threads.js";
+import { handleThreadsOAuthCallback, handleThreadsOAuthStart, publishThreadsPost, syncThreadsAnalytics } from "./threads.js";
 import { syncXAnalytics } from "./x.js";
 import {
   getTopAnalyticsVideos,
@@ -101,7 +101,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "5.9.3";
+const OS_VERSION = "6.0.0";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -958,6 +958,24 @@ export default {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const tgMode = await getPlatformPublishMode(env, "telegram");
       return Response.json({ ok: true, telegram_mode: tgMode });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/settings/threads_mode") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const thMode = await getPlatformPublishMode(env, "threads");
+      return Response.json({ ok: true, threads_mode: thMode });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/threads/publish") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => ({}));
+      const brand = String(body.brand_slug || (await getActiveBrand(env))).trim();
+      const res = await publishThreadsPost(env, brand, {
+        text: String(body.text || ""),
+        imageUrl: String(body.image_url || ""),
+        imageUrls: Array.isArray(body.image_urls) ? body.image_urls : [],
+      });
+      return Response.json(res, { status: res.ok ? 200 : 400 });
     }
 
     if (request.method === "GET" && url.pathname === "/api/backup/export") {
