@@ -28,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from core.analytics import _fix_mojibake
 from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
 
@@ -453,13 +454,13 @@ def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
             else: buckets["65s+"].append(views)
         enriched.append({
             "platform": v.get("platform"),
-            "title": str(v.get("title") or "")[:65],
+            "title": _fix_mojibake(str(v.get("title") or ""))[:65],
             "views": int(v.get("views") or 0),
             "duration_sec": int(dur) if dur else None,
             "avg_pct_viewed": pct_viewed,
             "full_watch_rate": v.get("full_watch_rate"),
-            "save_rate_pct": round((saves / views) * 100, 2),
-            "share_rate_pct": round((shares / views) * 100, 2),
+            "save_rate_pct": round((saves / views) * 100, 2) if saves > 0 else None,
+            "share_rate_pct": round((shares / views) * 100, 2) if shares > 0 else None,
             "engagement_velocity": eng_vel,
         })
     bucket_avg = {k: int(sum(vals) / len(vals)) for k, vals in buckets.items() if vals}
@@ -613,8 +614,28 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             "pillars": profile.get("content_pillars", []),
             "tone": profile.get("tone", ""),
         },
-        "top_videos": [{k: v.get(k) for k in ("platform", "title", "views", "likes", "saves", "avg_watch_sec", "full_watch_rate")} for v in top_videos],
-        "low_videos": [{k: v.get(k) for k in ("platform", "title", "views", "likes", "avg_watch_sec")} for v in low_videos],
+        "top_videos": [
+            {
+                "platform": v.get("platform"),
+                "title": _fix_mojibake(str(v.get("title") or "")),
+                "views": v.get("views"),
+                "likes": v.get("likes"),
+                "saves": v.get("saves") if int(v.get("saves") or 0) > 0 else "N/A",
+                "avg_watch_sec": v.get("avg_watch_sec"),
+                "full_watch_rate": v.get("full_watch_rate"),
+            }
+            for v in top_videos
+        ],
+        "low_videos": [
+            {
+                "platform": v.get("platform"),
+                "title": _fix_mojibake(str(v.get("title") or "")),
+                "views": v.get("views"),
+                "likes": v.get("likes"),
+                "avg_watch_sec": v.get("avg_watch_sec"),
+            }
+            for v in low_videos
+        ],
         "recent_14d_top_hooks": recent_14d_top_hooks,
         "recent_14d_worst_hooks": recent_14d_worst_hooks,
         "audience": audience,
@@ -666,7 +687,7 @@ LIVE DATA & TOOL OUTPUTS:
 
 HARD RULES:
 - NEVER fabricate technical code bugs, broken databases, or imaginary deduplicators — focus strictly on content, hooks, retention, and audience strategy.
-- NEVER override the brand's canonical T1-T5 duration/format grid (T1=card/9s, T2=carousel, T3=20-25s, T4=36-46s, T5=flagship 1x/2wk).
+- NEVER override the brand's canonical T0-T5 matrix (T0=text/stories, T1.1=pure static PNG 8s/photo, T1.2=static PNG+noir photo, T2.1=5-slide pure carousel, T2.2=5-slide carousel+noir photo, T3=20-25s solo mini-film, T4=30-40s 2-voice dialogue, T5=50-90s flagship 1x/2wk).
 
 Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's language):
 {{
@@ -812,6 +833,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
                 md_path = Path(tmpdir) / f"council_debate_{today}.md"
                 md_path.write_text("\n".join(md_lines), encoding="utf-8")
                 upsert_file_in_folder(g_token, md_path, tree["analytics_root"], md_path.name, "text/markdown")
+                upsert_file_in_folder(g_token, md_path, tree["analytics_root"], "LIVE_Council.md", "text/markdown")
         except Exception as exc:
             print(f"[council] Drive save warning: {exc}", flush=True)
 
@@ -1069,7 +1091,7 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
 КОНТЕКСТ БРЕНДА:
 - Ниша: {profile.get('niche', '')}
 - Столпы: {json.dumps(profile.get('content_pillars') or [], ensure_ascii=False)}
-- Форматы: T1 (9с статичная карточка с музыкой), T2 (карусель 5–7 слайдов), T3 (20–25с быстрый инсайт), T4 (36–46с глубокий разбор), T5 (флагман).
+- Форматы: T1.1 (чистая статичная PNG-карточка 9:16/4:5), T1.2 (карточка + нуар-фото), T2.1 (карусель 5 слайдов), T2.2 (карусель 5 слайдов + нуар-фото), T3 (20–25с соло мини-фильм), T4 (30–40с двухголосый диалог), T5 (50–90с флагман 1×/2 нед).
 
 ПРАВИЛА ОТВЕТА:
 - Все комментарии агентов — СТРОГО на чистом русском языке (БЕЗ английских слов вроде 'sabotages' и БЕЗ повтора имени агента в начале строки).

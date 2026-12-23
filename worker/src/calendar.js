@@ -1444,6 +1444,138 @@ Return ONLY valid JSON (no markdown fences, no commentary):
   };
 }
 
+export async function computeTierPerformance(env, brandSlug) {
+  await ensureCalendarTables(env);
+  const norm = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, "")
+      .slice(0, 28);
+
+  const [vidRows, jobRows, slotRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT platform, title, views, likes, comments, avg_watch_sec, full_watch_rate
+       FROM analytics_videos WHERE brand_slug = ? ORDER BY updated_at DESC LIMIT 200`
+    ).bind(brandSlug).all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      `SELECT job_id, topic, script_json, video_meta_json FROM jobs WHERE brand_slug = ? ORDER BY created_at DESC LIMIT 200`
+    ).bind(brandSlug).all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      `SELECT platform, title, target_tier, job_id FROM calendar_slots
+       WHERE brand_slug = ? AND target_tier != '' AND title != '' ORDER BY updated_at DESC LIMIT 250`
+    ).bind(brandSlug).all().catch(() => ({ results: [] })),
+  ]);
+
+  const titleToTier = new Map();
+  for (const j of jobRows?.results || []) {
+    let tier = "";
+    try {
+      const m = JSON.parse(j.video_meta_json || "{}");
+      if (m?.tier) tier = String(m.tier).toLowerCase();
+    } catch {}
+    if (!tier) continue;
+    const keys = [norm(j.topic)];
+    try {
+      const sj = JSON.parse(j.script_json || "{}");
+      if (sj?.title) keys.push(norm(sj.title));
+    } catch {}
+    for (const k of keys) {
+      if (k && !titleToTier.has(k)) titleToTier.set(k, tier);
+    }
+  }
+  for (const sl of slotRows?.results || []) {
+    const k = norm(sl.title);
+    const t = String(sl.target_tier || "").toLowerCase();
+    if (k && t && !titleToTier.has(k)) titleToTier.set(k, t);
+  }
+
+  const buckets = new Map();
+  let matched = 0;
+  for (const v of vidRows?.results || []) {
+    const plat = String(v.platform || "").toLowerCase();
+    if (!["youtube", "tiktok", "instagram"].includes(plat)) continue;
+    const k = norm(v.title);
+    let tier = titleToTier.get(k) || "";
+    if (!tier && k.length >= 12) {
+      for (const [tk, tv] of titleToTier.entries()) {
+        if (tk.length >= 12 && (tk.includes(k.slice(0, 14)) || k.includes(tk.slice(0, 14)))) {
+          tier = tv;
+          break;
+        }
+      }
+    }
+    if (!tier) continue;
+    matched += 1;
+    const bKey = `${plat}|${tier}`;
+    if (!buckets.has(bKey)) buckets.set(bKey, { platform: plat, tier, views: [], watchPcts: [] });
+    const b = buckets.get(bKey);
+    b.views.push(Number(v.views || 0));
+    if (Number(v.full_watch_rate || 0) > 0) b.watchPcts.push(Number(v.full_watch_rate));
+  }
+
+  const median = (arr) => {
+    if (!arr.length) return 0;
+    const s = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+  };
+
+  const stats = [];
+  for (const b of buckets.values()) {
+    const med = median(b.views);
+    const avg = Math.round(b.views.reduce((a, c) => a + c, 0) / b.views.length);
+    const avgWatch = b.watchPcts.length
+      ? Math.round((b.watchPcts.reduce((a, c) => a + c, 0) / b.watchPcts.length) * 10) / 10
+      : null;
+    stats.push({ platform: b.platform, tier: b.tier, n: b.views.length, medianViews: med, avgViews: avg, avgWatch });
+  }
+  stats.sort((a, b) => a.platform.localeCompare(b.platform) || b.medianViews - a.medianViews);
+
+  // Pairwise A/B comparisons with >= 3 samples per side and >= 20% median lift
+  const pairs = [
+    ["t1", "t1_1"],
+    ["t2", "t2_1"],
+    ["t3", "t4"],
+  ];
+  const recommendations = [];
+  for (const plat of ["tiktok", "instagram", "youtube"]) {
+    for (const [a, b] of pairs) {
+      const sa = stats.find((x) => x.platform === plat && x.tier === a);
+      const sb = stats.find((x) => x.platform === plat && x.tier === b);
+      if (!sa || !sb || sa.n < 3 || sb.n < 3) continue;
+      if (sa.medianViews > 0 && sb.medianViews >= sa.medianViews * 1.2) {
+        const mult = Math.round((sb.medianViews / sa.medianViews) * 10) / 10;
+        recommendations.push({ platform: plat, fromTier: a, toTier: b, lift: mult, winnerMedian: sb.medianViews, loserMedian: sa.medianViews });
+      } else if (sb.medianViews > 0 && sa.medianViews >= sb.medianViews * 1.2) {
+        const mult = Math.round((sa.medianViews / sb.medianViews) * 10) / 10;
+        recommendations.push({ platform: plat, fromTier: b, toTier: a, lift: mult, winnerMedian: sa.medianViews, loserMedian: sb.medianViews });
+      }
+    }
+  }
+
+  return { totalTracked: (vidRows?.results || []).length, matched, stats, recommendations };
+}
+
+export async function applyTierRecommendations(env, brandSlug, recs) {
+  const tpl = await getCalendarTemplate(env, brandSlug);
+  const applied = [];
+  for (const r of recs || []) {
+    const slot = tpl.find((x) => x.enabled && x.platform === r.platform && String(x.tier || "").toLowerCase() === r.fromTier);
+    if (slot) {
+      slot.tier = r.toTier;
+      applied.push(r);
+    }
+  }
+  if (applied.length > 0) {
+    await saveCalendarTemplate(env, brandSlug, tpl);
+    await env.DB.prepare(
+      `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template' AND scheduled_utc >= ?`
+    ).bind(brandSlug, new Date().toISOString()).run().catch(() => {});
+    await syncCalendarWindow(env, brandSlug, { force: true, skipLegacyMigrate: true });
+  }
+  return applied;
+}
+
 export async function repackUnpublishedCalendar(env, brandSlug) {
   await ensureCalendarTables(env);
   const now = new Date();
@@ -1682,7 +1814,10 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         lines.push(`<b>${DOW_LABELS[d]} (${enabledCnt}/${dayItems.length}):</b> ${summary || "<i>выкл.</i>"}`);
       }
       text = lines.join("\n");
-      kb.push([{ text: "🧠 Авто-время (из аналитики)", callback_data: "cal_autotime:preview" }]);
+      kb.push([
+        { text: "🧠 Авто-время", callback_data: "cal_autotime:preview" },
+        { text: "📊 Тиры (аналитика)", callback_data: "cal_tierstats:preview" },
+      ]);
       kb.push([{ text: "♻️ Переразложить невышедшее", callback_data: "cal_repack:preview" }]);
       const dayBtn = (d) => {
         const on = tpl.filter((x) => x.dow === d && x.enabled).length;
@@ -2275,6 +2410,63 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_open") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     await sendSlotCard(env, chatId, arg, msgId);
+    return true;
+  }
+
+  if (action === "cal_tierstats") {
+    const data = await computeTierPerformance(env, brandSlug);
+    if (arg === "apply") {
+      const applied = await applyTierRecommendations(env, brandSlug, data.recommendations);
+      await tgApi(token, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: applied.length ? `✅ Обновлено слотов: ${applied.length}` : "Нет рекомендаций для применения",
+      });
+      if (applied.length) {
+        const desc = applied.map((r) => `• ${PLATFORMS[r.platform]?.short || r.platform}: <b>${prettyTier(r.fromTier)} → ${prettyTier(r.toTier)}</b> (×${r.lift})`).join("\n");
+        await tgApi(token, "sendMessage", {
+          chat_id: chatId,
+          text: `✅ <b>Пропорция тиров обновлена по аналитике!</b>\n\n${desc}\n\nБудущие пустые слоты пересобраны.`,
+          parse_mode: "HTML",
+          reply_markup: { inline_keyboard: [[{ text: "📆 Открыть 7 дней", callback_data: "cal_view:week" }]] },
+        });
+      }
+      return true;
+    }
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    const lines = [
+      "📊 <b>Аналитика тиров (T1.1 – T5)</b>",
+      `<i>Сопоставлено роликов с тирами: ${data.matched} из ${data.totalTracked}</i>`,
+      "",
+    ];
+    if (!data.stats.length) {
+      lines.push("Пока нет накопленной статистики по новым тирам. Как только наберётся по ≥3 выхода в паре (например T1.1 vs T1.2 или T3 vs T4), здесь появятся медианы просмотров и советы по перестройке сетки.");
+    } else {
+      for (const plat of ["tiktok", "instagram", "youtube"]) {
+        const pRows = data.stats.filter((x) => x.platform === plat);
+        if (!pRows.length) continue;
+        const pMeta = PLATFORMS[plat] || { icon: "📌", name: plat };
+        lines.push(`<b>${pMeta.icon} ${pMeta.name}</b>`);
+        for (const r of pRows) {
+          const wNote = r.avgWatch ? ` · досмотр ${r.avgWatch}%` : "";
+          lines.push(`• <b>${prettyTier(r.tier)}</b> (n=${r.n}): медиана <b>${r.medianViews}</b> просм.${wNote}`);
+        }
+        lines.push("");
+      }
+    }
+    const kb = [];
+    if (data.recommendations.length) {
+      lines.push("💡 <b>Рекомендации по сетке (≥3 ролика и отрыв ≥20%):</b>");
+      for (const rec of data.recommendations) {
+        lines.push(`• ${PLATFORMS[rec.platform]?.short || rec.platform}: <b>${prettyTier(rec.toTier)}</b> даёт <b>×${rec.lift}</b> к ${prettyTier(rec.fromTier)} (${rec.winnerMedian} vs ${rec.loserMedian}) → заменить 1 слот?`);
+      }
+      kb.push([{ text: "✅ Применить рекомендации к сетке", callback_data: "cal_tierstats:apply" }]);
+    } else {
+      lines.push("<i>Для авто-замены слота нужно ≥3 публикации каждого сравниваемого тира на площадке и отрыв медианы ≥20%.</i>");
+    }
+    kb.push([{ text: "◀️ К сетке", callback_data: "cal_view:grid" }]);
+    const payload = { chat_id: chatId, text: lines.join("\n"), parse_mode: "HTML", reply_markup: { inline_keyboard: kb } };
+    if (msgId) await tgApi(token, "editMessageText", { ...payload, message_id: msgId });
+    else await tgApi(token, "sendMessage", payload);
     return true;
   }
 

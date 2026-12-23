@@ -76,7 +76,9 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.3.0"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.3.1"'));
+  assert.ok(calSrc.includes("export async function computeTierPerformance"));
+  assert.ok(calSrc.includes('callback_data: "cal_tierstats:preview"'));
   assert.ok(calSrc.includes("export function prettyTier"));
   assert.ok(calSrc.includes('id: "mon_tt_st"') && calSrc.includes('id: "tue_ig_st"'));
   assert.ok(pitchSrc.includes("T1.1 Карточка") && pitchSrc.includes("T1.2 + Фото") && pitchSrc.includes("T2.1 Карусель") && pitchSrc.includes("T2.2 + Фото"));
