@@ -84,12 +84,18 @@ def fetch_youtube_channel_videos(access_token: str, max_results: int = 30) -> tu
         .get("relatedPlaylists", {})
         .get("uploads", "")
     )
+    ch_title = str(channel.get("snippet", {}).get("title", ""))
+    ch_views = int(ch_stats.get("viewCount", 0) or 0)
+    ch_videos = int(ch_stats.get("videoCount", 0) or 0)
     channel_summary = {
         "channel_id": str(channel.get("id", "")),
-        "channel_title": str(channel.get("snippet", {}).get("title", "")),
+        "title": ch_title,
+        "channel_title": ch_title,
         "subscribers": int(ch_stats.get("subscriberCount", 0) or 0),
-        "total_views": int(ch_stats.get("viewCount", 0) or 0),
-        "video_count": int(ch_stats.get("videoCount", 0) or 0),
+        "views": ch_views,
+        "total_views": ch_views,
+        "videos": ch_videos,
+        "video_count": ch_videos,
     }
 
     if not uploads_playlist:

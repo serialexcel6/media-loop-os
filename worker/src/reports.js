@@ -156,21 +156,22 @@ export async function buildLimitsReport(env) {
   const gsPct = Math.round((gsLeft / gsTotal) * 100);
 
   return [
-    `📊 <b>Лимиты на сегодня (${new Date().getUTCFullYear()})</b>`,
+    `📊 <b>Лимиты и подключения (${new Date().getUTCFullYear()})</b>`,
     "",
-    `YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (insert/search)`,
-    `Tavily Web: ${env.TAVILY_API_KEY ? `${makeBar(tvUsage.left, tvUsage.limit)} <b>${tvUsage.left}/${tvUsage.limit}</b>/м (${tvUsage.used} исп., $0)` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `${env.TAVILY_API_KEY ? "Search Grounding" : "Gemini Search"}: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
-    `Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
-    `Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>${brainPct}%</b>`,
-    `CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,
-    `Threads:    ${makeBar(thLeft, thTotal)} <b>${thLeft}/${thTotal}</b>/24ч (${thTokenNote})`,
-    `Instagram:  ${igCfg?.access_token ? `🟩🟩🟩🟩🟩🟩 <b>200 req/ч</b> (${igTokenNote})` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `TikTok API: ${ttConnected ? `🟩🟩🟩🟩🟩🟩 <b>${ttTokenNote}</b>` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `CF Worker:  🟩🟩🟩🟩🟩🟩 <b>100K/д · 4/5 крон · 50 subreq</b>`,
-    `Flow (T5):  🟩🟩🟩🟩🟩🟩 <b>50/д + 1000/м</b>`,
-    `Drive:      🟩🟩🟩🟩🟩🟩 <b>2 ТБ</b>`,
-    `GitHub/FF:  🟩🟩🟩🟩🟩🟩 <b>∞ ($0)</b>`,
+    `<b>Факт (счётчики D1 и токены):</b>`,
+    `• YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (по D1)`,
+    `• Threads:    ${makeBar(thLeft, thTotal)} <b>${thLeft}/${thTotal}</b>/24ч (${thTokenNote})`,
+    `• Tavily Web: ${env.TAVILY_API_KEY ? `${makeBar(tvUsage.left, tvUsage.limit)} <b>${tvUsage.left}/${tvUsage.limit}</b>/м (${tvUsage.used} лок.)` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
+    `• Instagram:  ${igCfg?.access_token ? `🟢 подключён (${igTokenNote})` : "⚪ <i>не подкл.</i>"}`,
+    `• TikTok API: ${ttConnected ? `🟢 ${ttTokenNote}` : "⚪ <i>не подкл.</i>"}`,
+    "",
+    `<b>Оценка (~приблизительно, без API биллинга):</b>`,
+    `• Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>~${brainPct}%</b> (~${todayJobs * 2} запр./д)`,
+    `• Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
+    `• ${env.TAVILY_API_KEY ? "Search Grounding" : "Gemini Search"}: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
+    `• CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>~${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,
+    "",
+    `<i>Справочно (тарифные рамки, не live-биллинг): CF Worker 100K/д · Flow 50/д · Drive 2 ТБ · GitHub Public ∞</i>`,
   ].join("\n");
 }
 

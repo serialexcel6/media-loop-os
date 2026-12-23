@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.0"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.1"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -413,4 +413,134 @@ test("v6.5.0 Calendar TG video dispatch sets 'dispatched' (not 'published') unti
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+// === v6.5.1 ANALYTICS, CRON, COMPETITORS & LIMITS BEHAVIORAL TESTS ===
+import { upsertAnalytics } from "../src/analytics.js";
+import { getCompetitorInsightsForPrompt } from "../src/competitors.js";
+import { buildLimitsReport } from "../src/reports.js";
+import { computeTierPerformance } from "../src/calendar.js";
+
+test("v6.5.1 upsertAnalytics maps YT channel_title/total_views/video_count, cleans full_watch_rate > 100, and drops MAX() stickiness", async () => {
+  const savedSettings = new Map();
+  const capturedSql = [];
+  const capturedBinds = [];
+  const db = {
+    prepare(sql) {
+      const q = String(sql || "");
+      return {
+        args: [],
+        bind(...a) { this.args = a; return this; },
+        async first() { return null; },
+        async all() { return { results: [] }; },
+        async run() {
+          if (/INSERT INTO settings/i.test(q)) {
+            savedSettings.set(String(this.args[0]), String(this.args[1]));
+          }
+          return { meta: { changes: 1 } };
+        },
+        _sql: q,
+      };
+    },
+    async batch(stmts) {
+      for (const st of stmts) {
+        capturedSql.push(st._sql);
+        capturedBinds.push(st.args);
+      }
+      return [];
+    },
+  };
+  const res = await upsertAnalytics({ DB: db }, {
+    brand_slug: "channel-01-uk",
+    channel: { channel_title: "UA.DARKMIND", subscribers: 22, total_views: 20210, video_count: 18 },
+    videos: [
+      { platform: "youtube", video_id: "vid1", title: "Test", views: 132, full_watch_rate: 193.6 },
+    ],
+  });
+  assert.equal(res.ok, true);
+  const ytStats = JSON.parse(savedSettings.get("yt_stats_channel-01-uk") || "{}");
+  assert.equal(ytStats.title, "UA.DARKMIND");
+  assert.equal(ytStats.views, 20210);
+  assert.equal(ytStats.videos, 18);
+  assert.equal(ytStats.subscribers, 22);
+  assert.ok(capturedSql.some((s) => s.includes("views = CASE WHEN excluded.views > 0 THEN excluded.views")));
+  assert.ok(!capturedSql.some((s) => s.includes("MAX(excluded.views")));
+  const b = capturedBinds[0];
+  assert.equal(b[16], 0);
+  assert.equal(JSON.parse(b[18]).average_view_pct, 193.6);
+});
+
+test("v6.5.1 getCompetitorInsightsForPrompt separates unmeasured web radar ideas from measured outliers", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() { return this; },
+        async all() {
+          return {
+            results: [
+              { platform: "youtube", handle: "@real", video_id: "yt_1", title: "Real Hit", views: 15000, median_views: 1000, outlier_score: 15.0, analysis_json: "{}" },
+              { platform: "threads", handle: "@threads_radar", video_id: "radar_threads_20261224_1", title: "Web Topic", views: 0, median_views: 0, outlier_score: 0, analysis_json: JSON.stringify({ source_kind: "web_search_idea" }) },
+            ],
+          };
+        },
+      };
+    },
+  };
+  const prompt = await getCompetitorInsightsForPrompt({ DB: db }, "channel-01-uk");
+  assert.ok(prompt.includes("[15.0x outlier]"));
+  assert.ok(prompt.includes("[web trend idea — views unmeasured]"));
+  assert.ok(!prompt.includes("2.5x outlier"));
+});
+
+test("v6.5.1 computeTierPerformance reads analytics_videos.tier directly and ignores polluted full_watch_rate > 100", async () => {
+  const db = {
+    prepare(sql) {
+      const q = String(sql || "");
+      return {
+        bind() { return this; },
+        async run() { return { meta: { changes: 1 } }; },
+        async all() {
+          if (/FROM analytics_videos/i.test(q)) {
+            return {
+              results: [
+                { platform: "youtube", video_id: "v1", title: "Unrelated Title 1", tier: "t3", views: 1000, full_watch_rate: 250 },
+                { platform: "youtube", video_id: "v2", title: "Unrelated Title 2", tier: "t3", views: 1200, full_watch_rate: 62 },
+              ],
+            };
+          }
+          return { results: [] };
+        },
+      };
+    },
+  };
+  const perf = await computeTierPerformance({ DB: db }, "channel-01-uk");
+  assert.equal(perf.matched, 2);
+});
+
+test("v6.5.1 Phase 1A cron (04:30 UTC) dispatches sync_analytics before Phase 1B strategy", async () => {
+  const origFetch = globalThis.fetch;
+  const dispatched = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/dispatches")) {
+      dispatched.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(null, { status: 204 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+  };
+  try {
+    const db = createMockDb({ settings: { active_brand: "channel-01-uk" } });
+    await workerApp.scheduled({ cron: "30 4 * * *" }, {
+      DB: db, GH_DISPATCH_TOKEN: "gh", GITHUB_OWNER: "o", GITHUB_REPO: "r",
+    });
+    assert.ok(dispatched.some((d) => d.inputs?.mode === "sync_analytics"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("v6.5.1 buildLimitsReport clearly separates D1 facts, estimates (~), and reference notes", async () => {
+  const db = createMockDb({ settings: { active_brand: "channel-01-uk" } });
+  const text = await buildLimitsReport({ DB: db });
+  assert.ok(text.includes("Факт (счётчики D1 и токены)"));
+  assert.ok(text.includes("Оценка (~приблизительно"));
+  assert.ok(text.includes("Справочно (тарифные рамки"));
 });

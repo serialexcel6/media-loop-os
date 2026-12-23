@@ -1503,39 +1503,49 @@ export async function computeTierPerformance(env, brandSlug) {
 
   const [vidRows, jobRows, slotRows] = await Promise.all([
     env.DB.prepare(
-      `SELECT platform, title, views, likes, comments, avg_watch_sec, full_watch_rate
+      `SELECT platform, video_id, title, tier, views, likes, comments, avg_watch_sec, full_watch_rate
        FROM analytics_videos WHERE brand_slug = ? ORDER BY updated_at DESC LIMIT 200`
     ).bind(brandSlug).all().catch(() => ({ results: [] })),
     env.DB.prepare(
       `SELECT job_id, topic, script_json, video_meta_json FROM jobs WHERE brand_slug = ? ORDER BY created_at DESC LIMIT 200`
     ).bind(brandSlug).all().catch(() => ({ results: [] })),
     env.DB.prepare(
-      `SELECT platform, title, target_tier, job_id FROM calendar_slots
-       WHERE brand_slug = ? AND target_tier != '' AND title != '' ORDER BY updated_at DESC LIMIT 250`
+      `SELECT platform, title, target_tier, job_id, external_id FROM calendar_slots
+       WHERE brand_slug = ? AND target_tier != '' ORDER BY updated_at DESC LIMIT 250`
     ).bind(brandSlug).all().catch(() => ({ results: [] })),
   ]);
 
+  const extIdToTier = new Map();
   const titleToTier = new Map();
   for (const j of jobRows?.results || []) {
     let tier = "";
+    let m = {};
     try {
-      const m = JSON.parse(j.video_meta_json || "{}");
+      m = JSON.parse(j.video_meta_json || "{}");
       if (m?.tier) tier = String(m.tier).toLowerCase();
     } catch {}
     if (!tier) continue;
+    for (const ek of ["youtube_video_id", "tiktok_publish_id", "instagram_media_id", "threads_post_id"]) {
+      if (m?.[ek]) extIdToTier.set(String(m[ek]).trim(), tier);
+    }
     const keys = [norm(j.topic)];
     try {
       const sj = JSON.parse(j.script_json || "{}");
       if (sj?.title) keys.push(norm(sj.title));
+      if (sj?.youtube_title) keys.push(norm(sj.youtube_title));
     } catch {}
     for (const k of keys) {
       if (k && !titleToTier.has(k)) titleToTier.set(k, tier);
     }
   }
   for (const sl of slotRows?.results || []) {
-    const k = norm(sl.title);
     const t = String(sl.target_tier || "").toLowerCase();
-    if (k && t && !titleToTier.has(k)) titleToTier.set(k, t);
+    if (!t) continue;
+    if (sl.external_id && !extIdToTier.has(String(sl.external_id).trim())) {
+      extIdToTier.set(String(sl.external_id).trim(), t);
+    }
+    const k = norm(sl.title);
+    if (k && !titleToTier.has(k)) titleToTier.set(k, t);
   }
 
   const buckets = new Map();
@@ -1543,8 +1553,12 @@ export async function computeTierPerformance(env, brandSlug) {
   for (const v of vidRows?.results || []) {
     const plat = String(v.platform || "").toLowerCase();
     if (!["youtube", "tiktok", "instagram"].includes(plat)) continue;
+    const vidKey = String(v.video_id || "").trim();
     const k = norm(v.title);
-    let tier = titleToTier.get(k) || "";
+    let tier = String(v.tier || "").trim().toLowerCase()
+      || (vidKey ? (extIdToTier.get(vidKey) || "") : "")
+      || titleToTier.get(k)
+      || "";
     if (!tier && k.length >= 12) {
       for (const [tk, tv] of titleToTier.entries()) {
         if (tk.length >= 12 && (tk.includes(k.slice(0, 14)) || k.includes(tk.slice(0, 14)))) {
@@ -1559,7 +1573,8 @@ export async function computeTierPerformance(env, brandSlug) {
     if (!buckets.has(bKey)) buckets.set(bKey, { platform: plat, tier, views: [], watchPcts: [] });
     const b = buckets.get(bKey);
     b.views.push(Number(v.views || 0));
-    if (Number(v.full_watch_rate || 0) > 0) b.watchPcts.push(Number(v.full_watch_rate));
+    const fw = Number(v.full_watch_rate || 0);
+    if (fw > 0 && fw <= 100) b.watchPcts.push(fw);
   }
 
   const median = (arr) => {

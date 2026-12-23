@@ -138,16 +138,33 @@ export async function upsertAnalytics(env, payload) {
     } catch {}
     try {
       const jobRows = await env.DB.prepare(
-        `SELECT topic, voice, video_meta_json FROM jobs WHERE brand_slug = ? AND status IN ('published', 'scheduled', 'vaulted') ORDER BY updated_at DESC LIMIT 120`
+        `SELECT topic, voice, script_json, video_meta_json FROM jobs WHERE brand_slug = ? AND status IN ('published', 'scheduled', 'vaulted', 'archived') ORDER BY updated_at DESC LIMIT 200`
       ).bind(brandSlug).all();
       for (const jr of jobRows?.results || []) {
         const jm = safeParseJson(jr.video_meta_json, {});
+        const js = safeParseJson(jr.script_json, {});
         const info = { voice: String(jr.voice || jm.voice || "").trim(), tier: String(jm.tier || "").trim().toLowerCase() };
         if (!info.voice && !info.tier) continue;
-        if (jm.youtube_video_id) jobMetaByVid.set(String(jm.youtube_video_id).trim(), info);
-        if (jm.tiktok_publish_id) jobMetaByVid.set(String(jm.tiktok_publish_id).trim(), info);
-        const normT = String(jr.topic || jm.title || "").toLowerCase().replace(/[^a-z0-9а-яёіїєґ]+/gi, " ").trim().slice(0, 48);
-        if (normT && !jobMetaByTitle.has(normT)) jobMetaByTitle.set(normT, info);
+        for (const extK of ["youtube_video_id", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
+          if (jm[extK]) jobMetaByVid.set(String(jm[extK]).trim(), info);
+        }
+        const titles = [jr.topic, jm.title, js.title, js.youtube_title];
+        for (const rawT of titles) {
+          const normT = String(rawT || "").toLowerCase().replace(/[^a-z0-9а-яёіїєґ]+/gi, " ").trim().slice(0, 48);
+          if (normT && !jobMetaByTitle.has(normT)) jobMetaByTitle.set(normT, info);
+        }
+      }
+      const slotRows = await env.DB.prepare(
+        `SELECT external_id, title, target_tier FROM calendar_slots WHERE brand_slug = ? AND target_tier != '' ORDER BY updated_at DESC LIMIT 200`
+      ).bind(brandSlug).all().catch(() => ({ results: [] }));
+      for (const sr of slotRows?.results || []) {
+        const stTier = String(sr.target_tier || "").trim().toLowerCase();
+        if (!stTier) continue;
+        if (sr.external_id && !jobMetaByVid.has(String(sr.external_id).trim())) {
+          jobMetaByVid.set(String(sr.external_id).trim(), { voice: "", tier: stTier });
+        }
+        const normS = String(sr.title || "").toLowerCase().replace(/[^a-z0-9а-яёіїєґ]+/gi, " ").trim().slice(0, 48);
+        if (normS && !jobMetaByTitle.has(normS)) jobMetaByTitle.set(normS, { voice: "", tier: stTier });
       }
     } catch {}
   }
@@ -188,7 +205,18 @@ export async function upsertAnalytics(env, payload) {
       }
     }
 
-    const retentionStr = mergeJsonObjects(existing?.retention_json, v.retention_json);
+    const rawFw = Math.max(0, Number(v.full_watch_rate) || 0);
+    const rawAvgPct = Math.max(0, Number(v.average_view_pct) || 0);
+    const incomingRet = v.retention_json && typeof v.retention_json === "object"
+      ? { ...v.retention_json }
+      : safeParseJson(v.retention_json, {});
+    if (rawAvgPct > 0) {
+      incomingRet.average_view_pct = rawAvgPct;
+    } else if (rawFw > 100 && !incomingRet.average_view_pct) {
+      incomingRet.average_view_pct = rawFw;
+    }
+    const cleanFullWatch = rawFw > 0 && rawFw <= 100 ? rawFw : 0;
+    const retentionStr = mergeJsonObjects(existing?.retention_json, incomingRet);
     const trafficStr = mergeJsonObjects(existing?.traffic_sources_json, v.traffic_sources_json);
     const demoStr = mergeJsonObjects(existing?.demographics_json, v.demographics_json);
     const incomingSource = String(v.source || "api").trim();
@@ -212,17 +240,21 @@ export async function upsertAnalytics(env, payload) {
          url = CASE WHEN excluded.url != '' THEN excluded.url ELSE analytics_videos.url END,
          published_at = COALESCE(excluded.published_at, analytics_videos.published_at),
          duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE analytics_videos.duration_sec END,
-         views = CASE WHEN excluded.views > 0 THEN MAX(excluded.views, analytics_videos.views) ELSE analytics_videos.views END,
-         likes = CASE WHEN excluded.likes > 0 THEN MAX(excluded.likes, analytics_videos.likes) ELSE analytics_videos.likes END,
-         comments = CASE WHEN excluded.comments > 0 THEN MAX(excluded.comments, analytics_videos.comments) ELSE analytics_videos.comments END,
-         shares = CASE WHEN excluded.shares > 0 THEN MAX(excluded.shares, analytics_videos.shares) ELSE analytics_videos.shares END,
-         saves = CASE WHEN excluded.saves > 0 THEN MAX(excluded.saves, analytics_videos.saves) ELSE analytics_videos.saves END,
+         views = CASE WHEN excluded.views > 0 THEN excluded.views ELSE analytics_videos.views END,
+         likes = CASE WHEN excluded.likes > 0 THEN excluded.likes ELSE analytics_videos.likes END,
+         comments = CASE WHEN excluded.comments > 0 THEN excluded.comments ELSE analytics_videos.comments END,
+         shares = CASE WHEN excluded.shares > 0 THEN excluded.shares ELSE analytics_videos.shares END,
+         saves = CASE WHEN excluded.saves > 0 THEN excluded.saves ELSE analytics_videos.saves END,
          voice = CASE WHEN excluded.voice != '' THEN excluded.voice ELSE analytics_videos.voice END,
          tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE analytics_videos.tier END,
          avg_watch_sec = CASE WHEN excluded.avg_watch_sec > 0 THEN excluded.avg_watch_sec ELSE analytics_videos.avg_watch_sec END,
-         total_watch_sec = CASE WHEN excluded.total_watch_sec > 0 THEN MAX(excluded.total_watch_sec, analytics_videos.total_watch_sec) ELSE analytics_videos.total_watch_sec END,
-         full_watch_rate = CASE WHEN excluded.full_watch_rate > 0 THEN excluded.full_watch_rate ELSE analytics_videos.full_watch_rate END,
-         reach = CASE WHEN excluded.reach > 0 THEN MAX(excluded.reach, analytics_videos.reach) ELSE analytics_videos.reach END,
+         total_watch_sec = CASE WHEN excluded.total_watch_sec > 0 THEN excluded.total_watch_sec ELSE analytics_videos.total_watch_sec END,
+         full_watch_rate = CASE
+           WHEN excluded.full_watch_rate > 0 AND excluded.full_watch_rate <= 100 THEN excluded.full_watch_rate
+           WHEN analytics_videos.full_watch_rate > 100 THEN 0
+           ELSE analytics_videos.full_watch_rate
+         END,
+         reach = CASE WHEN excluded.reach > 0 THEN excluded.reach ELSE analytics_videos.reach END,
          retention_json = excluded.retention_json,
          traffic_sources_json = excluded.traffic_sources_json,
          demographics_json = excluded.demographics_json,
@@ -248,7 +280,7 @@ export async function upsertAnalytics(env, payload) {
         resolvedTier,
         Math.max(0, Number(v.avg_watch_sec) || 0),
         Math.max(0, Number(v.total_watch_sec) || 0),
-        Math.max(0, Number(v.full_watch_rate) || 0),
+        cleanFullWatch,
         Math.max(0, Number(v.reach) || 0),
         retentionStr,
         trafficStr,
@@ -292,18 +324,24 @@ export async function upsertAnalytics(env, payload) {
   }
 
   const ch = payload?.channel;
-  if (ch && typeof ch === "object" && (Number(ch.subscribers) > 0 || Number(ch.views) > 0)) {
-    const ytStatsObj = {
-      subscribers: Number(ch.subscribers || 0),
-      views: Number(ch.views || 0),
-      videos: Number(ch.videos || 0),
-      title: String(ch.title || ""),
-      updated_at: new Date().toISOString(),
-    };
+  if (ch && typeof ch === "object") {
+    const chSubs = Number(ch.subscribers || 0);
+    const chViews = Number(ch.views ?? ch.total_views ?? 0);
+    const chVideos = Number(ch.videos ?? ch.video_count ?? 0);
+    const chTitle = String(ch.title || ch.channel_title || "");
+    if (chSubs > 0 || chViews > 0 || chVideos > 0 || chTitle) {
+      const ytStatsObj = {
+        subscribers: chSubs,
+        views: chViews,
+        videos: chVideos,
+        title: chTitle,
+        updated_at: new Date().toISOString(),
+      };
     await env.DB.prepare(
       `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-    ).bind(`yt_stats_${brandSlug}`, JSON.stringify(ytStatsObj)).run();
+      ).bind(`yt_stats_${brandSlug}`, JSON.stringify(ytStatsObj)).run();
+    }
   }
 
   const aud = payload?.audience_profile;
@@ -908,8 +946,9 @@ function summarizePlatform(list) {
     likes += Number(r.likes || 0);
     comments += Number(r.comments || 0);
     saves += Number(r.saves || 0);
-    if (Number(r.full_watch_rate) > 0) {
-      fwSum += Number(r.full_watch_rate);
+    const fwVal = Number(r.full_watch_rate || 0);
+    if (fwVal > 0 && fwVal <= 100) {
+      fwSum += fwVal;
       fwCnt += 1;
     }
     if (Number(r.avg_watch_sec) > 0) {
@@ -1071,7 +1110,12 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
       const extras = [];
       if (Number(r.likes) > 0) extras.push(`❤️ ${fmtN(r.likes)}`);
       if (Number(r.saves) > 0) extras.push(`🔖 ${fmtN(r.saves)}`);
-      if (Number(r.full_watch_rate) > 0) extras.push(`${Math.round(r.full_watch_rate)}%`);
+      const rRet = safeParseJson(r.retention_json, {});
+      if (Number(r.full_watch_rate) > 0 && Number(r.full_watch_rate) <= 100) {
+        extras.push(`досм. ${Math.round(r.full_watch_rate)}%`);
+      } else if (Number(rRet.average_view_pct) > 0) {
+        extras.push(`ср. ${Math.round(rRet.average_view_pct)}%`);
+      }
       const ex = extras.length ? ` · ${extras.join(" · ")}` : "";
       recLines.push(`• ${dtTag}${fmtTitleLink(r, 4, 30)} — <b>${fmtN(r.views)}</b>${ex}`);
     }
@@ -1082,7 +1126,10 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
     const topLines = ["🏆 <b>Топ-3 за всё время</b>"];
     top3.forEach((r, i) => {
       const lk = Number(r.likes) > 0 ? ` · ❤️ ${fmtN(r.likes)}` : "";
-      const fw = Number(r.full_watch_rate) > 0 ? ` · ${Math.round(r.full_watch_rate)}%` : "";
+      const rRet2 = safeParseJson(r.retention_json, {});
+      const fw = (Number(r.full_watch_rate) > 0 && Number(r.full_watch_rate) <= 100)
+        ? ` · досм. ${Math.round(r.full_watch_rate)}%`
+        : (Number(rRet2.average_view_pct) > 0 ? ` · ср. ${Math.round(rRet2.average_view_pct)}%` : "");
       topLines.push(`${i + 1}. ${fmtTitleLink(r, 4, 28)} — <b>${fmtN(r.views)}</b>${lk}${fw}`);
     });
     blocks.push(topLines.join("\n"));

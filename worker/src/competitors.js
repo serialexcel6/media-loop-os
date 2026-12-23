@@ -601,7 +601,7 @@ Return ONLY valid JSON:
         `INSERT INTO competitor_outliers (
            brand_slug, platform, handle, video_id, title, url, published_at,
            duration_sec, views, likes, comments, median_views, outlier_score, analysis_json, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 0, 1000, 0, 0, 400, 2.5, ?, datetime('now'))
+         ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 0, 0, 0, 0, 0, 0.0, ?, datetime('now'))
          ON CONFLICT(brand_slug, platform, video_id) DO UPDATE SET
            title = excluded.title,
            url = excluded.url,
@@ -615,6 +615,8 @@ Return ONLY valid JSON:
         it.title.slice(0, 220),
         it.url.slice(0, 500),
         JSON.stringify({
+          source_kind: "web_search_idea",
+          views_measured: false,
           hook_pattern: it.hook_pattern.slice(0, 180),
           adaptation_angle: it.adaptation_angle.slice(0, 180),
           grounded_source: it.source_title.slice(0, 120),
@@ -747,6 +749,10 @@ export async function getCompetitorInsightsForPrompt(env, brandSlug) {
     } catch {}
     const hook = analysis.hook_pattern ? ` | Hook: ${analysis.hook_pattern}` : "";
     const adapt = analysis.adaptation_angle ? ` | Adapt: ${analysis.adaptation_angle}` : "";
+    const isWebIdea = String(r.video_id || "").startsWith("radar_") || analysis.source_kind === "web_search_idea" || Number(r.views || 0) <= 0;
+    if (isWebIdea) {
+      return `${i + 1}. [web trend idea — views unmeasured] ${r.handle}: "${String(r.title).slice(0, 80)}"${hook}${adapt}`;
+    }
     return `${i + 1}. [${Number(r.outlier_score).toFixed(1)}x outlier] ${r.handle}: "${String(r.title).slice(0, 80)}" (${r.views} views vs ${r.median_views} median)${hook}${adapt}`;
   });
   return [

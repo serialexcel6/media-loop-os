@@ -663,8 +663,10 @@ def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, An
             f"Render QA failed: duration mismatch (video={actual_dur:.2f}s, audio={expected_duration:.2f}s)"
         )
 
-    # Silence check (volumedetect): reject muted/corrupted TTS audio tracks
+    # Silence & low-loudness check (volumedetect): reject muted or nearly-inaudible tracks
     max_volume_db: float | None = None
+    mean_volume_db: float | None = None
+    qa_warnings: list[str] = []
     try:
         vol_proc = subprocess.run(
             ["ffmpeg", "-v", "info", "-i", str(video_path), "-af", "volumedetect", "-f", "null", "-"],
@@ -672,15 +674,24 @@ def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, An
             text=True,
             timeout=45,
         )
-        m_vol = re.search(r"max_volume:\s*([-+]?\d+(?:\.\d+)?)\s*dB", vol_proc.stderr or "")
+        stderr_vol = vol_proc.stderr or ""
+        m_vol = re.search(r"max_volume:\s*([-+]?\d+(?:\.\d+)?)\s*dB", stderr_vol)
+        m_mean = re.search(r"mean_volume:\s*([-+]?\d+(?:\.\d+)?)\s*dB", stderr_vol)
         if m_vol:
             max_volume_db = float(m_vol.group(1))
             if max_volume_db < -45.0:
                 raise RuntimeError(f"Render QA failed: audio track is silent (max_volume={max_volume_db:.1f} dB)")
+        if m_mean:
+            mean_volume_db = float(m_mean.group(1))
+            if mean_volume_db < -42.0:
+                raise RuntimeError(
+                    f"Render QA failed: audio track is too quiet (mean_volume={mean_volume_db:.1f} dB, max={max_volume_db})"
+                )
     except RuntimeError:
         raise
-    except Exception:
-        pass
+    except Exception as vol_exc:
+        qa_warnings.append(f"volumedetect: {vol_exc}")
+        print(f"[render:qa] Warning volumedetect failed: {vol_exc}", flush=True)
 
     # Black-frame check (blackdetect): reject broken/black video renders
     black_duration_sec = 0.0
@@ -700,8 +711,9 @@ def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, An
             )
     except RuntimeError:
         raise
-    except Exception:
-        pass
+    except Exception as blk_exc:
+        qa_warnings.append(f"blackdetect: {blk_exc}")
+        print(f"[render:qa] Warning blackdetect failed: {blk_exc}", flush=True)
 
     return {
         "width": width,
@@ -709,7 +721,9 @@ def verify_render_qa(video_path: Path, expected_duration: float) -> dict[str, An
         "duration": round(actual_dur, 2),
         "size_bytes": video_path.stat().st_size,
         "max_volume_db": max_volume_db,
+        "mean_volume_db": mean_volume_db,
         "black_duration_sec": round(black_duration_sec, 2),
+        "qa_warnings": qa_warnings,
         "qa_passed": True,
     }
 
@@ -845,8 +859,8 @@ def mix_background_music(
     """Remuxes video (-c:v copy, <1s) with smart music segment selection, AI Sound Design (3rd ambient layer or music replacement + timed SFX cues), loudness normalization & voice ducking."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
     fade_out_start = max(0.2, total_dur - 1.2)
-    vol = music_volume if music_volume is not None else 0.10
-    vol = max(0.01, min(0.80, float(vol)))
+    vol = music_volume if music_volume is not None else (0.85 if music_only else 0.10)
+    vol = max(0.01, min(1.0 if music_only else 0.80, float(vol)))
 
     sd = sound_design if isinstance(sound_design, dict) else {}
     smap = sfx_files if isinstance(sfx_files, dict) else {}
@@ -1056,7 +1070,7 @@ def render_t1_card_videos(
         bg_path, track_name = pick_background_music(repo_root, mood)
 
     if bg_path:
-        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=True, music_volume=0.28)
+        mix_background_music(output_clean_mp4, bg_path, output_music_mp4, duration, music_only=True, music_volume=0.85)
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["music_track"] = track_name
     else:

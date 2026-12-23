@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.0" in line for line in lines))
+        self.assertTrue(any("v6.5.1" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -75,20 +75,26 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             Image.new("RGB", (768, 1024), (90, 82, 74)).save(bg, format="JPEG")
             t1 = render_t1_dual(sample_script, td_p / "t1", bg_image=None, brand_label="UA.DARKMIND")
             t1_1 = render_t1_dual(sample_script, td_p / "t1_1", bg_image=bg, brand_label="UA.DARKMIND")
-            self.assertEqual(Image.open(t1["9x16"]).size, (1080, 1920))
-            self.assertEqual(Image.open(t1["4x5"]).size, (1080, 1350))
-            self.assertEqual(Image.open(t1_1["9x16"]).size, (1080, 1920))
-            self.assertEqual(Image.open(t1_1["4x5"]).size, (1080, 1350))
-            # Top edge of T1.1 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
-            self.assertEqual(Image.open(t1_1["9x16"]).getpixel((540, 10)), (14, 15, 17))
+            with Image.open(t1["9x16"]) as im:
+                self.assertEqual(im.size, (1080, 1920))
+            with Image.open(t1["4x5"]) as im:
+                self.assertEqual(im.size, (1080, 1350))
+            with Image.open(t1_1["9x16"]) as im:
+                self.assertEqual(im.size, (1080, 1920))
+                # Top edge of T1.1 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
+                self.assertEqual(im.getpixel((540, 10)), (14, 15, 17))
+            with Image.open(t1_1["4x5"]) as im:
+                self.assertEqual(im.size, (1080, 1350))
             t2 = render_t2_dual(sample_script, td_p / "t2", bg_images=None, brand_label="UA.DARKMIND")
             t2_1 = render_t2_dual(sample_script, td_p / "t2_1", bg_images=[bg] * 5, brand_label="UA.DARKMIND")
             self.assertEqual(len(t2["slides_4x5"]), 5)
             self.assertEqual(len(t2["slides_9x16"]), 5)
             self.assertTrue(t2["cover_4x5"].is_file())
             self.assertEqual(len(t2_1["slides_4x5"]), 5)
-            self.assertEqual(Image.open(t2_1["slides_4x5"][0]).size, (1080, 1350))
-            self.assertEqual(Image.open(t2_1["slides_9x16"][0]).size, (1080, 1920))
+            with Image.open(t2_1["slides_4x5"][0]) as im:
+                self.assertEqual(im.size, (1080, 1350))
+            with Image.open(t2_1["slides_9x16"][0]) as im:
+                self.assertEqual(im.size, (1080, 1920))
             from core.uk_purity import audit_ukrainian_text
             hits = audit_ukrainian_text("Ви зможете попередити можливий біль.")
             self.assertTrue(any("попередити" in h["found"].lower() for h in hits))
@@ -338,6 +344,67 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertEqual(len(slot_fin_posts), 1)
         self.assertEqual(slot_fin_posts[0]["status"], "published")
         self.assertEqual(slot_fin_posts[0]["external_id"], "ig_reel_555")
+
+
+
+    def test_v651_yt_channel_keys_and_render_loudness_qa(self):
+        import json as _json
+        import tempfile as _tf
+        from unittest import mock
+        import core.analytics as an
+        import core.render as rnd
+
+        # 1. fetch_youtube_channel_videos returns both title/views/videos and legacy keys
+        def fake_yt_get(tok, ep, params):
+            if ep == "channels":
+                return {
+                    "items": [{
+                        "id": "UC123",
+                        "snippet": {"title": "UA.DARKMIND"},
+                        "statistics": {"subscriberCount": "22", "viewCount": "20210", "videoCount": "18"},
+                        "contentDetails": {"relatedPlaylists": {"uploads": ""}},
+                    }]
+                }
+            return {"items": []}
+
+        with mock.patch.object(an, "_yt_get_json", side_effect=fake_yt_get):
+            ch, vids = an.fetch_youtube_channel_videos("tok")
+        self.assertEqual(ch["title"], "UA.DARKMIND")
+        self.assertEqual(ch["views"], 20210)
+        self.assertEqual(ch["videos"], 18)
+        self.assertEqual(ch["channel_title"], "UA.DARKMIND")
+
+        # 2. verify_render_qa rejects nearly-inaudible track (mean_volume < -42 dB) even if max_volume passes
+        with _tf.TemporaryDirectory() as td:
+            fake_mp4 = Path(td) / "quiet.mp4"
+            fake_mp4.write_bytes(b"0" * 20_000)
+            ffprobe_out = _json.dumps({
+                "streams": [
+                    {"codec_type": "video", "width": 1080, "height": 1920},
+                    {"codec_type": "audio"},
+                ],
+                "format": {"duration": "9.0"},
+            })
+            def fake_subproc(cmd, **kw):
+                res = mock.MagicMock()
+                if cmd[0] == "ffprobe":
+                    res.stdout = ffprobe_out
+                    res.stderr = ""
+                elif "volumedetect" in cmd:
+                    res.stdout = ""
+                    res.stderr = "mean_volume: -48.5 dB\nmax_volume: -12.0 dB\n"
+                else:
+                    res.stdout = ""
+                    res.stderr = ""
+                return res
+            with mock.patch.object(rnd.subprocess, "run", side_effect=fake_subproc):
+                with self.assertRaises(RuntimeError) as ctx:
+                    rnd.verify_render_qa(fake_mp4, expected_duration=9.0)
+                self.assertIn("too quiet", str(ctx.exception))
+
+        # 3. T1 music_only loudness uses 0.85 instead of quiet 0.28
+        rnd_src = (Path(__file__).resolve().parent / "render.py").read_text(encoding="utf-8")
+        self.assertIn("music_only=True, music_volume=0.85", rnd_src)
 
 
 if __name__ == "__main__":

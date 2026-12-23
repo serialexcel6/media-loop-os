@@ -103,7 +103,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.5.0";
+const OS_VERSION = "6.5.1";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -1365,15 +1365,24 @@ export default {
       } catch {}
     };
 
-    // Phase 1A (04:30 UTC): Own-channel analytics sync (well under 50-subrequest Free Tier cap)
+    // Phase 1A (04:30 UTC): Own-channel analytics sync + dispatch YT/TT analytics FIRST (10 min before strategy)
     if (cron === "30 4 * * *") {
       try {
         const active = await getActiveBrand(env);
+        const now = new Date();
         await Promise.all([
           syncTelegramAnalytics(env, active).catch((e) => notifyCronError("sync_tg", e)),
           syncInstagramAnalytics(env, active).catch((e) => notifyCronError("sync_ig", e)),
           syncThreadsAnalytics(env, active).catch((e) => notifyCronError("sync_threads", e)),
           syncXAnalytics(env, active).catch((e) => notifyCronError("sync_x", e)),
+          dispatchWorkflow(env, RENDER_WORKFLOW, {
+            brand: active,
+            topic: "sync_analytics_cron",
+            voice: env.DEFAULT_VOICE || "Algenib",
+            job_id: `cron_${now.toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+            mode: "sync_analytics",
+            tier: "t4",
+          }).catch((e) => notifyCronError("dispatch_analytics", e)),
         ]);
       } catch (err) {
         await notifyCronError("phase1a_analytics", err);
@@ -1381,12 +1390,17 @@ export default {
       return;
     }
 
-    // Phase 1B (04:40 UTC): Competitor radar + GitHub Actions analytics/strategy/weekly-backup dispatch
+    // Phase 1B (04:40 UTC): Competitor radar + bi-weekly AI Council strategy (Mon/Thu, after fresh analytics) + Sunday D1 backup
     if (cron === "40 4 * * *") {
       try {
         const active = await getActiveBrand(env);
         const now = new Date();
-        if (now.getUTCDate() % 2 === 1) {
+        await Promise.all([
+          scanTelegramCompetitors(env, active).catch((e) => notifyCronError("scan_tg_comp", e)),
+          scanThreadsTrendsAndCompetitors(env, active).catch((e) => notifyCronError("scan_th_comp", e)),
+        ]);
+        const utcDay = now.getUTCDay();
+        if (utcDay === 1 || utcDay === 4) {
           await dispatchWorkflow(env, RENDER_WORKFLOW, {
             brand: active,
             topic: "weekly_strategy_cron",
@@ -1396,7 +1410,7 @@ export default {
             tier: "t4",
           }).catch((e) => notifyCronError("dispatch_strategy", e));
         }
-        if (now.getUTCDay() === 0) {
+        if (utcDay === 0) {
           await dispatchWorkflow(env, RENDER_WORKFLOW, {
             brand: active,
             topic: "weekly_d1_backup",
@@ -1406,18 +1420,6 @@ export default {
             tier: "t4",
           }).catch((e) => notifyCronError("dispatch_d1_backup", e));
         }
-        await Promise.all([
-          scanTelegramCompetitors(env, active).catch((e) => notifyCronError("scan_tg_comp", e)),
-          scanThreadsTrendsAndCompetitors(env, active).catch((e) => notifyCronError("scan_th_comp", e)),
-        ]);
-        await dispatchWorkflow(env, RENDER_WORKFLOW, {
-          brand: active,
-          topic: "sync_analytics_cron",
-          voice: env.DEFAULT_VOICE || "Algenib",
-          job_id: `cron_${now.toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
-          mode: "sync_analytics",
-          tier: "t4",
-        }).catch((e) => notifyCronError("dispatch_analytics", e));
       } catch (err) {
         await notifyCronError("phase1b_radar", err);
       }
