@@ -225,7 +225,6 @@ def _parse_rich_tokens(text: str, auto_highlight: bool = True, force_gold: bool 
 
     hl_indices: set[int] = set()
     if force_gold:
-        # Highlight the decisive closing sentence or last 3-5 words
         q_start = -1
         for idx, w in enumerate(words):
             if idx > 0 and words[idx - 1].endswith((".", "!", "—")) and idx < len(words) - 1:
@@ -319,7 +318,6 @@ def _grade_noir_photo(
     saturation: float = 0.52,
     contrast: float = 1.16,
 ) -> Image.Image:
-    """Desaturated low-key editorial noir grade harmonizing with #0E0F11 & #D4B483."""
     rgb = img.convert("RGB")
     rgb = ImageEnhance.Color(rgb).enhance(saturation)
     rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
@@ -533,7 +531,6 @@ def _render_t1_1_visual_poster(
     lead = _strip_md(str(script.get("hook") or script.get("pitch_summary") or ""))
     if lead and title and lead.lower().startswith(title.lower()[:18]):
         lead = _strip_md(str(script.get("pitch_summary") or ""))
-    # Keep poster lead punchy (1-2 sentences max)
     lead_sents = re.split(r"(?<=[.!?])\\s+", lead)
     if len(lead) > 125 and len(lead_sents) > 1:
         lead = lead_sents[0].strip()
@@ -577,7 +574,6 @@ def _render_t1_1_visual_poster(
     close_y = max(y_top_end + int(height * 0.22), max_bottom_y - close_h)
     close_y = min(close_y, max_bottom_y - close_h)
 
-    # Apply subtle legibility scrim ONLY behind top text and bottom closing — leave middle photo completely open!
     canvas = _apply_text_scrim(canvas, top_y - 20, y_top_end + 12, max_alpha=150, fade_px=80)
     if close_lines:
         canvas = _apply_text_scrim(canvas, close_y - 18, max_bottom_y + 24, max_alpha=178, fade_px=85)
@@ -1116,7 +1112,6 @@ def _patch_all(root: Path) -> list[str]:
         '        prompt = ""\n'
         '        if 1 <= idx <= len(slides) and str(slides[idx - 1].get("visual_prompt") or "").strip():\n'
         '            cand = str(slides[idx - 1]["visual_prompt"]).strip()\n'
-        '            # Avoid repeating identical silhouette clichés across consecutive slides\n'
         '            if idx > 0 and re.search(r"\\b(silhouette|from behind|man standing)\\b", cand, re.I):\n'
         '                prompt = diverse_anchors[idx % len(diverse_anchors)]\n'
         '            else:\n'
@@ -1187,17 +1182,17 @@ def _patch_all(root: Path) -> list[str]:
     _replace_once(
         p,
         '  "carousel_slides": [\n'
-        '    {\n'
+        '    {{\n'
         '      "headline": "Slide headline in {brand.language} (max 7 words)",\n'
         '      "body": "2 crisp sentences explaining this slide\'s insight in {brand.language} (max 28 words)"\n'
-        '    }\n'
+        '    }}\n'
         '  ],',
         '  "carousel_slides": [\n'
-        '    {\n'
+        '    {{\n'
         '      "headline": "Slide headline in {brand.language} (max 6 words, everyday human tension — NO academic jargon)",\n'
         '      "body": "2 crisp sentences on «ти» explaining this slide\'s insight in {brand.language} (max 26 words, wrap ONE key 2-4 word phrase in **double asterisks**)",\n'
         '      "visual_prompt": "Unique atmospheric dark-noir English photo prompt for THIS slide (mix architectural spaces, light beams, rain on glass, symbolic objects, shadows — ZERO people or faces, NO repeated silhouettes, NO text/clocks)"\n'
-        '    }\n'
+        '    }}\n'
         '  ],\n'
         '  "first_comment": "Short polarizing pinned first comment in {brand.language} on «ти» (1-2 sentences inviting viewers to share their experience in comments)",',
         "add visual_prompt to carousel_slides and first_comment to brain.py schema",
@@ -1709,6 +1704,13 @@ def _patch_all(root: Path) -> list[str]:
     )
     _replace_once(
         p,
+        '  const tier = String(meta.tier || "t4").toLowerCase();\n'
+        '  const title = String(script.title || j.topic || j.job_id).trim();\n'
+        '  const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();\n'
+        '  let mPlat = "youtube";\n'
+        '  let mFmt = "shorts";\n'
+        '  let mBody = "";\n'
+        '  let mExtra = "";\n'
         '  if (tier === "t2") {\n'
         '    mPlat = "tiktok";\n'
         '    mFmt = "carousel";\n'
@@ -1719,6 +1721,12 @@ def _patch_all(root: Path) -> list[str]:
         '    mFmt = "post";\n'
         '    mBody = String(script.telegram_caption || script.youtube_description || title).trim();\n'
         '  } else {',
+        '  const tier = String(meta.tier || "t3").toLowerCase();\n'
+        '  const title = String(script.title || j.topic || j.job_id).trim();\n'
+        '  let mPlat = "youtube";\n'
+        '  let mFmt = "shorts";\n'
+        '  let mBody = "";\n'
+        '  let mExtra = "";\n'
         '  if (isCarouselTier(tier)) {\n'
         '    mPlat = "tiktok";\n'
         '    mFmt = "carousel";\n'
@@ -1731,15 +1739,23 @@ def _patch_all(root: Path) -> list[str]:
         '    const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";\n'
         '    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\\n\\n");\n'
         '    mExtra = String(script.first_comment || "").trim();\n'
-        '  } else {',
+        '  } else {\n'
+        '    const _dummy = 0;',
         "update bindScheduledJobToCalendar for T1/T1.1 and T2/T2.1 exact formats",
     )
     _replace_once(
         p,
-        '  const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();',
-        '  const resolvedFirst = resolveAssetForSlot(meta, isCarouselTier(tier) ? "tiktok" : (isStaticTier(tier) ? "tiktok" : "youtube"), isCarouselTier(tier) ? "carousel" : (isStaticTier(tier) ? "photo" : "shorts"));\n'
-        '  const driveUrl = resolvedFirst.url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();',
-        "use resolveAssetForSlot in bindScheduledJobToCalendar",
+        '    const _dummy = 0;\n'
+        '    const ytTitleRaw = String(script.youtube_title || title).trim();\n'
+        '    mBody = /#shorts\\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;\n'
+        '    mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();\n'
+        '  }',
+        '    const ytTitleRaw = String(script.youtube_title || title).trim();\n'
+        '    mBody = /#shorts\\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;\n'
+        '    mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();\n'
+        '  }\n'
+        '  const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();',
+        "resolve exact aspect/audio driveUrl in bindScheduledJobToCalendar",
     )
     _replace_once(
         p,
@@ -1768,6 +1784,14 @@ def _patch_all(root: Path) -> list[str]:
         '    "threads/text": `Write ONE conversational, reply-provoking Threads post in ${lang}. STRICTLY <= 460 characters total including spaces and line breaks (hard limit 500). Strong opening hook, crisp relatable insight, closing question that sparks discussion. No hashtag spam, no links.`,',
         '    "threads/text": `Write ONE conversational, reply-provoking T0 Threads post in ${lang} consistently addressing the reader on «ти». STRICTLY <= 460 characters total. Open with a sharp recognizable everyday phrase or tension (ZERO academic jargon), deliver 1 concrete insight, end with a polarizing discussion question. Max 0-1 hashtags, no links.`,',
         "tighten T0 Threads post prompt for direct «ти» and anti-academic hook",
+    )
+    _replace_once(
+        p,
+        '        const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();\n'
+        '        const gen = await generateSlotContent(env, brandSlug, s, j);',
+        '        const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();\n'
+        '        const gen = await generateSlotContent(env, brandSlug, s, j);',
+        "use resolveAssetForSlot inside cal_attach",
     )
 
     # Upgrade runCalendarReminders: Threads IMAGE/CAROUSEL + Telegram Photo/Album auto-publish + Ideal 5-Min Manual Reminders
@@ -1883,7 +1907,6 @@ def _patch_all(root: Path) -> list[str]:
         '      lines.push("", `<b>${step}. 📁 Файл (Google Drive):</b> <a href="${escapeHtml(effDriveUrl)}">${escapeHtml(assetInfo.label)}</a>`);\n'
         '      step += 1;\n'
         '    }\n\n'
-        '    // Show Title ONLY where platform actually has a separate Title field (YT Shorts / YT Long)\n'
         '    const needsSeparateTitle = s.platform === "youtube" && (s.format === "shorts" || s.format === "long");\n'
         '    if (s.body_text) {\n'
         '      let bodyLabel = "📝 Описание + хэштеги (1 тап — копировать):";\n'
@@ -2063,7 +2086,6 @@ def _patch_all(root: Path) -> list[str]:
         '    let plan = [];\n'
         '    let ytBiweeklySkipped = false;\n'
         '    if (isCard) {\n'
-        '      // Anti-cannibalization for IG: pick ONE format per T1/T1.1 release (alternate Reels 9:16 vs Post 4:5)\n'
         '      const lastIg = await env.DB.prepare(\n'
         '        `SELECT format FROM calendar_slots WHERE brand_slug = ? AND platform = \'instagram\' AND format IN (\'reels\', \'post\') AND status != \'skipped\' ORDER BY scheduled_utc DESC LIMIT 1`\n'
         '      ).bind(brandSlug).first().catch(() => null);\n'
@@ -2077,7 +2099,6 @@ def _patch_all(root: Path) -> list[str]:
         '        { platform: "youtube", format: "post", fallbackTime: tplTime("youtube", "post", "16:00"), body: tgCap, extra: firstComment },\n'
         '      ];\n'
         '    } else if (isCar) {\n'
-        '      // Bi-weekly gate for YouTube Дописи on carousels (max 1x per 14 days)\n'
         '      const cutoff13d = new Date(Date.now() - 13 * 86400_000).toISOString();\n'
         '      const recentYtCar = await env.DB.prepare(\n'
         '        `SELECT cs.slot_id FROM calendar_slots cs JOIN jobs j ON cs.job_id = j.job_id\n'
@@ -2253,14 +2274,11 @@ def _patch_all(root: Path) -> list[str]:
         p,
         '            self.assertEqual(Image.open(t2_1["slides_9x16"][0]).size, (1080, 1920))',
         '            self.assertEqual(Image.open(t2_1["slides_9x16"][0]).size, (1080, 1920))\n'
-        '            # Verify uk_purity catches "попередити можливий біль" calque\n'
         '            from core.uk_purity import audit_ukrainian_text\n'
         '            hits = audit_ukrainian_text("Ви зможете попередити можливий біль.")\n'
         '            self.assertTrue(any("попередити" in h["found"].lower() for h in hits))\n'
-        '            # Verify Pillow-only thumbnail extraction works without ffmpeg\n'
         '            from core.pipeline import _extract_preview_thumb_b64\n'
         '            self.assertTrue(len(_extract_preview_thumb_b64(t1_1["9x16"], td_p)) > 100)\n'
-        '            # Verify collapsible blockquote & short button in telegram_handoff\n'
         '            th_src = (ROOT / "core" / "telegram_handoff.py").read_text(encoding="utf-8")\n'
         '            self.assertIn("<blockquote expandable>", th_src)\n'
         '            self.assertIn("🏛 Разбор ИИ", th_src)',
