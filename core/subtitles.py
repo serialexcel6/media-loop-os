@@ -862,7 +862,8 @@ def join_beats_narration(beats: list[dict[str, object]]) -> tuple[str, set[int]]
     word_cursor = 0
     for i, part in enumerate(non_empty):
         nxt = non_empty[i + 1] if i + 1 < len(non_empty) else ""
-        if part and part[-1] not in ".!?…,:;—–-":
+        core_part = part.rstrip('»"”\')]}')
+        if core_part and core_part[-1] not in ".!?…,:;—–-":
             if not nxt or nxt[0].isupper():
                 part = f"{part}."
         cleaned_parts.append(part)

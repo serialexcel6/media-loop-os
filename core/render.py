@@ -64,17 +64,18 @@ PlayResX: 1080
 PlayResY: 1920
 WrapStyle: 0
 ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{sub_font},74,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,2,95,135,520,1
-Style: T5CenterHero,{sub_font},74,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,1,0,1,6,3,2,95,135,520,1
-Style: T5UpperLeft,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,7,88,260,310,1
-Style: T5UpperRight,{sub_font},64,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,9,260,135,310,1
-Style: T5LowerSafe,{sub_font},66,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,5,2,2,90,135,470,1
-Style: SpeakerA,{sub_font},68,&H00FFFFFF,&H000000FF,&H00090D16,&H80000000,1,0,0,0,100,100,0,0,1,6,3,2,92,135,495,1
-Style: SpeakerB,{sub_font},68,&H00E4E8EE,&H000000FF,&H00090D16,&H80000000,1,1,0,0,100,100,0,0,1,6,3,2,92,135,495,1
-Style: BrandMark,{sub_font},28,&H2883B4D4,&H000000FF,&H66090D16,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,64,64,275,1
+Style: Caption,{sub_font},74,&H00FFFFFF,&H000000FF,&H00110F0E,&H80000000,1,0,0,0,100,100,0,0,1,6,3,2,95,135,520,1
+Style: T5CenterHero,{sub_font},74,&H00FFFFFF,&H000000FF,&H00110F0E,&H80000000,1,0,0,0,100,100,1,0,1,6,3,2,95,135,520,1
+Style: T5UpperLeft,{sub_font},64,&H00FFFFFF,&H000000FF,&H00110F0E,&H80000000,1,0,0,0,100,100,0,0,1,5,2,7,88,260,310,1
+Style: T5UpperRight,{sub_font},64,&H00FFFFFF,&H000000FF,&H00110F0E,&H80000000,1,0,0,0,100,100,0,0,1,5,2,9,260,135,310,1
+Style: T5LowerSafe,{sub_font},66,&H00FFFFFF,&H000000FF,&H00110F0E,&H80000000,1,0,0,0,100,100,0,0,1,5,2,2,90,135,470,1
+Style: SpeakerA,{sub_font},68,&H00FFFFFF,&H000000FF,&H00110F0E,&H80000000,1,0,0,0,100,100,0,0,1,6,3,2,92,135,495,1
+Style: SpeakerB,{sub_font},68,&H00E4E8EE,&H000000FF,&H00110F0E,&H80000000,1,1,0,0,100,100,0,0,1,6,3,2,92,135,495,1
+Style: BrandMark,{sub_font},28,&H1483B4D4,&H000000FF,&H66110F0E,&H80000000,1,0,0,0,100,100,3,0,1,2,1,7,64,64,275,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -581,7 +582,7 @@ def render_vertical_video(
         video_input_args = ["-f", "lavfi", "-i", f"color=c=0x0A0E17:s=1080x1920:r=30:d={total_dur:.2f}"]
         scrim = ""
 
-    vf = f"{scrim}ass='{ass_filter_path}'"
+    vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{scrim}ass='{ass_filter_path}'"
 
     cmd = [
         "ffmpeg",
@@ -601,6 +602,14 @@ def render_vertical_video(
         "21",
         "-pix_fmt",
         "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
         "-c:a",
         "aac",
         "-b:a",

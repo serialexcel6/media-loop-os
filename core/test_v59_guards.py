@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.2.2" in line for line in lines))
+        self.assertTrue(any("v6.2.3" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -194,6 +194,47 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             ch_pair = group_word_chunks(w_pair, max_words=3, max_chars=40, break_after_indices=b_ends)
             self.assertEqual([w.text for w in ch_pair[0]], ["Мовчання", "створює", "невизначеність."])
             self.assertEqual([w.text for w in ch_pair[1]], ["Що"])
+            q_joined, _ = join_beats_narration([
+                {"narration": "Запитай спокійно: «Що тебе виснажує?»"},
+                {"narration": "І витримай паузу."},
+            ])
+            self.assertIn("виснажує?» І", q_joined)
+            self.assertNotIn("?».", q_joined)
+            from core.visuals import enforce_scene_prompt_diversity
+            div = enforce_scene_prompt_diversity([
+                "Raindrops on dark glass",
+                "Silhouette of a man from behind in mist",
+                "Shadowed figure standing on metro platform",
+                "Concrete stairwell with amber light",
+                "Woman silhouette walking away",
+            ])
+            self.assertIn("Silhouette", div[1])
+            self.assertIn("zero people", div[2])
+            self.assertIn("Woman silhouette", div[4])
+            self.assertIn("YCbCr Matrix: TV.709", ass_txt)
+            self.assertIn("&H00110F0E", ass_txt)
+            from core.critic import _format_script_for_editorial_read, _merge_refined_editorial_fields
+            orig_t3 = {
+                "title": "Стара назва",
+                "hook": "Коли кажуть «усе гаразд».",
+                "beats": [
+                    {"narration": "Коли кажуть «усе гаразд».", "on_screen_text": "Усе гаразд", "visual_prompt": "Rainy cafe", "camera_move": "Slow dolly push-in", "cut_type": "hard_cut", "shot_type": "Wide", "subtitle_layout": "center_hero"},
+                    {"narration": "Тиша з трьох слів.", "on_screen_text": "Тиша", "visual_prompt": "Bridge", "camera_move": "Slow pull-back", "cut_type": "fade_black", "shot_type": "Detail", "subtitle_layout": "lower_safe"},
+                ],
+            }
+            read_view = _format_script_for_editorial_read(orig_t3, "t3")
+            self.assertIn("Beat 1: Коли кажуть", read_view)
+            self.assertNotIn("Rainy cafe", read_view)
+            merged_t3 = _merge_refined_editorial_fields(
+                orig_t3,
+                {"title": "Нова назва", "beats": [{"narration": "Коли кажуть «усе гаразд».", "on_screen_text": "Усе гаразд"}, {"narration": "Тиша з двох слів.", "on_screen_text": "Тиша"}]},
+                "t3",
+            )
+            self.assertIsNotNone(merged_t3)
+            self.assertEqual(merged_t3["beats"][1]["narration"], "Тиша з двох слів.")
+            self.assertEqual(merged_t3["beats"][0]["camera_move"], "Slow dolly push-in")
+            self.assertEqual(merged_t3["beats"][1]["cut_type"], "fade_black")
+            self.assertEqual(merged_t3["beats"][0]["visual_prompt"], "Rainy cafe")
 
     def test_v592_ux_and_security_invariants(self):
         repo_root = Path(__file__).resolve().parent.parent

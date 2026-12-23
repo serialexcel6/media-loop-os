@@ -106,6 +106,51 @@ def _generate_cf_flux_image(
         raise RuntimeError(f"Workers AI HTTP {exc.code}: {body[:300]}") from exc
 
 
+NON_HUMAN_NOIR_FALLBACKS = (
+    "Raindrops sliding down dark window glass at night with warm amber city bokeh outside, quiet moody atmosphere, zero people",
+    "Narrow shaft of warm champagne-gold light cutting across a dark brutalist stone corridor and empty doorway, zero people",
+    "Concentric ripples expanding across still dark obsidian water under subtle warm rim reflection, cinematic minimalism, zero people",
+    "Fractured dark glass reflecting warm amber tungsten light against deep matte shadows, crisp editorial macro still life, zero people",
+    "Wet dark cobblestone street at night with blurred warm gold streetlights reflecting in puddles, quiet cinematic stillness, zero people",
+    "Empty wooden table beside a tall dark window with dramatic slanted evening light beams and dust motes, zero people",
+)
+_SILHOUETTE_RE = re.compile(
+    r"\b(silhouette|from behind|back view|man standing|woman standing|figure standing|lonely figure|shadowed figure)\b",
+    re.I,
+)
+
+
+def enforce_scene_prompt_diversity(raw_prompts: list[str], max_human: int = 2) -> list[str]:
+    """Enforces max_human total human/silhouette scenes AND forbids two human/silhouette scenes back-to-back."""
+    out: list[str] = []
+    human_count = 0
+    prev_was_human = False
+    fb_idx = 0
+    for idx, raw in enumerate(raw_prompts, start=1):
+        prompt = str(raw or "").strip()
+        if not prompt:
+            out.append(NON_HUMAN_NOIR_FALLBACKS[fb_idx % len(NON_HUMAN_NOIR_FALLBACKS)])
+            fb_idx += 1
+            prev_was_human = False
+            continue
+        is_human = bool(_SILHOUETTE_RE.search(prompt) or _HUMAN_RE.search(prompt))
+        if is_human:
+            if human_count >= max_human or prev_was_human:
+                reason = "consecutive" if prev_was_human else f"excess (#{human_count + 1})"
+                print(f"[visuals] Scene {idx}: swapping {reason} silhouette for non-human noir variety.", flush=True)
+                out.append(NON_HUMAN_NOIR_FALLBACKS[fb_idx % len(NON_HUMAN_NOIR_FALLBACKS)])
+                fb_idx += 1
+                prev_was_human = False
+            else:
+                human_count += 1
+                prev_was_human = True
+                out.append(prompt)
+        else:
+            prev_was_human = False
+            out.append(prompt)
+    return out
+
+
 def generate_scene_images(
     script: dict[str, Any],
     scenes_dir: Path,
@@ -127,26 +172,11 @@ def generate_scene_images(
         return []
 
     scenes_dir.mkdir(parents=True, exist_ok=True)
-    non_human_fallbacks = (
-        "Raindrops sliding down dark window glass at night with warm amber city bokeh outside, quiet moody atmosphere, zero people",
-        "Narrow shaft of warm champagne-gold light cutting across a dark brutalist stone corridor and empty doorway, zero people",
-        "Concentric ripples expanding across still dark obsidian water under subtle warm rim reflection, cinematic minimalism, zero people",
-        "Fractured dark glass reflecting warm amber tungsten light against deep matte shadows, crisp editorial macro still life, zero people",
-        "Wet dark cobblestone street at night with blurred warm gold streetlights reflecting in puddles, quiet cinematic stillness, zero people",
-        "Empty wooden table beside a tall dark window with dramatic slanted evening light beams and dust motes, zero people",
+    resolved_prompts = enforce_scene_prompt_diversity(
+        [str(b.get("visual_prompt") or "").strip() for b in beats]
     )
-    silhouette_re = re.compile(r"\b(silhouette|from behind|back view|man standing|woman standing|figure standing|lonely figure|shadowed figure)\b", re.I)
-    silhouette_count = 0
     generated: list[Path] = []
-    for idx, beat in enumerate(beats, start=1):
-        prompt = str(beat.get("visual_prompt") or "").strip()
-        if not prompt:
-            prompt = non_human_fallbacks[(idx - 1) % len(non_human_fallbacks)]
-        elif silhouette_re.search(prompt) or _HUMAN_RE.search(prompt):
-            silhouette_count += 1
-            if silhouette_count > 2:
-                print(f"[visuals] Scene {idx}: swapping excess silhouette (#{silhouette_count}) for non-human noir variety.", flush=True)
-                prompt = non_human_fallbacks[(idx - 1) % len(non_human_fallbacks)]
+    for idx, prompt in enumerate(resolved_prompts, start=1):
         out_path = scenes_dir / f"scene_{idx:02d}.jpg"
         for attempt in range(2):
             try:

@@ -58,10 +58,138 @@ def _gemini_json(api_key: str, prompt: str, model: str = "", preferred_model: st
     raise RuntimeError(f"All critic models failed: {last_err}")
 
 
+def _format_script_for_editorial_read(script: dict[str, Any], tier_l: str) -> str:
+    """Builds a clean, noise-free reading view (no FLUX prompts or SFX JSON) so the critic reads the copy as a viewer."""
+    lines = [
+        f"TITLE: {str(script.get('title') or '').strip()}",
+        f"HOOK: {str(script.get('hook') or '').strip()}",
+    ]
+    if tier_l in ("t1", "t1_1"):
+        pts = [str(x).strip() for x in (script.get("key_points") or []) if str(x).strip()]
+        lines.append("KEY POINTS:")
+        for i, pt in enumerate(pts, start=1):
+            lines.append(f"  {i}. {pt}")
+        lines.append(f"CLOSING: {str(script.get('t1_closing') or script.get('viewer_value') or '').strip()}")
+    elif tier_l in ("t2", "t2_1"):
+        slides = list(script.get("carousel_slides") or [])
+        lines.append(f"CAROUSEL SLIDES ({len(slides)} body slides):")
+        for i, s in enumerate(slides, start=2):
+            if isinstance(s, dict):
+                lines.append(f"  Slide {i}: {str(s.get('headline') or '').strip()} — {str(s.get('body') or '').strip()}")
+        lines.append(f"FINAL SLIDE: {str(script.get('t1_closing') or script.get('viewer_value') or '').strip()}")
+        if script.get("research_basis"):
+            lines.append(f"RESEARCH BASIS: {str(script.get('research_basis') or '').strip()}")
+    else:
+        beats = list(script.get("beats") or [])
+        total_words = sum(len(str(b.get("narration") or "").split()) for b in beats if isinstance(b, dict))
+        lines.append(f"SPOKEN SCRIPT ({len(beats)} beats, {total_words} words total):")
+        for i, b in enumerate(beats, start=1):
+            if not isinstance(b, dict):
+                continue
+            spk = str(b.get("speaker") or "").strip().upper()
+            spk_tag = f"[{spk}] " if spk else ""
+            lines.append(f"  Beat {i}: {spk_tag}{str(b.get('narration') or '').strip()}")
+    if script.get("telegram_caption"):
+        lines.append(f"TELEGRAM CAPTION: {str(script.get('telegram_caption') or '').strip()}")
+    return "\n".join(lines)
+
+
+def _extract_editable_editorial_json(script: dict[str, Any], tier_l: str) -> dict[str, Any]:
+    """Extracts ONLY editable editorial text fields for Round 2 so Pass-2 directing, cast & SFX are never overwritten."""
+    payload: dict[str, Any] = {
+        "title": str(script.get("title") or ""),
+        "hook": str(script.get("hook") or ""),
+    }
+    if tier_l in ("t1", "t1_1"):
+        payload["key_points"] = list(script.get("key_points") or [])
+        payload["t1_closing"] = str(script.get("t1_closing") or "")
+        payload["viewer_value"] = str(script.get("viewer_value") or "")
+    elif tier_l in ("t2", "t2_1"):
+        payload["carousel_slides"] = [
+            {"headline": str(s.get("headline") or ""), "body": str(s.get("body") or "")}
+            for s in (script.get("carousel_slides") or [])
+            if isinstance(s, dict)
+        ]
+        payload["t1_closing"] = str(script.get("t1_closing") or "")
+        payload["viewer_value"] = str(script.get("viewer_value") or "")
+        payload["research_basis"] = str(script.get("research_basis") or "")
+    else:
+        payload["beats"] = [
+            {
+                "narration": str(b.get("narration") or ""),
+                "on_screen_text": str(b.get("on_screen_text") or ""),
+            }
+            for b in (script.get("beats") or [])
+            if isinstance(b, dict)
+        ]
+        payload["viewer_value"] = str(script.get("viewer_value") or "")
+    for cap_k in ("telegram_caption", "tiktok_seo_caption", "youtube_title", "youtube_description", "first_comment"):
+        if script.get(cap_k):
+            payload[cap_k] = str(script.get(cap_k) or "")
+    return payload
+
+
+def _merge_refined_editorial_fields(
+    original: dict[str, Any],
+    refined: dict[str, Any],
+    tier_l: str,
+) -> dict[str, Any] | None:
+    """Surgically overlays refined editorial text onto original script, preserving 100% of Pass-2 directing/cast/SFX."""
+    if not isinstance(refined, dict):
+        return None
+    merged = dict(original)
+    for k in ("title", "hook", "viewer_value", "t1_closing", "research_basis", "telegram_caption", "tiktok_seo_caption", "youtube_title", "youtube_description", "first_comment"):
+        val = refined.get(k)
+        if isinstance(val, str) and val.strip():
+            merged[k] = val.strip()
+    if tier_l in ("t1", "t1_1"):
+        kp = refined.get("key_points")
+        if isinstance(kp, list) and len(kp) >= 3 and all(isinstance(x, str) and x.strip() for x in kp[:3]):
+            merged["key_points"] = [x.strip() for x in kp[: len(original.get("key_points") or kp)]]
+        elif not merged.get("title"):
+            return None
+    elif tier_l in ("t2", "t2_1"):
+        orig_slides = list(original.get("carousel_slides") or [])
+        new_slides = refined.get("carousel_slides")
+        if orig_slides:
+            if not (isinstance(new_slides, list) and len(new_slides) == len(orig_slides)):
+                return None
+            merged_slides = []
+            for o_s, n_s in zip(orig_slides, new_slides):
+                item = dict(o_s) if isinstance(o_s, dict) else {}
+                if isinstance(n_s, dict):
+                    if str(n_s.get("headline") or "").strip():
+                        item["headline"] = str(n_s["headline"]).strip()
+                    if str(n_s.get("body") or "").strip():
+                        item["body"] = str(n_s["body"]).strip()
+                merged_slides.append(item)
+            merged["carousel_slides"] = merged_slides
+    else:
+        orig_beats = list(original.get("beats") or [])
+        new_beats = refined.get("beats")
+        if not (isinstance(new_beats, list) and len(new_beats) == len(orig_beats)):
+            return None
+        merged_beats = []
+        for o_b, n_b in zip(orig_beats, new_beats):
+            item = dict(o_b) if isinstance(o_b, dict) else {}
+            if isinstance(n_b, dict):
+                if str(n_b.get("narration") or "").strip():
+                    item["narration"] = str(n_b["narration"]).strip()
+                if str(n_b.get("on_screen_text") or "").strip():
+                    item["on_screen_text"] = str(n_b["on_screen_text"]).strip()
+            merged_beats.append(item)
+        merged["beats"] = merged_beats
+        if merged_beats and str(merged_beats[0].get("narration") or "").strip():
+            merged["hook"] = str(merged_beats[0]["narration"]).strip()
+    if merged.get("telegram_caption"):
+        merged["caption"] = merged["telegram_caption"]
+    return merged
+
+
 def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any, tier: str = "t4") -> dict[str, Any]:
     """2-round Author <-> Critic gate before voiceover & video rendering."""
     tier_l = str(tier or "t4").strip().lower()
-    if not api_key or not isinstance(script, dict) or not (script.get("beats") or script.get("slides")):
+    if not api_key or not isinstance(script, dict) or not (script.get("beats") or script.get("carousel_slides") or script.get("key_points")):
         return script
 
     brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "brand")
@@ -71,29 +199,46 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
     tone = getattr(brand, "tone", "sharp, grounded, zero clickbait")
     forbidden = getattr(brand, "forbidden_phrases", "")
 
-    if tier_l == "t1":
+    if tier_l in ("t1", "t1_1"):
         criteria = (
-            "FORMAT: T1 Swiss-minimal save-card (static PNG or 9s card with pure `#0E0F11` dark canvas, zero AI images).\n"
+            f"FORMAT: {tier_l.upper()} Editorial Save-Card (pure static PNG 9:16 + 4:5).\n"
             "Score 1-10 on:\n"
-            "1. Sharp, complete editorial headline & lead sentence (no truncation or empty slogans).\n"
-            "2. 3 rich, self-contained insight paragraphs (`key_points`) preserving any `**bold gold**` highlight markers.\n"
-            "3. Memorable `t1_closing` reflective question/punchline + zero forbidden phrases."
+            "1. Sharp, complete editorial headline & lead (no truncation, no textbook jargon, consistent direct «ти»).\n"
+            "2. 3 rich, self-contained insight paragraphs (`key_points`) preserving `**bold gold**` highlight markers.\n"
+            "3. Logical coherence: numbers/promises in headline match the points and `t1_closing` literally.\n"
+            "4. Memorable `t1_closing` question/punchline + zero forbidden phrases or Russianisms."
         )
-    elif tier_l == "t2":
+    elif tier_l in ("t2", "t2_1"):
         criteria = (
-            "FORMAT: T2 Editorial Carousel (5-7 slides for Instagram / TikTok Photo / X).\n"
+            f"FORMAT: {tier_l.upper()} 5-Slide Editorial Carousel (9:16 + 4:5).\n"
             "Score 1-10 on:\n"
-            "1. Cover slide scroll-stop tension & crisp title.\n"
-            "2. Cohesive progression across slides with concrete value and preserved `**bold gold**` highlight markers.\n"
-            "3. Strong closing slide & zero fluff/forbidden phrases."
+            "1. Cover slide scroll-stop tension & crisp everyday title (zero academic jargon).\n"
+            "2. Cohesive progression across slides with concrete value and preserved `**bold gold**` markers.\n"
+            "3. Logical coherence: any count, phrase, or promise on the cover matches the slides and ending literally.\n"
+            "4. Strong closing slide + consistent «ти» and zero fluff/Russianisms."
+        )
+    elif tier_l == "t4":
+        criteria = (
+            "FORMAT: T4 Two-Voice Domestic Dialogue (30-40s, 70-95 words, alternating speakers A <-> B).\n"
+            "Score 1-10 on:\n"
+            "1. In-medias-res opening line (Beat 1 feels like a real live conflict, zero narration intro).\n"
+            "2. Natural spoken dialogue (short real human turns, zero essay/textbook lectures, consistent «ти»).\n"
+            "3. Logical & factual coherence: opening quotes, numbers, and ending callback match literally with zero contradictions.\n"
+            "4. Sharp turning point & memorable closing line."
         )
     else:
+        pace_hint = (
+            "STRICT T3 target: 45-58 words (~20-25s) with fast opening beats 1-3."
+            if tier_l == "t3"
+            else "T5 flagship 5-act mini-film (125-195 words, ~55-80s) with visceral human arc."
+        )
         criteria = (
-            f"FORMAT: {tier_l.upper()} Director-grade vertical short video (full story arc, beat-by-beat script, storyboard).\n"
+            f"FORMAT: {tier_l.upper()} Director-grade vertical short video. {pace_hint}\n"
             "Score 1-10 on:\n"
-            "1. First 2 seconds hook tension (zero generic greetings, immediate curiosity/paradox).\n"
-            "2. Zero fluff / filler sentences; crisp spoken rhythm matching the target tier pacing.\n"
-            "3. Brand voice fidelity, cohesive narrative turn, & concrete takeaway."
+            "1. First 2 seconds hook tension (immediate lived-in contrast, zero greetings or textbook abstractions).\n"
+            "2. Live spoken rhythm & pacing (zero dry essay phrases like 'мета полягає в тому' / 'саморегуляція' / 'окреслення меж').\n"
+            "3. STRICT LOGICAL & NUMERICAL COHERENCE (CAP SCORE <= 6 IF BROKEN): read Beats 1..last as one monologue — verify every number, word-count reference (e.g. a 2-word quote must NEVER be called 'three words'), and promised phrase/tool matches literally from start to finish.\n"
+            "4. Brand voice fidelity, consistent «ти», & lingering closing punchline."
         )
 
     uk_rule_block = ukrainian_purity_prompt_block(lang_name)
@@ -119,8 +264,8 @@ BRAND RULES:
 - Tone: {tone}
 - Forbidden phrases: {forbidden}
 {uk_rule_block}{uk_audit_note}
-SCRIPT TO AUDIT:
-{json.dumps(script, ensure_ascii=False)}
+READABLE SCRIPT TO AUDIT (read start-to-finish as one live piece):
+{_format_script_for_editorial_read(script, tier_l)}
 
 {criteria}
 
@@ -149,9 +294,10 @@ Return ONLY valid JSON:
             script["_critic_verdict"] = "passed"
             return script
 
-        # Round 2: Author responds to Critic & sharpens the script (strictly preserving schema & beat count)
+        # Round 2: Author refines ONLY editorial text fields and surgically merges back (preserving Pass-2 directing/cast/SFX)
+        editable_payload = _extract_editable_editorial_json(script, tier_l)
         refine_prompt = f"""You are the Lead Scriptwriter for {brand_name} ({lang_name}).
-The Editorial Critic ({critic_name}) tore into your draft and gave it {score}/10.
+The Editorial Critic ({critic_name}) gave your draft {score}/10.
 
 CRITIC OBJECTIONS:
 {json.dumps(objections, ensure_ascii=False)}
@@ -159,23 +305,23 @@ CRITIC OBJECTIONS:
 FIX INSTRUCTIONS:
 {fix_instr}
 {uk_rule_block}
-ORIGINAL SCRIPT JSON:
-{json.dumps(script, ensure_ascii=False)}
+EDITABLE TEXT JSON:
+{json.dumps(editable_payload, ensure_ascii=False)}
 
-Rewrite ONLY the weak hook/beats to resolve every objection while keeping:
-- The EXACT same JSON keys and structure.
-- The EXACT same number of beats ({len(script.get('beats') or [])}).
-- The EXACT same target language ({lang_name}) and literary naturalness.
-- Visual prompts in English if they were in English.
+RULES FOR REFINEMENT:
+- Resolve every objection while keeping the EXACT same JSON keys and exact same list lengths (beats / carousel_slides / key_points).
+- CRITICAL COHERENCE SYNC: if you shorten or change any quoted phrase, number, or promise in one beat/slide, check the ENTIRE script (title, hook, every beat/slide, ending) and synchronize every dependent reference so start and finish match 100%.
+- Keep pure natural literary {lang_name} on consistent «ти» and preserve `**bold**` markers where present.
 
-Return ONLY the complete refined JSON object."""
+Return ONLY the refined JSON object with the exact same keys."""
 
         refined = _gemini_json(api_key, refine_prompt, preferred_model=pref_m)
-        if isinstance(refined, dict) and isinstance(refined.get("beats"), list) and len(refined["beats"]) == len(script["beats"]):
-            refined["_critic_score"] = max(score, 8)
-            refined["_critic_verdict"] = f"refined_from_{score}"
+        merged = _merge_refined_editorial_fields(script, refined, tier_l)
+        if merged is not None:
+            merged["_critic_score"] = max(score, 8)
+            merged["_critic_verdict"] = f"refined_from_{score}"
             print(f"[{critic_name}] Round 2 refined script cleanly (original {score}/10 -> consensus passed)", flush=True)
-            return refined
+            return merged
 
         script["_critic_score"] = score
         script["_critic_verdict"] = "kept_original"
@@ -471,7 +617,7 @@ def review_rendered_preview(
             dur_note = f"{duration:.1f} сек" if duration > 0 else "неизвестно"
             sub_note = subtitle_method or "неизвестно"
 
-            is_t1 = (tier_label == "T1")
+            is_t1 = (tier_label in ("T1", "T1_1"))
             ass_issues: list[str] = []
             if is_t1:
                 pts_dump = "\n".join(f"{i}. {p}" for i, p in enumerate(script.get("key_points") or [], start=1))
