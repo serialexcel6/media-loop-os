@@ -24,8 +24,9 @@ PREFERRED_TEXT_MODELS = (
 def _http_json(
     url: str,
     payload: dict[str, Any] | None = None,
-    timeout: int = 90,
+    timeout: int = 45,
     api_key: str = "",
+    max_attempts: int = 1,
 ) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers: dict[str, str] = {"Content-Type": "application/json"} if data is not None else {}
@@ -33,7 +34,7 @@ def _http_json(
         headers["x-goog-api-key"] = api_key
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urlopen_with_retry(req, timeout=timeout) as resp:
+        with urlopen_with_retry(req, timeout=timeout, max_attempts=max_attempts) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -43,7 +44,7 @@ def _http_json(
 def discover_text_models(api_key: str) -> list[str]:
     candidates = list(PREFERRED_TEXT_MODELS)
     try:
-        data = _http_json(f"{API_BASE}/models", timeout=30, api_key=api_key)
+        data = _http_json(f"{API_BASE}/models", timeout=15, api_key=api_key, max_attempts=1)
         for model in data.get("models", []):
             name = model.get("name", "").replace("models/", "")
             methods = model.get("supportedGenerationMethods", [])
@@ -83,7 +84,7 @@ def research_trends_and_music(api_key: str, model_name: str, topic: str, languag
     url = f"{API_BASE}/models/{model_name}:generateContent"
     try:
         print(f"[brain] Running live Google Search research ({model_name})...", flush=True)
-        resp = _http_json(url, payload=payload, timeout=60, api_key=api_key)
+        resp = _http_json(url, payload=payload, timeout=25, api_key=api_key, max_attempts=1)
         parts = resp["candidates"][0]["content"]["parts"]
         brief = "".join(p.get("text", "") for p in parts).strip()
         if brief:
@@ -658,7 +659,7 @@ def generate_script(
         for attempt in range(2):
             try:
                 print(f"[brain] Generating full package with {model_name}...", flush=True)
-                resp = _http_json(url, payload=payload, timeout=90, api_key=api_key)
+                resp = _http_json(url, payload=payload, timeout=45, api_key=api_key, max_attempts=1)
                 parts = resp["candidates"][0]["content"]["parts"]
                 raw_text = "".join(p.get("text", "") for p in parts).strip()
                 script = _parse_json_response(raw_text)
@@ -666,6 +667,36 @@ def generate_script(
                 if not beats or not isinstance(beats, list):
                     raise ValueError("Model returned JSON without a valid 'beats' list")
                 if tier == "t3":
+                    wc_t3 = len(" ".join(str(b.get("narration", "")) for b in beats).split())
+                    if wc_t3 > 72:
+                        tighten_t3_prompt = (
+                            f"Tighten this {brand.language} T3 vertical mini-film script to STRICTLY 50-65 words total across "
+                            f"the SAME {len(beats)} beats (~20-25 seconds spoken — NEVER over 26s!). Keep rapid 4-7 word hook cuts on Beats 1-3, "
+                            f"the exact emotional turn, and consistent direct «ти». Return ONLY valid JSON with the exact same schema:\n"
+                            + json.dumps(script, ensure_ascii=False)
+                        )
+                        try:
+                            t3_cap_resp = _http_json(
+                                url,
+                                payload={
+                                    "contents": [{"parts": [{"text": tighten_t3_prompt}]}],
+                                    "generationConfig": {"temperature": 0.35, "responseMimeType": "application/json"},
+                                },
+                                timeout=35,
+                                api_key=api_key,
+                                max_attempts=1,
+                            )
+                            t3_cap_raw = "".join(p.get("text", "") for p in t3_cap_resp["candidates"][0]["content"]["parts"]).strip()
+                            t3_cap_script = _parse_json_response(t3_cap_raw)
+                            t3_cap_beats = t3_cap_script.get("beats")
+                            if isinstance(t3_cap_beats, list) and len(t3_cap_beats) >= 6:
+                                new_wc_t3 = len(" ".join(str(b.get("narration", "")) for b in t3_cap_beats).split())
+                                if 42 <= new_wc_t3 < wc_t3:
+                                    print(f"[brain] Tightened T3 script from {wc_t3} -> {new_wc_t3} words (~20-25s).", flush=True)
+                                    script = t3_cap_script
+                                    beats = t3_cap_beats
+                        except Exception as t3_cap_exc:
+                            print(f"[brain] T3 word-cap tighten warning (keeping {wc_t3}w): {t3_cap_exc}", flush=True)
                     # Pass 2 of T3 Cinema Engine: DP & Editor Cut Sheet
                     try:
                         print(f"[brain] T3 Pass 2: Directing {len(beats)} cinema cuts with {model_name}...", flush=True)
@@ -675,8 +706,9 @@ def generate_script(
                                 "contents": [{"parts": [{"text": _build_t3_director_pass_prompt(script)}]}],
                                 "generationConfig": {"temperature": 0.68, "responseMimeType": "application/json"},
                             },
-                            timeout=85,
+                            timeout=45,
                             api_key=api_key,
+                            max_attempts=1,
                         )
                         t3_raw = "".join(p.get("text", "") for p in t3_dir_resp["candidates"][0]["content"]["parts"]).strip()
                         t3_data = _parse_json_response(t3_raw)
@@ -896,8 +928,9 @@ def generate_script(
             except Exception as exc:
                 print(f"[brain] {model_name} attempt {attempt + 1} failed: {exc}", flush=True)
                 last_error = exc
-                if any(k in str(exc) for k in ("HTTP 503", "HTTP 502", "script too short", "missing visual_bible")):
-                    time.sleep(2)
+                # Immediately fail over to next Gemini model on 503/429/timeout; only retry same model on validation errors
+                if any(k in str(exc) for k in ("script too short", "dialogue too short", "missing visual_bible", "without a valid")) and attempt == 0:
+                    time.sleep(1)
                     continue
                 break
 

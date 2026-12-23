@@ -445,7 +445,7 @@ def _gemini_audio_align(
                 method="POST",
             )
             try:
-                with urlopen_with_retry(req, timeout=55) as resp:
+                with urlopen_with_retry(req, timeout=35, max_attempts=1) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
                 txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
@@ -702,6 +702,63 @@ def _proportional_word_timings(narration_text: str, total_duration: float) -> li
     return result
 
 
+def _decode_wav_to_16k_f32_bytes(audio_wav: Path) -> bytes:
+    """Decodes audio to 16kHz mono float32 PCM bytes without PyAV (immune to PyAV metadata_errors breakage)."""
+    import shutil
+    if shutil.which("ffmpeg"):
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-v", "error",
+                "-i", str(audio_wav),
+                "-ac", "1",
+                "-ar", "16000",
+                "-f", "f32le",
+                "-",
+            ],
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        if proc.stdout:
+            return proc.stdout
+    import struct
+    import wave
+    with wave.open(str(audio_wav), "rb") as wf:
+        sr = wf.getframerate()
+        nch = wf.getnchannels()
+        raw = wf.readframes(wf.getnframes())
+    total_i16 = len(raw) // 2
+    samples = struct.unpack(f"<{total_i16}h", raw)
+    if nch > 1:
+        samples = samples[::nch]
+    if not samples:
+        return b""
+    if sr == 16000:
+        floats = [s / 32768.0 for s in samples]
+    else:
+        ratio = sr / 16000.0
+        out_n = max(1, int(round(len(samples) / ratio)))
+        max_i = len(samples) - 1
+        floats = []
+        for i in range(out_n):
+            pos = i * ratio
+            i0 = int(pos)
+            frac = pos - i0
+            i1 = min(max_i, i0 + 1)
+            floats.append((samples[i0] * (1.0 - frac) + samples[i1] * frac) / 32768.0)
+    return struct.pack(f"<{len(floats)}f", *floats)
+
+
+def _load_audio_16k_float32(audio_wav: Path) -> object:
+    """Returns a writable 16kHz mono float32 numpy array for faster-whisper (bypasses PyAV av.open)."""
+    import numpy as np  # type: ignore
+    raw_f32 = _decode_wav_to_16k_f32_bytes(audio_wav)
+    if not raw_f32:
+        raise ValueError(f"Decoded audio is empty: {audio_wav}")
+    return np.frombuffer(raw_f32, dtype=np.float32).copy()
+
+
 def _run_whisper_transcribe(
     model: object,
     audio_wav: Path,
@@ -719,7 +776,12 @@ def _run_whisper_transcribe(
         kwargs["vad_parameters"] = {"min_silence_duration_ms": 400}
     if lang_code:
         kwargs["language"] = lang_code
-    segments, _ = model.transcribe(str(audio_wav), **kwargs)  # type: ignore[attr-defined]
+    audio_input: object = str(audio_wav)
+    try:
+        audio_input = _load_audio_16k_float32(audio_wav)
+    except Exception as dec_exc:
+        print(f"[subtitles] Direct 16kHz decode fallback to path: {dec_exc}", flush=True)
+    segments, _ = model.transcribe(audio_input, **kwargs)  # type: ignore[attr-defined]
     raw_aligned: list[WordTiming] = []
     for seg in segments:
         for w in seg.words or []:

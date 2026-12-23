@@ -24,8 +24,12 @@ from core.http_retry import urlopen_with_retry
 from core.uk_purity import audit_script_ukrainian, is_ukrainian_lang, ukrainian_purity_prompt_block
 
 
-def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
-    models = [model] if model else ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"]
+def _gemini_json(api_key: str, prompt: str, model: str = "", preferred_model: str = "") -> dict[str, Any]:
+    base_models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"]
+    if model:
+        models = [model]
+    else:
+        models = ([preferred_model] if preferred_model else []) + [m for m in base_models if m != preferred_model]
     last_err: Exception | None = None
     for m in models:
         body = {
@@ -41,7 +45,7 @@ def _gemini_json(api_key: str, prompt: str, model: str = "") -> dict[str, Any]:
             headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "User-Agent": "MediaLoopOS/5.0"},
         )
         try:
-            with urlopen_with_retry(req, timeout=45) as resp:
+            with urlopen_with_retry(req, timeout=35, max_attempts=1) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             raw = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")
             raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
@@ -128,7 +132,8 @@ Return ONLY valid JSON:
   "fix_instructions": "exact instructions for the author to sharpen weak beats"
 }}"""
 
-        review = _gemini_json(api_key, critic_prompt)
+        pref_m = str(script.get("_model") or "").strip()
+        review = _gemini_json(api_key, critic_prompt, preferred_model=pref_m)
         score = int(review.get("score") or 8)
         objections = list(review.get("objections") or [])
         fix_instr = str(review.get("fix_instructions") or "").strip()
@@ -165,7 +170,7 @@ Rewrite ONLY the weak hook/beats to resolve every objection while keeping:
 
 Return ONLY the complete refined JSON object."""
 
-        refined = _gemini_json(api_key, refine_prompt)
+        refined = _gemini_json(api_key, refine_prompt, preferred_model=pref_m)
         if isinstance(refined, dict) and isinstance(refined.get("beats"), list) and len(refined["beats"]) == len(script["beats"]):
             refined["_critic_score"] = max(score, 8)
             refined["_critic_verdict"] = f"refined_from_{score}"
@@ -303,9 +308,9 @@ def _call_single_reviewer(
             headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST",
         )
-        for _att in range(2):
+        for _att in range(1):
             try:
-                with urlopen_with_retry(req, timeout=95) as resp:
+                with urlopen_with_retry(req, timeout=55, max_attempts=1) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
                 txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
@@ -865,7 +870,7 @@ def _synthesize_repair_plan(
             method="POST",
         )
         try:
-            with urlopen_with_retry(req, timeout=60) as resp:
+            with urlopen_with_retry(req, timeout=40, max_attempts=1) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             txt = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
             txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
