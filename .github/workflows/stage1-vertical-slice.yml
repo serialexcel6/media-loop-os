@@ -85,8 +85,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           python3 -m core.pipeline --brand "${{ github.event.inputs.brand }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Algenib' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
-      - name: Notify Telegram on failure
-        if: failure()
+      - name: Notify Telegram on failure or timeout
+        if: failure() || cancelled()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
