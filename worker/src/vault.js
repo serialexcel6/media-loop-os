@@ -539,6 +539,14 @@ export async function runScheduledPublications(env) {
       continue;
     }
 
+    // Single-scheduler rule (v6.5.0): if this job has active/published calendar slots, calendar.js owns all dispatches
+    const hasCalSlot = await env.DB.prepare(
+      `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND status IN ('ready', 'dispatched', 'publishing', 'published') LIMIT 1`
+    ).bind(j.job_id).first().catch(() => null);
+    if (hasCalSlot) {
+      continue;
+    }
+
     // +60s grace buffer prevents Cloudflare cron jitter (e.g. 19:29:59.9) from skipping an exact-minute slot
     if (targetMs > nowMs + 60_000) continue;
 

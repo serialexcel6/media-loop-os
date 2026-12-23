@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.4.1" in line for line in lines))
+        self.assertTrue(any("v6.5.0" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -250,6 +250,94 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertIn("x-goog-api-key", br_src)
         st_src = (repo_root / "core" / "strategist.py").read_text(encoding="utf-8")
         self.assertNotIn("queue_view:14d", st_src)
+
+
+
+    def test_v650_publish_honest_manual_status_and_ig_stories_isolation(self):
+        import json as _json
+        import os as _os
+        import tempfile as _tf
+        from unittest import mock
+        import core.publish as pub
+
+        # Scenario 1: All manual modes -> final_status MUST be 'manual_required', NEVER 'published'
+        status_posts = []
+        def fake_worker(method, path, payload=None):
+            if path == "/api/settings/youtube_privacy":
+                return {"youtube_privacy": "manual"}
+            if path == "/api/settings/telegram_mode":
+                return {"telegram_mode": "manual"}
+            if path == "/api/settings/tiktok_mode":
+                return {"tiktok_mode": "manual"}
+            if path == "/api/settings/threads_mode":
+                return {"threads_mode": "manual"}
+            if path == "/api/settings/instagram_mode":
+                return {"instagram_mode": "manual"}
+            if path == "/api/jobs/job_man":
+                return {
+                    "job_id": "job_man",
+                    "brand_slug": "channel-01-uk",
+                    "status": "publishing",
+                    "script_json": _json.dumps({"title": "Test"}),
+                    "video_meta_json": _json.dumps({"tier": "t3", "drive_file_id": "f1", "tiktok_kit_sent": True}),
+                }
+            if path == "/api/jobs/job_man/status":
+                status_posts.append(payload)
+                return {"ok": True}
+            return {"ok": True}
+
+        with mock.patch.object(pub, "_worker_request", side_effect=fake_worker), \
+             mock.patch.object(pub, "get_google_access_token", return_value=""), \
+             mock.patch.object(pub, "send_alert", return_value={}), \
+             mock.patch.dict(_os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}, clear=False), \
+             mock.patch.object(sys, "argv", ["core.publish", "--job-id", "job_man", "--only", "all"]):
+            rc = pub.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(status_posts), 1)
+        self.assertEqual(status_posts[0]["status"], "manual_required")
+
+        # Scenario 2: IG Reels succeeds, Stories throws -> Reels stays published, slot finalized, NO ig error
+        ig_status_posts = []
+        slot_fin_posts = []
+        def fake_worker_ig(method, path, payload=None):
+            if path.startswith("/api/settings/"):
+                return {path.rsplit("/", 1)[-1]: "auto"}
+            if path == "/api/jobs/job_ig":
+                return {
+                    "job_id": "job_ig",
+                    "brand_slug": "channel-01-uk",
+                    "status": "publishing",
+                    "script_json": _json.dumps({"title": "Reels Test"}),
+                    "video_meta_json": _json.dumps({"tier": "t3", "drive_file_id": "f1"}),
+                }
+            if path == "/api/jobs/job_ig/status":
+                ig_status_posts.append(payload)
+                return {"ok": True}
+            if path == "/api/calendar/slots/finalize-by-job":
+                slot_fin_posts.append(payload)
+                return {"ok": True}
+            return {"ok": True}
+
+        def fake_ig_pub(brand, fmt, **kw):
+            if fmt == "reels":
+                return {"ok": True, "media_id": "ig_reel_555"}
+            raise RuntimeError("Stories endpoint 500")
+
+        with mock.patch.object(pub, "_worker_request", side_effect=fake_worker_ig), \
+             mock.patch.object(pub, "get_google_access_token", return_value="gtok"), \
+             mock.patch.object(pub, "make_file_public_video", return_value=("https://ex/v.mp4", "perm1")), \
+             mock.patch.object(pub, "revoke_file_permission", return_value=None), \
+             mock.patch.object(pub, "_publish_instagram_via_worker", side_effect=fake_ig_pub), \
+             mock.patch.object(pub, "send_alert", return_value={}), \
+             mock.patch.dict(_os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}, clear=False), \
+             mock.patch.object(sys, "argv", ["core.publish", "--job-id", "job_ig", "--only", "instagram"]):
+            rc2 = pub.main()
+        self.assertEqual(rc2, 0)
+        self.assertEqual(ig_status_posts[-1]["status"], "published")
+        self.assertEqual(ig_status_posts[-1]["external_ids"]["instagram_media_id"], "ig_reel_555")
+        self.assertEqual(len(slot_fin_posts), 1)
+        self.assertEqual(slot_fin_posts[0]["status"], "published")
+        self.assertEqual(slot_fin_posts[0]["external_id"], "ig_reel_555")
 
 
 if __name__ == "__main__":

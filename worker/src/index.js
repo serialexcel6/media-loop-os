@@ -1,4 +1,5 @@
 import {
+  finalizeCalendarSlotResult,
   getCalendarDigestSummary,
   handleCalendarCallback,
   runCalendarReminders,
@@ -71,6 +72,7 @@ import { finishInstagramContainer, publishInstagramMedia, syncInstagramAnalytics
 import { handleThreadsOAuthCallback, handleThreadsOAuthStart, publishThreadsPost, syncThreadsAnalytics } from "./threads.js";
 import { syncXAnalytics } from "./x.js";
 import {
+  getTelegramChannelConfig,
   getTopAnalyticsVideos,
   handleAnalyticsCallback,
   handleAnalyticsCommand,
@@ -101,7 +103,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.4.1";
+const OS_VERSION = "6.5.0";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -1229,10 +1231,71 @@ export default {
     if (statusMatch && request.method === "POST") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const body = await request.json().catch(() => ({}));
-      await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
-        .bind(body.status || "published", statusMatch[1])
-        .run();
-      return Response.json({ ok: true });
+      const nextStatus = String(body.status || "").trim().toLowerCase();
+      const allowedJobStatuses = new Set([
+        "queued", "pitch_ready", "pending_approval", "approved", "vaulted", "scheduled",
+        "publishing", "published", "manual_required", "partial_error", "failed", "archived", "deleted", "skipped",
+      ]);
+      if (!nextStatus || !allowedJobStatuses.has(nextStatus)) {
+        return Response.json({ ok: false, error: "valid status is required" }, { status: 400 });
+      }
+      const targetJobId = statusMatch[1];
+      let updRes;
+      if (body.external_ids && typeof body.external_ids === "object" && Object.keys(body.external_ids).length) {
+        const curJob = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
+        if (!curJob) return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
+        let meta = {};
+        try { meta = JSON.parse(curJob.video_meta_json || "{}"); } catch {}
+        const prevReceipts = (meta.publish_receipts && typeof meta.publish_receipts === "object") ? meta.publish_receipts : {};
+        meta.publish_receipts = { ...prevReceipts, ...body.external_ids, updated_at: new Date().toISOString() };
+        for (const k of ["youtube_video_id", "youtube_url", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
+          if (body.external_ids[k]) meta[k] = String(body.external_ids[k]);
+        }
+        updRes = await env.DB.prepare(`UPDATE jobs SET status = ?, video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`)
+          .bind(nextStatus, JSON.stringify(meta), targetJobId)
+          .run();
+      } else {
+        updRes = await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
+          .bind(nextStatus, targetJobId)
+          .run();
+      }
+      if (!(updRes?.meta?.changes > 0)) {
+        return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
+      }
+      return Response.json({ ok: true, status: nextStatus, changes: updRes.meta.changes });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/calendar/slots/finalize-by-job") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => ({}));
+      const fin = await finalizeCalendarSlotResult(env, {
+        slotId: String(body.slot_id || ""),
+        jobId: String(body.job_id || ""),
+        platform: String(body.platform || ""),
+        status: String(body.status || ""),
+        externalId: String(body.external_id || ""),
+        externalUrl: String(body.external_url || ""),
+        receipt: body.receipt || null,
+        error: String(body.error || ""),
+      });
+      return Response.json(fin, { status: fin.ok ? 200 : 404 });
+    }
+
+    const slotResMatch = url.pathname.match(/^\/api\/calendar\/slots\/([a-zA-Z0-9_-]+)\/result$/);
+    if (slotResMatch && request.method === "POST") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => ({}));
+      const fin = await finalizeCalendarSlotResult(env, {
+        slotId: slotResMatch[1],
+        jobId: String(body.job_id || ""),
+        platform: String(body.platform || ""),
+        status: String(body.status || ""),
+        externalId: String(body.external_id || ""),
+        externalUrl: String(body.external_url || ""),
+        receipt: body.receipt || null,
+        error: String(body.error || ""),
+      });
+      return Response.json(fin, { status: fin.ok ? 200 : 404 });
     }
 
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
@@ -1243,6 +1306,24 @@ export default {
 
       const update = await request.json().catch(() => null);
       if (!update) return Response.json({ ok: true });
+
+      const updId = Number(update.update_id);
+      if (Number.isInteger(updId) && updId > 0) {
+        try {
+          await env.DB.prepare(
+            `CREATE TABLE IF NOT EXISTS webhook_dedup (update_id INTEGER PRIMARY KEY, received_at TEXT NOT NULL DEFAULT (datetime('now')))`
+          ).run();
+          const dedupIns = await env.DB.prepare(
+            `INSERT OR IGNORE INTO webhook_dedup (update_id) VALUES (?)`
+          ).bind(updId).run();
+          if (dedupIns?.meta && dedupIns.meta.changes === 0) {
+            return Response.json({ ok: true, dedup: true });
+          }
+          if (updId % 50 === 0) {
+            await env.DB.prepare(`DELETE FROM webhook_dedup WHERE received_at < datetime('now', '-7 days')`).run().catch(() => {});
+          }
+        } catch {}
+      }
 
       if (update.callback_query) {
         await handleCallback(env, ctx, update.callback_query, request.url);

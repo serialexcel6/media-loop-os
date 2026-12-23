@@ -19,3 +19,6 @@ crons = ["*/5 * * * *", "30 4 * * *", "40 4 * * *", "0 5 * * *"]
 binding = "DB"
 database_name = "media-loop-os-db"
 database_id = "__D1_DATABASE_ID__"
+
+[observability]
+enabled = true

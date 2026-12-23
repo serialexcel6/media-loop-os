@@ -170,8 +170,17 @@ CREATE TABLE IF NOT EXISTS calendar_slots (
   reminder_sent INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'template',
   template_key TEXT NOT NULL DEFAULT '',
+  target_tier TEXT NOT NULL DEFAULT '',
+  external_id TEXT NOT NULL DEFAULT '',
+  external_url TEXT NOT NULL DEFAULT '',
+  publish_receipt_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS webhook_dedup (
+  update_id INTEGER PRIMARY KEY,
+  received_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_slots_brand_sched ON calendar_slots(brand_slug, scheduled_utc);
 CREATE INDEX IF NOT EXISTS idx_analytics_videos_brand_plat ON analytics_videos(brand_slug, platform);

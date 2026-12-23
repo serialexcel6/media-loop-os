@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.4.1"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.0"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -103,4 +103,314 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(calSrc.includes("resolveTemplateTier"));
   assert.ok(calSrc.includes("thPayload.imageUrls"));
   assert.ok(pitchSrc.includes("🏛 Разбор ИИ"));
+});
+// === v6.5.0 REAL BEHAVIORAL SCENARIO TESTS (audit regressions) ===
+import workerApp from "../src/index.js";
+import { dispatchWorkflow } from "../src/telegram.js";
+import { getYoutubePrivacy, getTikTokPublishMode } from "../src/reports.js";
+import { publishThreadsPost } from "../src/threads.js";
+import { finalizeCalendarSlotResult, runCalendarReminders } from "../src/calendar.js";
+
+function createMockDb(initial = {}) {
+  const state = {
+    settings: new Map(Object.entries(initial.settings || {})),
+    jobs: new Map(Object.entries(initial.jobs || {})),
+    slots: new Map(Object.entries(initial.slots || {})),
+    approvals: [],
+    webhookDedup: new Set(),
+  };
+  return {
+    _state: state,
+    prepare(sql) {
+      const q = String(sql || "").trim();
+      const stmt = {
+        args: [],
+        bind(...a) { this.args = a; return this; },
+        async first() {
+          if (/FROM settings WHERE key = 'youtube_privacy'/i.test(q)) {
+            const v = state.settings.get("youtube_privacy");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = 'tiktok_publish_mode'/i.test(q)) {
+            const v = state.settings.get("tiktok_publish_mode");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = 'tg_publish_mode'/i.test(q)) {
+            const v = state.settings.get("tg_publish_mode");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = 'threads_publish_mode'/i.test(q)) {
+            const v = state.settings.get("threads_publish_mode");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = 'ig_publish_mode'/i.test(q)) {
+            const v = state.settings.get("ig_publish_mode");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = 'x_publish_mode'/i.test(q)) {
+            const v = state.settings.get("x_publish_mode");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = \?/i.test(q)) {
+            const v = state.settings.get(String(this.args[0]));
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM jobs WHERE job_id = \?/i.test(q)) {
+            return state.jobs.get(String(this.args[0])) || null;
+          }
+          if (/FROM calendar_slots WHERE slot_id = \?/i.test(q)) {
+            return state.slots.get(String(this.args[0])) || null;
+          }
+          if (/FROM calendar_slots WHERE job_id = \? AND platform = \? AND status IN/i.test(q)) {
+            const [jid, plat] = this.args;
+            for (const s of state.slots.values()) {
+              if (s.job_id === jid && s.platform === plat && (s.status === "dispatched" || s.status === "publishing")) return s;
+            }
+            return null;
+          }
+          if (/COUNT\(\*\) AS c FROM calendar_slots/i.test(q)) {
+            const jid = this.args[0];
+            let c = 0;
+            for (const s of state.slots.values()) {
+              if (s.job_id === jid && s.status !== "published" && s.status !== "skipped") c++;
+            }
+            return { c };
+          }
+          return null;
+        },
+        async all() {
+          if (/FROM calendar_slots\s+WHERE status = 'ready' AND reminder_sent = 0/i.test(q)) {
+            return { results: Array.from(state.slots.values()).filter((s) => s.status === "ready" && !s.reminder_sent) };
+          }
+          return { results: [] };
+        },
+        async run() {
+          if (/INSERT OR IGNORE INTO webhook_dedup/i.test(q)) {
+            const id = Number(this.args[0]);
+            if (state.webhookDedup.has(id)) return { meta: { changes: 0 } };
+            state.webhookDedup.add(id);
+            return { meta: { changes: 1 } };
+          }
+          if (/INSERT INTO approvals/i.test(q)) {
+            state.approvals.push({ job_id: this.args[0], chat_id: this.args[1] });
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE jobs SET status = 'publishing'.*WHERE job_id = \? AND status NOT IN/i.test(q)) {
+            const j = state.jobs.get(String(this.args[0]));
+            if (!j || ["publishing", "published", "deleted", "archived", "skipped"].includes(j.status)) {
+              return { meta: { changes: 0 } };
+            }
+            j.status = "publishing";
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE jobs SET status = \?, video_meta_json = \?/i.test(q)) {
+            const [st, meta, jid] = this.args;
+            const j = state.jobs.get(String(jid));
+            if (!j) return { meta: { changes: 0 } };
+            j.status = st;
+            j.video_meta_json = meta;
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE jobs SET status = \?, updated_at/i.test(q)) {
+            const [st, jid] = this.args;
+            const j = state.jobs.get(String(jid));
+            if (!j) return { meta: { changes: 0 } };
+            j.status = st;
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE calendar_slots SET status = 'publishing'.*WHERE slot_id = \? AND status = 'ready'/i.test(q)) {
+            const s = state.slots.get(String(this.args[0]));
+            if (!s || s.status !== "ready") return { meta: { changes: 0 } };
+            s.status = "publishing";
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE calendar_slots SET status = 'dispatched'/i.test(q)) {
+            const [rec, sid] = this.args;
+            const s = state.slots.get(String(sid));
+            if (!s) return { meta: { changes: 0 } };
+            s.status = "dispatched";
+            s.reminder_sent = 1;
+            s.publish_receipt_json = rec;
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE calendar_slots\s+SET status = \?, reminder_sent = \?, external_id = \?/i.test(q)) {
+            const [st, rem, extId, extUrl, rec, sid] = this.args;
+            const s = state.slots.get(String(sid));
+            if (!s) return { meta: { changes: 0 } };
+            s.status = st;
+            s.reminder_sent = rem;
+            s.external_id = extId;
+            s.external_url = extUrl;
+            s.publish_receipt_json = rec;
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 1 } };
+        },
+      };
+      return stmt;
+    },
+  };
+}
+
+test("v6.5.0 dispatchWorkflow accepts both HTTP 204 and HTTP 200", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(null, { status: 204 });
+    const r204 = await dispatchWorkflow({ GH_DISPATCH_TOKEN: "t", GITHUB_OWNER: "o", GITHUB_REPO: "r" }, "w.yml", {});
+    assert.equal(r204.ok, true);
+    globalThis.fetch = async () => new Response(JSON.stringify({ workflow_run_id: 123 }), { status: 200 });
+    const r200 = await dispatchWorkflow({ GH_DISPATCH_TOKEN: "t", GITHUB_OWNER: "o", GITHUB_REPO: "r" }, "w.yml", {});
+    assert.equal(r200.ok, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("v6.5.0 getYoutubePrivacy & getTikTokPublishMode fail closed to manual on D1 error", async () => {
+  const brokenDb = { prepare() { throw new Error("D1 down"); } };
+  assert.equal(await getYoutubePrivacy({ DB: brokenDb }), "manual");
+  assert.equal(await getTikTokPublishMode({ DB: brokenDb }), "manual");
+});
+
+test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (404), merges external_ids", async () => {
+  const db = createMockDb({ jobs: { j1: { job_id: "j1", status: "publishing", video_meta_json: "{}" } } });
+  const env = { DB: db, WORKER_API_SECRET: "sec123" };
+  const r400 = await workerApp.fetch(new Request("https://w.test/api/jobs/j1/status", {
+    method: "POST", headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" }, body: JSON.stringify({}),
+  }), env, {});
+  assert.equal(r400.status, 400);
+  const r404 = await workerApp.fetch(new Request("https://w.test/api/jobs/missing/status", {
+    method: "POST", headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" }, body: JSON.stringify({ status: "published" }),
+  }), env, {});
+  assert.equal(r404.status, 404);
+  const r200 = await workerApp.fetch(new Request("https://w.test/api/jobs/j1/status", {
+    method: "POST", headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "published", external_ids: { youtube_video_id: "yt_abc" } }),
+  }), env, {});
+  assert.equal(r200.status, 200);
+  assert.equal(JSON.parse(db._state.jobs.get("j1").video_meta_json).youtube_video_id, "yt_abc");
+});
+
+test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispatches, stale approve blocked, update_id deduped", async () => {
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init?.body ? String(init.body) : "" });
+    if (String(url).includes("/dispatches")) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+  };
+  try {
+    const db = createMockDb({
+      settings: { active_brand: "channel-01-uk" },
+      jobs: { del1: { job_id: "del1", brand_slug: "channel-01-uk", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
+    });
+    const env = {
+      DB: db,
+      TELEGRAM_WEBHOOK_SECRET: "whsec",
+      TELEGRAM_BOT_TOKEN: "tok",
+      TELEGRAM_CHAT_ID: "42",
+      GH_DISPATCH_TOKEN: "gh",
+      GITHUB_OWNER: "serialexcel6",
+      GITHUB_REPO: "media-loop-os",
+    };
+    const sendCb = (update_id, data) => workerApp.fetch(new Request("https://w.test/telegram/webhook", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": "whsec", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        update_id,
+        callback_query: { id: `cb_${update_id}`, data, from: { id: 42 }, message: { chat: { id: 42 }, message_id: 10 } },
+      }),
+    }), env, {});
+
+    // 1. tg_channel_help must not throw ReferenceError
+    const rHelp = await sendCb(101, "sys_open:tg_channel_help");
+    assert.equal(rHelp.status, 200);
+    assert.ok(calls.some((c) => c.url.includes("sendMessage") && c.body.includes("/set_tg_channel")));
+
+    // 2. retry_ig dispatches stage2-publish.yml with only=instagram
+    calls.length = 0;
+    const rIg = await sendCb(102, "retry_ig:job_xyz");
+    assert.equal(rIg.status, 200);
+    assert.equal(calls.filter((c) => c.url.includes("/dispatches") && c.body.includes('"instagram"')).length, 1);
+
+    // 3. Duplicate update_id (102 again) is deduplicated — zero new dispatches
+    calls.length = 0;
+    const rDup = await sendCb(102, "retry_ig:job_xyz");
+    assert.equal(rDup.status, 200);
+    assert.equal(calls.length, 0);
+
+    // 4. Stale approve on deleted job does NOT insert approval and does NOT dispatch
+    calls.length = 0;
+    const rDel = await sendCb(103, "approve:del1");
+    assert.equal(rDel.status, 200);
+    assert.equal(db._state.approvals.length, 0);
+    assert.equal(calls.filter((c) => c.url.includes("/dispatches")).length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("v6.5.0 Threads retries transient 'The requested resource does not exist' after container check", async () => {
+  const origFetch = globalThis.fetch;
+  let pubCalls = 0;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/threads_publish")) {
+      pubCalls++;
+      if (pubCalls === 1) {
+        return new Response(JSON.stringify({ error: { message: "The requested resource does not exist" } }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ id: "th_post_999" }), { status: 200 });
+    }
+    if (u.includes("fields=status")) {
+      return new Response(JSON.stringify({ status: "FINISHED" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ id: "cont_123" }), { status: 200 });
+  };
+  try {
+    const db = createMockDb({
+      settings: { th_oauth_b1: JSON.stringify({ access_token: "t", user_id: "u1", connected_at: new Date().toISOString() }) },
+    });
+    const res = await publishThreadsPost({ DB: db, THREADS_POLL_DELAY_MS: 0 }, "b1", { text: "Hello Threads" });
+    assert.equal(res.ok, true);
+    assert.equal(res.post_id, "th_post_999");
+    assert.equal(pubCalls, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("v6.5.0 Calendar TG video dispatch sets 'dispatched' (not 'published') until Stage 2 finalize receipt", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/dispatches")) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+  };
+  try {
+    const db = createMockDb({
+      settings: { tg_publish_mode: "auto" },
+      jobs: { jv1: { job_id: "jv1", status: "scheduled", video_meta_json: JSON.stringify({ tier: "t3" }), script_json: "{}" } },
+      slots: {
+        s1: {
+          slot_id: "s1", brand_slug: "b1", platform: "telegram", format: "video", target_tier: "t3",
+          status: "ready", reminder_sent: 0, job_id: "jv1", title: "Vid", body_text: "Cap",
+          scheduled_utc: new Date(Date.now() - 60_000).toISOString(),
+        },
+      },
+    });
+    const env = {
+      DB: db, TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42",
+      GH_DISPATCH_TOKEN: "gh", GITHUB_OWNER: "o", GITHUB_REPO: "r",
+    };
+    await runCalendarReminders(env);
+    assert.equal(db._state.slots.get("s1").status, "dispatched");
+    assert.notEqual(db._state.slots.get("s1").status, "published");
+
+    const fin = await finalizeCalendarSlotResult(env, { jobId: "jv1", platform: "telegram", status: "published", externalId: "777" });
+    assert.equal(fin.ok, true);
+    assert.equal(db._state.slots.get("s1").status, "published");
+    assert.equal(db._state.slots.get("s1").external_id, "777");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

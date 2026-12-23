@@ -272,6 +272,32 @@ async function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function waitForThreadsContainer(containerId, accessToken, { maxAttempts = 5, delayMs = 1400 } = {}) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) await sleepMs(delayMs);
+    const stRes = await fetch(
+      `${TH_API_BASE}/${encodeURIComponent(containerId)}?fields=status,error_message&access_token=${encodeURIComponent(accessToken)}`
+    );
+    const stData = await stRes.json().catch(() => ({}));
+    if (!stRes.ok) {
+      // Transient 404/indexing lag on brand-new container: wait and retry
+      const msg = String(stData?.error?.message || "");
+      if (attempt < maxAttempts - 1 && /does not exist|not found|temporarily/i.test(msg)) {
+        continue;
+      }
+      return { ok: true, status: "UNKNOWN" };
+    }
+    const status = String(stData?.status || "").toUpperCase();
+    if (!status || status === "FINISHED" || status === "PUBLISHED") {
+      return { ok: true, status: status || "FINISHED" };
+    }
+    if (status === "ERROR" || status === "EXPIRED") {
+      return { ok: false, error: String(stData?.error_message || `container ${status}`) };
+    }
+  }
+  return { ok: true, status: "IN_PROGRESS_TIMEOUT" };
+}
+
 export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl = "", imageUrls = [] } = {}) {
   const cfg = await refreshThreadsTokenIfNeeded(env, brandSlug);
   if (!cfg?.access_token) {
@@ -291,17 +317,19 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
   if (!userId) {
     const meRes = await fetch(`${TH_API_BASE}/me?fields=id&access_token=${encodeURIComponent(cfg.access_token)}`);
     const meData = await meRes.json().catch(() => ({}));
-    if (!meRes.ok || !meData?.id) return { ok: false, error: String(meData?.error?.message || "me failed") };
+    if (!meRes.ok || !meData?.id) return { ok: false, error: `me: ${String(meData?.error?.message || "me failed")}` };
     userId = String(meData.id);
   }
 
+  const pollDelay = Number(env?.THREADS_POLL_DELAY_MS ?? 1400);
   let creationId = "";
   let mediaType = "TEXT";
 
   if (validUrls.length >= 2) {
     mediaType = "CAROUSEL";
     const childIds = [];
-    for (const imgU of validUrls) {
+    for (let idx = 0; idx < validUrls.length; idx++) {
+      const imgU = validUrls[idx];
       const itemParams = new URLSearchParams({
         media_type: "IMAGE",
         image_url: imgU,
@@ -311,11 +339,17 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
       const iRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: itemParams });
       const iData = await iRes.json().catch(() => ({}));
       if (!iRes.ok || !iData?.id) {
-        return { ok: false, error: String(iData?.error?.message || `carousel item HTTP ${iRes.status}`) };
+        return { ok: false, error: `carousel_item[${idx + 1}]: ${String(iData?.error?.message || `HTTP ${iRes.status}`)}` };
       }
       childIds.push(String(iData.id));
     }
-    await sleepMs(2200);
+    if (pollDelay > 0) await sleepMs(Math.min(2000, pollDelay));
+    for (let idx = 0; idx < childIds.length; idx++) {
+      const chk = await waitForThreadsContainer(childIds[idx], cfg.access_token, { maxAttempts: 4, delayMs: pollDelay });
+      if (!chk.ok) {
+        return { ok: false, error: `carousel_item_status[${idx + 1}]: ${chk.error}` };
+      }
+    }
     const carParams = new URLSearchParams({
       media_type: "CAROUSEL",
       children: childIds.join(","),
@@ -325,10 +359,13 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
     const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: carParams });
     const cData = await cRes.json().catch(() => ({}));
     if (!cRes.ok || !cData?.id) {
-      return { ok: false, error: String(cData?.error?.message || `carousel container HTTP ${cRes.status}`) };
+      return { ok: false, error: `carousel_container: ${String(cData?.error?.message || `HTTP ${cRes.status}`)}` };
     }
     creationId = String(cData.id);
-    await sleepMs(2000);
+    const carChk = await waitForThreadsContainer(creationId, cfg.access_token, { maxAttempts: 5, delayMs: pollDelay });
+    if (!carChk.ok) {
+      return { ok: false, error: `carousel_status: ${carChk.error}` };
+    }
   } else if (singleUrl || validUrls.length === 1) {
     mediaType = "IMAGE";
     const imgParams = new URLSearchParams({
@@ -340,10 +377,13 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
     const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: imgParams });
     const cData = await cRes.json().catch(() => ({}));
     if (!cRes.ok || !cData?.id) {
-      return { ok: false, error: String(cData?.error?.message || `image container HTTP ${cRes.status}`) };
+      return { ok: false, error: `image_container: ${String(cData?.error?.message || `HTTP ${cRes.status}`)}` };
     }
     creationId = String(cData.id);
-    await sleepMs(2000);
+    const imgChk = await waitForThreadsContainer(creationId, cfg.access_token, { maxAttempts: 5, delayMs: pollDelay });
+    if (!imgChk.ok) {
+      return { ok: false, error: `image_status: ${imgChk.error}` };
+    }
   } else {
     const createParams = new URLSearchParams({
       media_type: "TEXT",
@@ -353,24 +393,37 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
     const cRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads`, { method: "POST", body: createParams });
     const cData = await cRes.json().catch(() => ({}));
     if (!cRes.ok || !cData?.id) {
-      return { ok: false, error: String(cData?.error?.message || `container HTTP ${cRes.status}`) };
+      return { ok: false, error: `text_container: ${String(cData?.error?.message || `HTTP ${cRes.status}`)}` };
     }
     creationId = String(cData.id);
+    if (pollDelay > 0) await sleepMs(Math.min(1000, pollDelay));
+    const txtChk = await waitForThreadsContainer(creationId, cfg.access_token, { maxAttempts: 3, delayMs: pollDelay });
+    if (!txtChk.ok) {
+      return { ok: false, error: `text_status: ${txtChk.error}` };
+    }
   }
 
-  const pubParams = new URLSearchParams({
-    creation_id: creationId,
-    access_token: cfg.access_token,
-  });
-  const pRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads_publish`, {
-    method: "POST",
-    body: pubParams,
-  });
-  const pData = await pRes.json().catch(() => ({}));
-  if (!pRes.ok || !pData?.id) {
-    return { ok: false, error: String(pData?.error?.message || `publish HTTP ${pRes.status}`) };
+  let lastPubErr = "";
+  for (let pubAttempt = 0; pubAttempt < 3; pubAttempt++) {
+    if (pubAttempt > 0 && pollDelay > 0) await sleepMs(pollDelay);
+    const pubParams = new URLSearchParams({
+      creation_id: creationId,
+      access_token: cfg.access_token,
+    });
+    const pRes = await fetch(`${TH_API_BASE}/${encodeURIComponent(userId)}/threads_publish`, {
+      method: "POST",
+      body: pubParams,
+    });
+    const pData = await pRes.json().catch(() => ({}));
+    if (pRes.ok && pData?.id) {
+      return { ok: true, post_id: String(pData.id), media_type: mediaType };
+    }
+    lastPubErr = String(pData?.error?.message || `HTTP ${pRes.status}`);
+    if (!/does not exist|not ready|processing|temporarily/i.test(lastPubErr)) {
+      break;
+    }
   }
-  return { ok: true, post_id: pData.id, media_type: mediaType };
+  return { ok: false, error: `publish(${mediaType}): ${lastPubErr}` };
 }
 
 export async function handleThreadsOAuthStart(request, env) {

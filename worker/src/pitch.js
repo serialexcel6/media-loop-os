@@ -842,7 +842,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     return true;
   }
 
-  const retryMap = { retry_yt: "youtube", retry_tg: "telegram", retry_tt: "tiktok" };
+  const retryMap = { retry_yt: "youtube", retry_tg: "telegram", retry_tt: "tiktok", retry_ig: "instagram" };
   if (action in retryMap) {
     const onlyTarget = retryMap[action];
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
@@ -869,6 +869,22 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Задача не найдена" });
       return true;
     }
+    const curSt = String(existing.status || "").trim().toLowerCase();
+    const blockedApproveStatuses = new Set(["deleted", "archived", "published", "publishing", "skipped"]);
+    if (blockedApproveStatuses.has(curSt)) {
+      await tgApi(token, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: `⚠️ Нельзя одобрить (статус: ${curSt})`,
+      });
+      if (cb.message?.message_id) {
+        await tgApi(token, "editMessageReplyMarkup", {
+          chat_id: chatId,
+          message_id: cb.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        }).catch(() => {});
+      }
+      return true;
+    }
     let script = {};
     let videoMeta = {};
     try { if (existing.script_json) script = JSON.parse(existing.script_json); } catch {}
@@ -876,22 +892,21 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const hasDriveMaster = Boolean(videoMeta.drive_file_id || videoMeta.carousel_folder_id);
     const tier = String(videoMeta.tier || "t3").toLowerCase();
 
-    await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'approve', ?)`)
-      .bind(jobId, chatId)
-      .run();
-
     if (hasDriveMaster) {
       const prevStatus = String(existing.status || "pending_approval");
       const claim = await env.DB.prepare(
-        `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status NOT IN ('publishing', 'published')`
+        `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status NOT IN ('publishing', 'published', 'deleted', 'archived', 'skipped')`
       ).bind(jobId).run();
       if (!(claim?.meta?.changes > 0)) {
         await tgApi(token, "answerCallbackQuery", {
           callback_query_id: cb.id,
-          text: "⚠️ Уже публикуется или опубликовано",
+          text: "⚠️ Уже публикуется, опубликовано или удалено",
         });
         return true;
       }
+      await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'approve', ?)`)
+        .bind(jobId, chatId)
+        .run();
       const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
         job_id: jobId,
         only: "all",
@@ -932,6 +947,9 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       return true;
     }
 
+    await env.DB.prepare(`INSERT INTO approvals (job_id, action, actor_chat_id) VALUES (?, 'approve', ?)`)
+      .bind(jobId, chatId)
+      .run();
     const tgCfg = await getTelegramChannelConfig(env, existing.brand_slug).catch(() => null);
     const channelId = String(tgCfg?.chat_id || env.TG_CHANNEL_ID || env.TELEGRAM_CHANNEL_ID || "").trim();
     const videoFileId = cb.message?.video?.file_id || "";

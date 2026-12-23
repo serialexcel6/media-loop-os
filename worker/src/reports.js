@@ -28,10 +28,11 @@ export async function getYoutubePrivacy(env) {
     const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'youtube_privacy'`).first();
     const val = String(row?.value || "").trim().toLowerCase();
     if (val === "public") return "public";
+    if (val === "unlisted") return "unlisted";
     if (val === "manual" || val === "off") return "manual";
-    return "unlisted";
+    return "manual";
   } catch {
-    return "unlisted";
+    return "manual";
   }
 }
 
@@ -361,9 +362,10 @@ export async function getTikTokPublishMode(env) {
   try {
     const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_publish_mode'`).first();
     const val = String(row?.value || "").trim().toLowerCase();
-    return val === "manual" || val === "off" ? "manual" : "inbox";
+    if (val === "inbox" || val === "inbox_draft") return "inbox";
+    return "manual";
   } catch {
-    return "inbox";
+    return "manual";
   }
 }
 

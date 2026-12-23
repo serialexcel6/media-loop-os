@@ -380,6 +380,7 @@ function clampXText(raw, maxLen = 268) {
 
 function statusIcon(status) {
   if (status === "published") return "✅";
+  if (status === "dispatched" || status === "publishing") return "⏳";
   if (status === "ready") return "🟢";
   if (status === "draft") return "🟡";
   if (status === "skipped") return "⚪";
@@ -494,7 +495,54 @@ export async function ensureCalendarTables(env) {
     )`
   ).run();
   await env.DB.prepare(`ALTER TABLE calendar_slots ADD COLUMN target_tier TEXT NOT NULL DEFAULT ''`).run().catch(() => {});
+  await env.DB.prepare(`ALTER TABLE calendar_slots ADD COLUMN external_id TEXT NOT NULL DEFAULT ''`).run().catch(() => {});
+  await env.DB.prepare(`ALTER TABLE calendar_slots ADD COLUMN external_url TEXT NOT NULL DEFAULT ''`).run().catch(() => {});
+  await env.DB.prepare(`ALTER TABLE calendar_slots ADD COLUMN publish_receipt_json TEXT NOT NULL DEFAULT '{}'`).run().catch(() => {});
   _calTableReady = true;
+}
+
+export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "", platform = "", status = "", externalId = "", externalUrl = "", receipt = null, error = "" } = {}) {
+  await ensureCalendarTables(env);
+  let targetSlot = null;
+  if (slotId) {
+    targetSlot = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(String(slotId)).first();
+  } else if (jobId && platform) {
+    targetSlot = await env.DB.prepare(
+      `SELECT * FROM calendar_slots WHERE job_id = ? AND platform = ? AND status IN ('dispatched', 'publishing') ORDER BY scheduled_utc ASC LIMIT 1`
+    ).bind(String(jobId), String(platform).toLowerCase()).first();
+  }
+  if (!targetSlot) {
+    return { ok: false, error: "slot_not_found" };
+  }
+  const cleanStatus = String(status || "").trim().toLowerCase();
+  if (!["published", "ready", "manual_required", "failed"].includes(cleanStatus)) {
+    return { ok: false, error: "invalid_status" };
+  }
+  const dbStatus = cleanStatus === "published" ? "published" : "ready";
+  const receiptObj = {
+    ...(receipt && typeof receipt === "object" ? receipt : {}),
+    confirmed_status: cleanStatus,
+    external_id: String(externalId || ""),
+    external_url: String(externalUrl || ""),
+    error: String(error || ""),
+    recorded_at: new Date().toISOString(),
+  };
+  await env.DB.prepare(
+    `UPDATE calendar_slots
+     SET status = ?, reminder_sent = ?, external_id = ?, external_url = ?, publish_receipt_json = ?, updated_at = datetime('now')
+     WHERE slot_id = ?`
+  ).bind(
+    dbStatus,
+    dbStatus === "published" ? 1 : 0,
+    String(externalId || targetSlot.external_id || ""),
+    String(externalUrl || targetSlot.external_url || ""),
+    JSON.stringify(receiptObj),
+    targetSlot.slot_id
+  ).run();
+  if (dbStatus === "published" && targetSlot.job_id) {
+    await maybeArchiveJobIfComplete(env, targetSlot.job_id).catch(() => {});
+  }
+  return { ok: true, slot_id: targetSlot.slot_id, status: dbStatus, external_id: String(externalId || "") };
 }
 
 export async function getCalendarTemplate(env, brandSlug) {
@@ -1940,6 +1988,8 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
     empty: "🔴 Пусто (не закрыто)",
     draft: "🟡 Ждёт визуал (сценарий готов)",
     ready: "🟢 Готово к выходу (напомню за 5 мин)",
+    dispatched: "⏳ Отправлено в публикацию (ждём подтверждения площадки)",
+    publishing: "⏳ Публикуется...",
     published: "✅ Опубликовано",
     skipped: "⚪ Списано",
   };
@@ -2117,28 +2167,43 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
         ).bind(s.slot_id).run();
         if (!(claim?.meta?.changes > 0)) continue;
+        const tgSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
+        const tgNeedsCarousel = s.format === "carousel" || isCarouselTier(tgSlotTier);
+        const tgNeedsPhoto = s.format === "photo" || isStaticTier(tgSlotTier);
         let postRes = null;
-        if (s.format === "carousel" && Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
-          const mediaArr = linkedJobMeta.public_urls_4x5.slice(0, 10).map((u, idx) => ({
-            type: "photo",
-            media: u,
-            ...(idx === 0 ? { caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000), parse_mode: "HTML" } : {}),
-          }));
-          postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
-        } else if (s.format === "photo" && linkedJobMeta.public_url_4x5) {
-          postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendPhoto", {
-            chat_id: String(tgCfg.chat_id),
-            photo: String(linkedJobMeta.public_url_4x5),
-            caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000),
-            parse_mode: "HTML",
-          });
+        if (tgNeedsCarousel) {
+          if (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
+            const mediaArr = linkedJobMeta.public_urls_4x5.slice(0, 10).map((u, idx) => ({
+              type: "photo",
+              media: u,
+              ...(idx === 0 ? { caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000), parse_mode: "HTML" } : {}),
+            }));
+            postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
+          } else {
+            postRes = { ok: false, description: "нет публичных URL слайдов 4:5 для карусели (подмена текстом заблокирована)" };
+          }
+        } else if (tgNeedsPhoto) {
+          if (linkedJobMeta.public_url_4x5) {
+            postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendPhoto", {
+              chat_id: String(tgCfg.chat_id),
+              photo: String(linkedJobMeta.public_url_4x5),
+              caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000),
+              parse_mode: "HTML",
+            });
+          } else {
+            postRes = { ok: false, description: "нет публичного URL 4:5 для карточки T1 (подмена текстом заблокирована)" };
+          }
         } else {
           postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
         }
         if (postRes?.ok) {
+          const tgExtId = Array.isArray(postRes?.result)
+            ? String(postRes.result[0]?.message_id || "")
+            : String(postRes?.result?.message_id || "");
+          const tgReceipt = JSON.stringify({ platform: "telegram", format: s.format, message_id: tgExtId, published_at: new Date().toISOString() });
           await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-          ).bind(s.slot_id).run();
+            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(tgExtId, tgReceipt, s.slot_id).run();
           if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
@@ -2172,14 +2237,14 @@ export async function runCalendarReminders(env) {
         only: "telegram",
       });
       if (dispatch?.ok) {
+        const dispReceipt = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
         await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-        ).bind(s.slot_id).run();
-        await maybeArchiveJobIfComplete(env, s.job_id);
+          `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(dispReceipt, s.slot_id).run();
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          `🚀 Автопубликация запущена: ${formatSlotTag(s.platform, s.format)} · ${s.title || s.slot_id}`
+          `⏳ Отправлено в Stage 2 (ждём подтверждения 💬 Telegram): ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
         );
         continue;
       }
@@ -2211,9 +2276,11 @@ export async function runCalendarReminders(env) {
             caption: igCap,
           });
           if (igRes?.ok) {
+            const igExtId = String(igRes?.media_id || igRes?.id || "");
+            const igRec = JSON.stringify({ platform: "instagram", format: "carousel", media_id: igExtId, published_at: new Date().toISOString() });
             await env.DB.prepare(
-              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-            ).bind(s.slot_id).run();
+              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+            ).bind(igExtId, igRec, s.slot_id).run();
             if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
             const stRepost = await publishInstagramMedia(env, s.brand_slug, {
               format: "stories",
@@ -2243,9 +2310,11 @@ export async function runCalendarReminders(env) {
             caption: igCap,
           });
           if (igRes?.ok) {
+            const igExtId = String(igRes?.media_id || igRes?.id || "");
+            const igRec = JSON.stringify({ platform: "instagram", format: "post", media_id: igExtId, published_at: new Date().toISOString() });
             await env.DB.prepare(
-              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-            ).bind(s.slot_id).run();
+              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+            ).bind(igExtId, igRec, s.slot_id).run();
             if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
             const stRepost = await publishInstagramMedia(env, s.brand_slug, {
               format: "stories",
@@ -2273,14 +2342,14 @@ export async function runCalendarReminders(env) {
             only: "instagram",
           });
           if (dispatch?.ok) {
+            const dispReceipt = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
             await env.DB.prepare(
-              `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-            ).bind(s.slot_id).run();
-            await maybeArchiveJobIfComplete(env, s.job_id);
+              `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+            ).bind(dispReceipt, s.slot_id).run();
             await sendText(
               env.TELEGRAM_BOT_TOKEN,
               String(env.TELEGRAM_CHAT_ID),
-              `🚀 Автопубликация запущена: ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id} (+ репост в Stories)`
+              `⏳ Отправлено в Stage 2 (ждём подтверждения 📸 Instagram Reels): ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id}`
             );
             continue;
           }
@@ -2310,9 +2379,11 @@ export async function runCalendarReminders(env) {
       }
       const thRes = await publishThreadsPost(env, s.brand_slug, thPayload);
       if (thRes?.ok) {
+        const thExtId = String(thRes?.post_id || "");
+        const thRec = JSON.stringify({ platform: "threads", media_type: thRes?.media_type || "TEXT", post_id: thExtId, published_at: new Date().toISOString() });
         await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-        ).bind(s.slot_id).run();
+          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(thExtId, thRec, s.slot_id).run();
         if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
@@ -3245,22 +3316,34 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       if (s.format === "reels" && s.job_id) {
         const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "instagram" });
         if (disp?.ok) {
-          await env.DB.prepare(`UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`).bind(s.slot_id).run();
-          await maybeArchiveJobIfComplete(env, s.job_id);
-          await sendText(token, chatId, `🚀 Запущена публикация Reels в 📸 Instagram (+ репост в Stories): ${s.title || s.slot_id}`);
+          const dispRec = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
+          await env.DB.prepare(`UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`).bind(dispRec, s.slot_id).run();
+          await sendText(token, chatId, `⏳ Отправлено в Stage 2 (ждём подтверждения 📸 Instagram Reels): ${s.title || s.slot_id}`);
         } else {
           await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
           await sendText(token, chatId, `⚠️ Не удалось запустить публикацию Reels в Instagram: ${disp?.error || "ошибка workflow"}`);
         }
         return true;
       }
+      if (s.format === "carousel" && !(Array.isArray(jMeta.public_urls_4x5) && jMeta.public_urls_4x5.length >= 2)) {
+        await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
+        await sendText(token, chatId, "⚠️ У этой карусели нет публичных URL слайдов 4:5 (рендер старой версии) — выложи вручную из Google Диска.");
+        return true;
+      }
+      if (s.format === "post" && !jMeta.public_url_4x5) {
+        await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
+        await sendText(token, chatId, "⚠️ У этого поста нет публичного URL 4:5 — выложи вручную из Google Диска.");
+        return true;
+      }
       const igCap = ensureSlotHashtags("instagram", s.format, s.body_text, jScript);
-      const igPayload = s.format === "carousel" && Array.isArray(jMeta.public_urls_4x5) && jMeta.public_urls_4x5.length >= 2
+      const igPayload = s.format === "carousel"
         ? { format: "carousel", mediaUrls: jMeta.public_urls_4x5, caption: igCap }
         : { format: "post", mediaUrl: String(jMeta.public_url_4x5 || ""), caption: igCap };
       const igRes = await publishInstagramMedia(env, s.brand_slug || brandSlug, igPayload);
       if (igRes?.ok) {
-        await env.DB.prepare(`UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`).bind(s.slot_id).run();
+        const igExtId = String(igRes?.media_id || igRes?.id || "");
+        const igRec = JSON.stringify({ platform: "instagram", format: igPayload.format, media_id: igExtId, published_at: new Date().toISOString() });
+        await env.DB.prepare(`UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`).bind(igExtId, igRec, s.slot_id).run();
         if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
         const stUrl = igPayload.mediaUrls?.[0] || igPayload.mediaUrl || "";
         const stRes = stUrl ? await publishInstagramMedia(env, s.brand_slug || brandSlug, { format: "stories", mediaUrl: stUrl }).catch(() => ({ ok: false })) : { ok: false };
@@ -3297,9 +3380,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         }
         const res = await publishThreadsPost(env, s.brand_slug || brandSlug, thPubPayload);
         if (res?.ok) {
+          const thExtId = String(res?.post_id || "");
+          const thRec = JSON.stringify({ platform: "threads", media_type: res?.media_type || "TEXT", post_id: thExtId, published_at: new Date().toISOString() });
           await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-          ).bind(s.slot_id).run();
+            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(thExtId, thRec, s.slot_id).run();
           if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id).catch(() => {});
           await sendText(token, chatId, `✅ Опубликовано в 🧵 Threads: ${s.title || s.slot_id}`);
         } else {
@@ -3314,11 +3399,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       if (s.format === "video" && s.job_id) {
         const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "telegram" });
         if (disp?.ok) {
+          const dispRec = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-          ).bind(s.slot_id).run();
-          await maybeArchiveJobIfComplete(env, s.job_id);
-          await sendText(token, chatId, `🚀 Запущена публикация видео в 💬 Telegram: ${s.title || s.slot_id}`);
+            `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(dispRec, s.slot_id).run();
+          await sendText(token, chatId, `⏳ Отправлено в Stage 2 (ждём подтверждения 💬 Telegram): ${s.title || s.slot_id}`);
         } else {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
@@ -3337,9 +3422,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
       if (res?.ok) {
+        const tgExtId = String(res?.result?.message_id || "");
+        const tgRec = JSON.stringify({ platform: "telegram", format: s.format, message_id: tgExtId, published_at: new Date().toISOString() });
         await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-        ).bind(s.slot_id).run();
+          `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(tgExtId, tgRec, s.slot_id).run();
         if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
         await sendText(token, chatId, `✅ Опубликовано в 💬 Telegram: ${s.title || s.slot_id}`);
       } else {

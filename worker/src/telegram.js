@@ -207,8 +207,8 @@ export async function dispatchWorkflow(env, workflowFile, inputs) {
     },
     body: JSON.stringify({ ref: "main", inputs }),
   });
-  if (res.status === 204) {
-    return { ok: true };
+  if (res.status === 204 || res.status === 200 || res.status === 201) {
+    return { ok: true, status: res.status };
   }
   const text = await res.text().catch(() => "");
   return { ok: false, error: `GitHub HTTP ${res.status}: ${text.slice(0, 200)}` };
