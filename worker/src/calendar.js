@@ -391,12 +391,11 @@ export function formatSlotTag(platform, format, targetTier = "") {
   const p = PLATFORMS[platform] || { icon: "📌", name: platform, short: platform.toUpperCase() };
   const tBadge = targetTier ? ` [${prettyTier(targetTier)}]` : "";
   if (format === "stories") return `${p.icon} ${p.short} Сторис${tBadge || " [T0]"}`;
-  if (targetTier) return `${p.icon} ${p.short}${tBadge}`;
   let f = FORMAT_LABELS[format] || format;
   if (platform === "youtube" && format === "post") f = "Допис";
   else if (platform === "instagram" && format === "post") f = "Пост 4:5";
   else if (platform === "telegram" && format === "post") f = "Пост";
-  return `${p.icon} ${p.short} ${f}`;
+  return `${p.icon} ${p.short} ${f}${tBadge}`;
 }
 
 function makeSlotId() {
@@ -2106,6 +2105,12 @@ export async function runCalendarReminders(env) {
   const xAuto = String(xModeRow?.value || "").trim().toLowerCase() === "auto";
   const igModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ig_publish_mode'`).first().catch(() => null);
   const igAuto = String(igModeRow?.value || "").trim().toLowerCase() === "auto";
+  const ttModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_publish_mode'`).first().catch(() => null);
+  const ttMode = String(ttModeRow?.value || "manual").trim().toLowerCase();
+  const ttAuto = ttMode === "inbox" || ttMode === "inbox_draft";
+  const ytPrivRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'youtube_privacy'`).first().catch(() => null);
+  const ytPriv = String(ytPrivRow?.value || "manual").trim().toLowerCase();
+  const ytAuto = ytPriv === "public" || ytPriv === "unlisted" || ytPriv === "private";
 
   // Auto-generate fresh, trend-grounded posts for upcoming empty Threads/Telegram/X slots (15 min before publish)
   const autoFillFrom = new Date(nowMs - 10 * 60_000).toISOString();
@@ -2411,6 +2416,76 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
       autoFailReason = String(thRes?.error || "ошибка Threads API");
+    }
+
+    // 100% AUTO: TikTok Drafts (Inbox) for video slots when tiktok_publish_mode is inbox / inbox_draft
+    if (s.platform === "tiktok" && s.format === "video" && ttAuto && s.job_id) {
+      const ttSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
+      if (!isCarouselTier(ttSlotTier) && !linkedJobMeta.is_static_card) {
+        const schedMs = Date.parse(s.scheduled_utc);
+        if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
+          continue;
+        }
+        const claim = await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+        ).bind(s.slot_id).run();
+        if (!(claim?.meta?.changes > 0)) continue;
+        const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+          job_id: s.job_id,
+          only: "tiktok",
+        });
+        if (dispatch?.ok) {
+          const dispReceipt = JSON.stringify({ platform: "tiktok", mode: ttMode, stage: "dispatched", dispatched_at: new Date().toISOString() });
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(dispReceipt, s.slot_id).run();
+          await sendText(
+            env.TELEGRAM_BOT_TOKEN,
+            String(env.TELEGRAM_CHAT_ID),
+            `⏳ Отправлено в Stage 2 (загружаем черновик 🎵 TikTok Inbox): ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
+          );
+          continue;
+        }
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+        ).bind(s.slot_id).run();
+        autoFailReason = String(dispatch?.error || "ошибка запуска TikTok publish workflow");
+      }
+    }
+
+    // 100% AUTO: YouTube Shorts / Long video slots when youtube_privacy is public / unlisted / private
+    if (s.platform === "youtube" && (s.format === "shorts" || s.format === "long") && ytAuto && s.job_id) {
+      const ytSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
+      if (!isStaticTier(ytSlotTier) && !isCarouselTier(ytSlotTier) && !linkedJobMeta.is_static_card) {
+        const schedMs = Date.parse(s.scheduled_utc);
+        if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
+          continue;
+        }
+        const claim = await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
+        ).bind(s.slot_id).run();
+        if (!(claim?.meta?.changes > 0)) continue;
+        const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+          job_id: s.job_id,
+          only: "youtube",
+        });
+        if (dispatch?.ok) {
+          const dispReceipt = JSON.stringify({ platform: "youtube", privacy: ytPriv, stage: "dispatched", dispatched_at: new Date().toISOString() });
+          await env.DB.prepare(
+            `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+          ).bind(dispReceipt, s.slot_id).run();
+          await sendText(
+            env.TELEGRAM_BOT_TOKEN,
+            String(env.TELEGRAM_CHAT_ID),
+            `⏳ Отправлено в Stage 2 (ждём подтверждения 📺 YouTube): ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
+          );
+          continue;
+        }
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+        ).bind(s.slot_id).run();
+        autoFailReason = String(dispatch?.error || "ошибка запуска YouTube publish workflow");
+      }
     }
 
     if (autoFailReason) {

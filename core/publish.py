@@ -489,6 +489,7 @@ def main() -> int:
                             tt_pid = str(tt_info.get("publish_id") or "")
                             if tt_pid:
                                 external_ids["tiktok_publish_id"] = tt_pid
+                            slot_outcomes["tiktok"] = {"status": "published", "external_id": tt_pid, "mode": "inbox"}
                             manual_notes.append(
                                 f"📥 TikTok Черновик (Inbox, ждёт выхода в приложении): загружено ({tt_info['size_mb']} MB, {tt_st})"
                             )

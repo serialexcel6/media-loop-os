@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.3"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.4"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -109,7 +109,7 @@ import workerApp from "../src/index.js";
 import { dispatchWorkflow } from "../src/telegram.js";
 import { getYoutubePrivacy, getTikTokPublishMode } from "../src/reports.js";
 import { publishThreadsPost } from "../src/threads.js";
-import { finalizeCalendarSlotResult, runCalendarReminders } from "../src/calendar.js";
+import { finalizeCalendarSlotResult, formatSlotTag, runCalendarReminders } from "../src/calendar.js";
 
 function createMockDb(initial = {}) {
   const state = {
@@ -578,4 +578,52 @@ test("v6.5.2 /api/interruptions and recordInterruption persist Loop Interruption
   assert.equal(inserted[0].rule_number, 6);
   assert.equal(inserted[1].rule_number, 1);
   assert.equal(inserted[1].job_id, "j100");
+});
+
+test("v6.5.4 formatSlotTag keeps format with tier and runCalendarReminders dispatches TikTok Inbox & YouTube Shorts", async () => {
+  assert.ok(formatSlotTag("instagram", "reels", "t1").includes("IG Reels [T1.1]"));
+  assert.ok(formatSlotTag("instagram", "post", "t1").includes("IG Пост 4:5 [T1.1]"));
+  assert.ok(formatSlotTag("tiktok", "video", "t4").includes("TT Видео [T4]"));
+
+  const origFetch = globalThis.fetch;
+  const dispatches = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/dispatches")) {
+      dispatches.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(null, { status: 204 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+  };
+  try {
+    const db = createMockDb({
+      settings: { tiktok_publish_mode: "inbox", youtube_privacy: "unlisted" },
+      jobs: {
+        jtt: { job_id: "jtt", status: "scheduled", video_meta_json: JSON.stringify({ tier: "t4" }), script_json: "{}" },
+        jyt: { job_id: "jyt", status: "scheduled", video_meta_json: JSON.stringify({ tier: "t3" }), script_json: "{}" },
+      },
+      slots: {
+        stt: {
+          slot_id: "stt", brand_slug: "b1", platform: "tiktok", format: "video", target_tier: "t4",
+          status: "ready", reminder_sent: 0, job_id: "jtt", title: "TT Vid", body_text: "Cap",
+          scheduled_utc: new Date(Date.now() - 60_000).toISOString(),
+        },
+        syt: {
+          slot_id: "syt", brand_slug: "b1", platform: "youtube", format: "shorts", target_tier: "t3",
+          status: "ready", reminder_sent: 0, job_id: "jyt", title: "YT Vid", body_text: "Title",
+          scheduled_utc: new Date(Date.now() - 60_000).toISOString(),
+        },
+      },
+    });
+    const env = {
+      DB: db, TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42",
+      GH_DISPATCH_TOKEN: "gh", GITHUB_OWNER: "o", GITHUB_REPO: "r",
+    };
+    await runCalendarReminders(env);
+    assert.equal(db._state.slots.get("stt").status, "dispatched");
+    assert.equal(db._state.slots.get("syt").status, "dispatched");
+    assert.ok(dispatches.some((d) => d.inputs?.job_id === "jtt" && d.inputs?.only === "tiktok"));
+    assert.ok(dispatches.some((d) => d.inputs?.job_id === "jyt" && d.inputs?.only === "youtube"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
