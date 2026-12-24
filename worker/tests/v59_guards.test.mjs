@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.1"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.2"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -543,4 +543,39 @@ test("v6.5.1 buildLimitsReport clearly separates D1 facts, estimates (~), and re
   assert.ok(text.includes("Факт (счётчики D1 и токены)"));
   assert.ok(text.includes("Оценка (~приблизительно"));
   assert.ok(text.includes("Справочно (тарифные рамки"));
+});
+// === v6.5.2 INTERRUPTIONS LOGGING BEHAVIORAL TEST ===
+import { recordInterruption } from "../src/telegram.js";
+
+test("v6.5.2 /api/interruptions and recordInterruption persist Loop Interruptions to D1", async () => {
+  const inserted = [];
+  const db = {
+    prepare(sql) {
+      const q = String(sql || "");
+      return {
+        args: [],
+        bind(...a) { this.args = a; return this; },
+        async first() { return { value: "channel-01-uk" }; },
+        async run() {
+          if (/INSERT INTO interruptions/i.test(q)) {
+            inserted.push({ job_id: this.args[0], brand_slug: this.args[1], rule_number: this.args[2], reason: this.args[3] });
+          }
+          return { meta: { changes: 1 } };
+        },
+      };
+    },
+  };
+  const env = { DB: db, WORKER_API_SECRET: "sec123" };
+  const okDirect = await recordInterruption(env, { brandSlug: "channel-01-uk", jobId: "j99", ruleNumber: 6, reason: "Threads HTTP 500" });
+  assert.equal(okDirect, true);
+  const rApi = await workerApp.fetch(new Request("https://w.test/api/interruptions", {
+    method: "POST",
+    headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" },
+    body: JSON.stringify({ brand_slug: "channel-01-uk", job_id: "j100", rule_number: 1, reason: "Editorial QA block" }),
+  }), env, {});
+  assert.equal(rApi.status, 200);
+  assert.equal(inserted.length, 2);
+  assert.equal(inserted[0].rule_number, 6);
+  assert.equal(inserted[1].rule_number, 1);
+  assert.equal(inserted[1].job_id, "j100");
 });

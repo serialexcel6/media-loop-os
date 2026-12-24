@@ -3,23 +3,27 @@ language: en
 timezone: Europe/Kyiv
 morning_brief_time: "07:00"
 
+# Runtime publish modes are managed live in Cloudflare D1 via Telegram (⚙️ Система -> 📡 Режим публикаций).
 channels:
   telegram:
     enabled: true
-    mode: auto_after_approve
+    mode: auto
+  threads:
+    enabled: true
+    mode: auto
   youtube_shorts:
     enabled: true
-    mode: auto_after_approve
+    mode: manual # manual | unlisted | public
   tiktok:
     enabled: true
-    mode: telegram_handoff # switch to auto_after_approve once TikTok API audit passes
-  instagram_reels:
-    enabled: false
-    mode: auto_after_approve
+    mode: manual # manual | inbox (TikTok Upload API drafts)
+  instagram:
+    enabled: true
+    mode: manual # manual | auto (Option B hybrid: T2 carousels & T3-T5 Reels auto; T1/T0 manual)
   x:
-    enabled: false
-    mode: auto_after_approve
+    enabled: true
+    mode: manual
 
 quota_guards:
-  google_cloud_tts_monthly_char_cap: 800000 # 80% of 1M Neural2/Chirp free tier
-  github_actions_monthly_min_cap: 1600      # 80% of 2,000 free min/mo
+  tavily_monthly_cap: 1000         # alert at 85% via checkSystemHealthAlerts
+  cf_workers_ai_daily_neurons: 10000

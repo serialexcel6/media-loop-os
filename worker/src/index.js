@@ -24,6 +24,7 @@ import {
   makeJobId,
   sendText,
   tgApi,
+  recordInterruption,
 } from "./telegram.js";
 import {
   buildLimitsReport,
@@ -103,7 +104,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.5.1";
+const OS_VERSION = "6.5.2";
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -1265,6 +1266,21 @@ export default {
       return Response.json({ ok: true, status: nextStatus, changes: updRes.meta.changes });
     }
 
+    if (request.method === "POST" && url.pathname === "/api/interruptions") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => ({}));
+      const reason = String(body.reason || "").trim();
+      if (!reason) return Response.json({ ok: false, error: "reason_required" }, { status: 400 });
+      const brandSlug = String(body.brand_slug || (await getActiveBrand(env).catch(() => "default")) || "default").trim();
+      const recorded = await recordInterruption(env, {
+        brandSlug,
+        jobId: body.job_id ? String(body.job_id).trim() : null,
+        ruleNumber: Number(body.rule_number || 6),
+        reason,
+      });
+      return Response.json({ ok: recorded }, { status: recorded ? 200 : 500 });
+    }
+
     if (request.method === "POST" && url.pathname === "/api/calendar/slots/finalize-by-job") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
       const body = await request.json().catch(() => ({}));
@@ -1347,6 +1363,7 @@ export default {
     const notifyCronError = async (phase, err) => {
       const msg = String(err?.message || err || "unknown error").slice(0, 180);
       console.error(`[cron:${phase}]`, msg);
+      await recordInterruption(env, { brandSlug: "default", ruleNumber: 6, reason: `cron:${phase}: ${msg}` });
       if (!env?.TELEGRAM_BOT_TOKEN || !env?.TELEGRAM_CHAT_ID) return;
       try {
         const hourSlot = new Date().toISOString().slice(0, 13);

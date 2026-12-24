@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.1" in line for line in lines))
+        self.assertTrue(any("v6.5.2" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -405,6 +405,25 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         # 3. T1 music_only loudness uses 0.85 instead of quiet 0.28
         rnd_src = (Path(__file__).resolve().parent / "render.py").read_text(encoding="utf-8")
         self.assertIn("music_only=True, music_volume=0.85", rnd_src)
+
+
+
+    def test_v652_revoke_anyone_permissions_only_deletes_public_links(self):
+        from unittest import mock
+        import core.gdrive as gd
+
+        revoked_calls = []
+        fake_perms = {
+            "permissions": [
+                {"id": "owner_1", "type": "user"},
+                {"id": "anyoneWithLink", "type": "anyone"},
+            ]
+        }
+        with mock.patch.object(gd, "_drive_json", return_value=fake_perms), \
+             mock.patch.object(gd, "revoke_file_permission", side_effect=lambda tok, fid, pid: revoked_calls.append((fid, pid))):
+            cnt = gd.revoke_anyone_permissions("tok", "file_abc")
+        self.assertEqual(cnt, 1)
+        self.assertEqual(revoked_calls, [("file_abc", "anyoneWithLink")])
 
 
 if __name__ == "__main__":

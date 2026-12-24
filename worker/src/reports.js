@@ -3,7 +3,7 @@ import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary } from "./calendar.j
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
 
-import { escapeHtml, sendText, tgApi } from "./telegram.js";
+import { escapeHtml, sendText, tgApi, recordInterruption } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
 import { getAnalyticsBriefLine, getTelegramChannelConfig } from "./analytics.js";
 import { getInstagramConfig } from "./instagram.js";
@@ -711,6 +711,10 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
   }
 
   if (alerts.length) {
+    for (const al of alerts) {
+      const plain = String(al).replace(/<[^>]+>/g, "").trim();
+      await recordInterruption(env, { brandSlug: brand, ruleNumber: 2, reason: plain });
+    }
     await sendText(
       env.TELEGRAM_BOT_TOKEN,
       env.TELEGRAM_CHAT_ID,

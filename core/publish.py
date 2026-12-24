@@ -582,6 +582,18 @@ def main() -> int:
         if plat_key in label_map:
             retry_buttons.append([{"text": label_map[plat_key], "callback_data": f"retry_{plat_key}:{job_id}"}])
 
+    if errors:
+        try:
+            err_summary = "; ".join(f"{k}: {m}" for k, m in errors)[:380]
+            _worker_request("POST", "/api/interruptions", {
+                "brand_slug": brand_slug_pub,
+                "job_id": job_id,
+                "rule_number": 6,
+                "reason": f"publish({only}): {err_summary}",
+            })
+        except Exception:
+            pass
+
     reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
     send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
 

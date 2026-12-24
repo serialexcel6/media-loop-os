@@ -1109,3 +1109,24 @@ def revoke_file_permission(access_token: str, file_id: str, permission_id: str) 
         print(f"[gdrive] Revoked temporary public permission {pid} on {fid}", flush=True)
     except Exception as exc:
         print(f"[gdrive] Permission revoke warning ({fid}/{pid}): {exc}", flush=True)
+
+
+def revoke_anyone_permissions(access_token: str, file_id: str) -> int:
+    """Revokes any public 'anyone' permissions on a Google Drive file. Returns count revoked."""
+    fid = str(file_id or "").strip()
+    if not (access_token and fid):
+        return 0
+    revoked = 0
+    try:
+        res = _drive_json(
+            access_token,
+            f"https://www.googleapis.com/drive/v3/files/{fid}/permissions?fields=permissions(id,type)",
+        )
+        perms = res.get("permissions") or []
+        for p in perms:
+            if str(p.get("type") or "").lower() == "anyone" and p.get("id"):
+                revoke_file_permission(access_token, fid, str(p["id"]))
+                revoked += 1
+    except Exception as exc:
+        print(f"[gdrive] List/revoke anyone permission warning ({fid}): {exc}", flush=True)
+    return revoked

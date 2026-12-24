@@ -213,3 +213,18 @@ export async function dispatchWorkflow(env, workflowFile, inputs) {
   const text = await res.text().catch(() => "");
   return { ok: false, error: `GitHub HTTP ${res.status}: ${text.slice(0, 200)}` };
 }
+
+export async function recordInterruption(env, { brandSlug = "default", jobId = null, ruleNumber = 6, reason = "" } = {}) {
+  const cleanReason = String(reason || "").trim().slice(0, 400);
+  if (!env?.DB || !cleanReason) return false;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO interruptions (job_id, brand_slug, rule_number, reason, resolved) VALUES (?, ?, ?, ?, 0)`
+    )
+      .bind(jobId ? String(jobId).trim() : null, String(brandSlug || "default").trim(), Number(ruleNumber || 6), cleanReason)
+      .run();
+    return true;
+  } catch {
+    return false;
+  }
+}

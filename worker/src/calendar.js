@@ -1,4 +1,4 @@
-import { PUBLISH_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
+import { PUBLISH_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi, recordInterruption } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { ukrainianPurityRule } from "./uk_purity.js";
 import { tavilySearch } from "./tavily.js";
@@ -2411,6 +2411,15 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
       autoFailReason = String(thRes?.error || "ошибка Threads API");
+    }
+
+    if (autoFailReason) {
+      await recordInterruption(env, {
+        brandSlug: s.brand_slug || "default",
+        jobId: s.job_id || null,
+        ruleNumber: 6,
+        reason: `auto_publish(${s.platform}/${s.format}): ${autoFailReason}`,
+      });
     }
 
     const kp = getKyivParts(new Date(s.scheduled_utc));

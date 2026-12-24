@@ -34,6 +34,7 @@ from core.gdrive import (
     download_folder_media,
     download_flow_inbox_audio,
     archive_t5_audio_to_library,
+    revoke_anyone_permissions,
     upload_d1_backup,
     download_flow_inbox_media,
     ensure_flow_inbox_folder,
@@ -1167,6 +1168,50 @@ def _run_d1_backup(out_dir: Path, silent: bool = False) -> int:
     uploaded = upload_d1_backup(g_token, out_path)
     total_rows = int(payload.get("total_rows") or 0)
     print(f"[backup] Uploaded {uploaded.get('name')} ({total_rows} rows) to Drive.", flush=True)
+
+    # Hygiene (v6.5.2): revoke stale public 'anyone' PNG permissions on archived/deleted jobs with no active calendar slots
+    try:
+        tables = payload.get("tables") if isinstance(payload.get("tables"), dict) else {}
+        slots_b = tables.get("calendar_slots") or []
+        jobs_b = tables.get("jobs") or []
+        active_job_ids = {
+            str(s.get("job_id") or "").strip()
+            for s in slots_b
+            if str(s.get("status") or "").lower() in ("ready", "dispatched", "publishing", "draft") and s.get("job_id")
+        }
+        stale_fids: list[str] = []
+        seen_fids: set[str] = set()
+        for jb in jobs_b:
+            jid_b = str(jb.get("job_id") or "").strip()
+            if str(jb.get("status") or "").lower() not in ("archived", "deleted") or jid_b in active_job_ids:
+                continue
+            try:
+                jm = json.loads(jb.get("video_meta_json") or "{}")
+            except Exception:
+                jm = {}
+            cands: list[str] = []
+            if jm.get("file_id_4x5"):
+                cands.append(str(jm["file_id_4x5"]).strip())
+            for cfid in (jm.get("carousel_file_ids") or []):
+                if cfid:
+                    cands.append(str(cfid).strip())
+            for u in ([jm.get("public_url_4x5")] + list(jm.get("public_urls_4x5") or [])):
+                if not u:
+                    continue
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(str(u)).query)
+                if qs.get("id"):
+                    cands.append(str(qs["id"][0]).strip())
+            for fid_c in cands:
+                if fid_c and fid_c not in seen_fids:
+                    seen_fids.add(fid_c)
+                    stale_fids.append(fid_c)
+        revoked_total = 0
+        for fid_c in stale_fids[:25]:
+            revoked_total += revoke_anyone_permissions(g_token, fid_c)
+        if revoked_total:
+            print(f"[backup] Revoked {revoked_total} stale public PNG Drive permissions.", flush=True)
+    except Exception as perm_exc:
+        print(f"[backup] Stale PNG permission cleanup skipped/warn: {perm_exc}", flush=True)
     if tg_token and tg_chat and not silent:
         link = uploaded.get("webViewLink") or ""
         link_txt = f' · <a href="{link}">Открыть в Drive</a>' if link else ""
@@ -1256,6 +1301,19 @@ def main() -> int:
     if not script.get("qa_passed", True) and mode in ("pitch", "full"):
         reason = script.get("loop_interruption_reason") or script.get("qa_notes") or "Editorial QA failed"
         print(f"[pipeline] LOOP INTERRUPTED: {reason}", flush=True)
+        try:
+            w_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
+            w_sec = os.environ.get("WORKER_API_SECRET", "").strip()
+            if w_url and w_sec:
+                ireq = urllib.request.Request(
+                    f"{w_url}/api/interruptions",
+                    data=json.dumps({"brand_slug": brand.slug, "job_id": job_id, "rule_number": 1, "reason": str(reason)[:380]}).encode("utf-8"),
+                    method="POST",
+                    headers={"X-Worker-Secret": w_sec, "Content-Type": "application/json", "User-Agent": "MediaLoopOS/6.5.2"},
+                )
+                urlopen_with_retry(ireq, timeout=15).read()
+        except Exception:
+            pass
         if tg_token and tg_chat:
             send_alert(tg_token, tg_chat, f"⚠️ Loop Interrupted [{brand.slug}]: {reason}")
         return 2
