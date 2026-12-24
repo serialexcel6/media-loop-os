@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.2" in line for line in lines))
+        self.assertTrue(any("v6.5.3" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -425,6 +425,80 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertEqual(cnt, 1)
         self.assertEqual(revoked_calls, [("file_abc", "anyoneWithLink")])
 
+
+    def test_v653_drive_cleanup_guards_and_dry_run(self):
+        from datetime import datetime, timezone
+        from unittest import mock
+        import core.drive_cleanup as dc
+
+        now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+        payload = {
+            "tables": {
+                "jobs": [
+                    {"job_id": "20261220111111", "brand_slug": "channel-01-uk", "status": "published", "updated_at": "2026-12-20 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261228222222", "brand_slug": "channel-01-uk", "status": "published", "updated_at": "2026-12-28 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261219333333", "brand_slug": "channel-01-uk", "status": "published", "updated_at": "2026-12-19 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261218444444", "brand_slug": "channel-01-uk", "status": "scheduled", "updated_at": "2026-12-18 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261218555555", "brand_slug": "channel-01-uk", "status": "vaulted", "updated_at": "2026-12-18 12:00:00", "video_meta_json": "{}"},
+                ],
+                "calendar_slots": [
+                    {"job_id": "20261220111111", "status": "published", "scheduled_utc": "2026-12-20T18:00:00Z"},
+                    {"job_id": "20261228222222", "status": "published", "scheduled_utc": "2026-12-28T18:00:00Z"},
+                    {"job_id": "20261219333333", "status": "ready", "scheduled_utc": "2027-01-02T18:00:00Z"},
+                ],
+            }
+        }
+        sel = dc.select_cleanup_eligible_jobs(payload, cooldown_days=7, now_utc=now)
+        self.assertEqual([j["job_id"] for j in sel["eligible_jobs"]], ["20261220111111"])
+        self.assertEqual(sel["skipped_open_slots"], ["20261219333333"])
+        self.assertEqual([x["job_id"] for x in sel["skipped_cooldown"]], ["20261228222222"])
+        self.assertEqual(sel["protected_active_count"], 2)
+
+        subfolders_map = {
+            "root": [{"id": "sys", "name": "_SYSTEM"}, {"id": "projs", "name": "PROJECTS"}],
+            "sys": [{"id": "arch", "name": "archive"}],
+            "projs": [{"id": "b1", "name": "channel-01-uk"}],
+            "b1": [
+                {"id": "masters", "name": "02-MASTERS"},
+                {"id": "sources", "name": "03-SOURCES"},
+                {"id": "flow", "name": "05-FLOW-INBOX"},
+            ],
+            "sources": [{"id": "src_m", "name": "2026-12"}],
+            "src_m": [
+                {"id": "s_elig", "name": "2026-12-20 — Done [111111]"},
+                {"id": "s_cool", "name": "2026-12-28 — Fresh [222222]"},
+                {"id": "s_open", "name": "2026-12-19 — Open [333333]"},
+                {"id": "s_sched", "name": "2026-12-18 — Sched [444444]"},
+            ],
+            "flow": [
+                {"id": "f_elig", "name": "20261220111111"},
+                {"id": "f_vault", "name": "20261218555555"},
+            ],
+        }
+        files_map = {
+            "src_m": [],
+            "arch": [
+                {"id": "z4", "name": "applied_v4.zip", "createdTime": "2026-12-24T10:00:00Z"},
+                {"id": "z3", "name": "applied_v3.zip", "createdTime": "2026-12-23T10:00:00Z"},
+                {"id": "z2", "name": "applied_v2.zip", "createdTime": "2026-12-22T10:00:00Z"},
+                {"id": "z1", "name": "applied_v1.zip", "createdTime": "2026-12-21T10:00:00Z"},
+            ],
+        }
+        trashed_ids = []
+        with mock.patch.object(dc, "ensure_folder", return_value="root"), \
+             mock.patch.object(dc, "list_subfolders_in_folder", side_effect=lambda tok, pid: subfolders_map.get(pid, [])), \
+             mock.patch.object(dc, "list_files_in_folder", side_effect=lambda tok, pid: files_map.get(pid, [])), \
+             mock.patch.object(dc, "trash_drive_item", side_effect=lambda tok, fid: trashed_ids.append(fid) or True):
+            rep_dry = dc.run_drive_cleanup("tok", payload, cooldown_days=7, keep_archive_zips=3, dry_run=True, now_utc=now)
+            self.assertEqual(rep_dry["trashed_count"], 0)
+            self.assertEqual(trashed_ids, [])
+            self.assertEqual([x["id"] for x in rep_dry["sources_candidates"]], ["s_elig"])
+            self.assertEqual([x["id"] for x in rep_dry["flow_candidates"]], ["f_elig"])
+            self.assertEqual([x["id"] for x in rep_dry["archive_zip_candidates"]], ["z1"])
+
+            rep_apply = dc.run_drive_cleanup("tok", payload, cooldown_days=7, keep_archive_zips=3, dry_run=False, now_utc=now)
+            self.assertEqual(rep_apply["trashed_count"], 3)
+            self.assertEqual(trashed_ids, ["s_elig", "f_elig", "z1"])
 
 if __name__ == "__main__":
     unittest.main()

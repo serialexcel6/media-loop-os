@@ -26,6 +26,7 @@ from core.critic import critique_and_refine_script, review_rendered_preview
 from core.strategist import run_breakout_council, run_breakout_hunter, run_single_agent, run_weekly_strategy
 from core.brand_loader import load_brand
 from core.brain import generate_script
+from core.drive_cleanup import format_cleanup_report_html, run_drive_cleanup
 from core.gdrive import (
     download_drive_sfx,
     download_drive_sfx_by_names,
@@ -1141,7 +1142,7 @@ def _prepare_sound_design_assets(
     return sfx_map, sfx_files
 
 
-def _run_d1_backup(out_dir: Path, silent: bool = False) -> int:
+def _run_d1_backup(out_dir: Path, silent: bool = False, cleanup_mode: str = "skip") -> int:
     """Exports full Cloudflare D1 snapshot from Worker /api/backup/export and uploads it to Drive _SYSTEM/archive/d1-backups/."""
     worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
     api_secret = os.environ.get("WORKER_API_SECRET", "").strip()
@@ -1212,6 +1213,32 @@ def _run_d1_backup(out_dir: Path, silent: bool = False) -> int:
             print(f"[backup] Revoked {revoked_total} stale public PNG Drive permissions.", flush=True)
     except Exception as perm_exc:
         print(f"[backup] Stale PNG permission cleanup skipped/warn: {perm_exc}", flush=True)
+    # Safe Drive Auto-Cleanup (v6.5.3): only 03-SOURCES, 05-FLOW-INBOX, _SYSTEM/archive (never 02-MASTERS)
+    if cleanup_mode in ("dry_run", "apply"):
+        try:
+            is_dry = cleanup_mode != "apply"
+            creport = run_drive_cleanup(
+                g_token,
+                payload,
+                cooldown_days=7,
+                keep_archive_zips=3,
+                dry_run=is_dry,
+            )
+            print(
+                f"[backup] Drive cleanup ({cleanup_mode}): candidates={creport['total_candidates']} "
+                f"trashed={creport['trashed_count']} sources={len(creport['sources_candidates'])} "
+                f"flow={len(creport['flow_candidates'])} zips={len(creport['archive_zip_candidates'])} "
+                f"protected={creport['protected_active_count']} open_slots={creport['skipped_open_slots_count']} "
+                f"cooldown={creport['skipped_cooldown_count']}",
+                flush=True,
+            )
+            for it in (creport["sources_candidates"] + creport["flow_candidates"] + creport["archive_zip_candidates"])[:30]:
+                print(f"[backup]   candidate: {it['name']}", flush=True)
+            if tg_token and tg_chat and (is_dry or not silent or creport["trashed_count"] > 0):
+                send_alert(tg_token, tg_chat, format_cleanup_report_html(creport), parse_mode="HTML")
+        except Exception as clean_exc:
+            print(f"[backup] Drive auto-cleanup warning (non-fatal): {clean_exc}", flush=True)
+
     if tg_token and tg_chat and not silent:
         link = uploaded.get("webViewLink") or ""
         link_txt = f' · <a href="{link}">Открыть в Drive</a>' if link else ""
@@ -1262,7 +1289,9 @@ def main() -> int:
     if mode == "sync_brands":
         return _run_sync_brands()
     if mode == "d1_backup":
-        return _run_d1_backup(out_dir, silent=(str(args.topic or "").strip() == "weekly_d1_backup"))
+        t_low = str(args.topic or "").strip().lower()
+        c_mode = "apply" if t_low in ("weekly_d1_backup", "d1_backup_cleanup_apply") else ("dry_run" if t_low == "d1_backup_cleanup_dry_run" else "skip")
+        return _run_d1_backup(out_dir, silent=(t_low == "weekly_d1_backup"), cleanup_mode=c_mode)
     if mode == "sync_analytics":
         return run_sync_analytics(args.brand, silent=(str(args.topic or "").strip() == "sync_analytics_cron"))
     if mode == "sync_competitors":
