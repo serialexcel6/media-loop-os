@@ -50,9 +50,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-medialoop-ml-
       - name: Install system & Python dependencies
+        env:
+          INPUT_MODE: ${{ github.event.inputs.mode || 'full' }}
+          INPUT_TIER: ${{ github.event.inputs.tier || 't3' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'full' }}"
-          TIER="${{ github.event.inputs.tier || 't3' }}"
+          MODE="$INPUT_MODE"
+          TIER="$INPUT_TIER"
           case "$MODE" in
             render|repair|remix_music|t4_assemble|t5_assemble|full)
               if [ "$TIER" != "t1" ] && [ "$TIER" != "t1_1" ] && [ "$TIER" != "t2" ] && [ "$TIER" != "t2_1" ] || [ "$MODE" = "remix_music" ] || [ "$MODE" = "t4_assemble" ] || [ "$MODE" = "t5_assemble" ]; then
@@ -86,12 +89,21 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          INPUT_BRAND: ${{ github.event.inputs.brand }}
+          INPUT_TOPIC: ${{ github.event.inputs.topic }}
+          INPUT_VOICE: ${{ github.event.inputs.voice || 'Algenib' }}
+          INPUT_JOB_ID: ${{ github.event.inputs.job_id }}
+          INPUT_MODE: ${{ github.event.inputs.mode || 'full' }}
+          INPUT_TIER: ${{ github.event.inputs.tier || 't3' }}
         run: |
-          python3 -m core.pipeline --brand "${{ github.event.inputs.brand }}" --topic "${{ github.event.inputs.topic }}" --voice "${{ github.event.inputs.voice || 'Algenib' }}" --job-id "${{ github.event.inputs.job_id }}" --mode "${{ github.event.inputs.mode || 'full' }}" --tier "${{ github.event.inputs.tier || 't3' }}"
+          python3 -m core.pipeline             --brand "$INPUT_BRAND"             --topic "$INPUT_TOPIC"             --voice "$INPUT_VOICE"             --job-id "$INPUT_JOB_ID"             --mode "$INPUT_MODE"             --tier "$INPUT_TIER"
       - name: Notify Telegram on failure or timeout
         if: failure() || cancelled()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          INPUT_JOB_ID: ${{ github.event.inputs.job_id }}
+          GH_REPO: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
         run: |
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=⚠️ Ошибка рендера (Job: ${{ github.event.inputs.job_id }}). Логи: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"             -d "chat_id=${TELEGRAM_CHAT_ID}"             --data-urlencode "text=⚠️ Ошибка рендера (Job: ${INPUT_JOB_ID}). Логи: https://github.com/${GH_REPO}/actions/runs/${GH_RUN_ID}"

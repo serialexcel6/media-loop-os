@@ -19,6 +19,7 @@ permissions:
 jobs:
   apply-update:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +29,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download, Extract, Commit & Trigger Deploy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Pillow for pre-push guard tests
+        run: pip install -q pillow
+
+      - name: Download, Extract, Test, Commit & Trigger Deploy
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -45,6 +53,7 @@ jobs:
           import os
           from pathlib import Path
           import subprocess
+          import sys
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -86,7 +95,7 @@ jobs:
               if parent_id:
                   q += f" and '{parent_id}' in parents"
               url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode({
-                  "q": q, "fields": "files(id,name)", "pageSize": 10
+                  "q": q, "fields": "files(id,name)", "pageSize": 10,
               })
               files = drive_get(token, url).get("files") or []
               return files[0]["id"] if files else None
@@ -100,7 +109,7 @@ jobs:
 
           q = f"'{upd_id}' in parents and trashed = false"
           url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode({
-              "q": q, "fields": "files(id,name,modifiedTime)", "orderBy": "modifiedTime desc", "pageSize": 30
+              "q": q, "fields": "files(id,name,modifiedTime)", "orderBy": "modifiedTime desc", "pageSize": 30,
           })
           files = drive_get(token, url).get("files") or []
           target_name = os.environ.get("TARGET_FILE", "").strip()
@@ -154,6 +163,18 @@ jobs:
               raise RuntimeError(f"No valid files found inside {zip_name}")
           print(f"[update] Extracted {len(extracted)} files: {extracted}")
 
+          for label, cmd in [
+              ("Python guards", [sys.executable, "-m", "unittest", "core/test_v59_guards.py"]),
+              ("Worker JS guards", ["node", "--test", "worker/tests/v59_guards.test.mjs"]),
+          ]:
+              print(f"[update] Running {label}...")
+              test_res = subprocess.run(cmd, text=True, capture_output=True)
+              if test_res.returncode != 0:
+                  print(test_res.stdout)
+                  print(test_res.stderr)
+                  tg_notify(f"🛑 Релиз {zip_name} отклонён: не пройдены автотесты ({label}). Продакшн не затронут.")
+                  raise RuntimeError(f"Pre-push test failed: {label}")
+
           def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
               return subprocess.run(["git", *args], text=True, capture_output=True, check=check)
 
@@ -173,21 +194,10 @@ jobs:
 
           git("commit", "-m", f"Apply Drive update: {zip_name}")
           push_res = git("push", "origin", "HEAD:main", check=False)
-          skipped_workflows = []
           if push_res.returncode != 0:
-              err_text = (push_res.stdout + "\n" + push_res.stderr).lower()
-              if "workflow" in err_text:
-                  print("[update] Token lacks workflow scope — reverting .github/workflows/* and pushing code only...")
-                  skipped_workflows = [p for p in extracted if p.startswith(".github/workflows/")]
-                  git("reset", "--soft", "HEAD~1")
-                  for wf in skipped_workflows:
-                      git("checkout", "HEAD", "--", wf, check=False)
-                      git("reset", "HEAD", "--", wf, check=False)
-                  git("add", "-A")
-                  git("commit", "-m", f"Apply Drive update (code): {zip_name}")
-                  push_res = git("push", "origin", "HEAD:main", check=False)
-              if push_res.returncode != 0:
-                  raise RuntimeError(f"git push failed:\n{push_res.stdout}\n{push_res.stderr}")
+              err_msg = (push_res.stdout + "\n" + push_res.stderr).strip()
+              tg_notify(f"🛑 Релиз {zip_name} не установлен (атомарный отказ git push, частичный пуш запрещён):\n{err_msg[:300]}")
+              raise RuntimeError(f"git push failed (partial release blocked):\n{err_msg}")
 
           arch_id = find_folder(token, "archive", sys_id)
           patch_url = f"https://www.googleapis.com/drive/v3/files/{zip_id}"
@@ -218,16 +228,13 @@ jobs:
               )
               try:
                   with urllib.request.urlopen(disp_req, timeout=20) as resp:
-                      deployed = resp.status == 204
+                      deployed = resp.status in (200, 201, 204)
               except Exception as exc:
                   print(f"[deploy] dispatch warn: {exc}")
 
-          note_wf = ""
-          if skipped_workflows:
-              note_wf = f"\n⚠️ Workflow-файлы пропущены из-за прав токена: {', '.join(skipped_workflows)}"
           dep_line = "\n🚀 Автоматически запущен деплой Cloudflare Worker (~20 сек)!" if deployed else ""
           tg_notify(
-              f"✅ Обновление {zip_name} установлено в GitHub ({len(extracted) - len(skipped_workflows)} файлов)!{note_wf}{dep_line}"
+              f"✅ Обновление {zip_name} прошло тесты и установлено в GitHub ({len(extracted)} файлов)!{dep_line}"
           )
           print("[update] Done!")
           EOF

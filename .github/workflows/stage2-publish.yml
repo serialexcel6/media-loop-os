@@ -8,14 +8,23 @@ on:
         required: true
         type: string
       only:
-        description: "Target platform: all, telegram, youtube, tiktok"
+        description: "Target platform: all, telegram, youtube, tiktok, instagram"
         required: false
         default: "all"
+        type: string
+      slot_id:
+        description: "Optional calendar slot_id to finalize with confirmed publish receipt"
+        required: false
+        default: ""
         type: string
 
 jobs:
   publish:
+    concurrency:
+      group: publish-${{ inputs.job_id }}-${{ inputs.only || 'all' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,4 +44,10 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           INPUT_JOB_ID: ${{ inputs.job_id }}
           INPUT_ONLY: ${{ inputs.only }}
-        run: python3 -u -m core.publish --job-id "$INPUT_JOB_ID" --only "$INPUT_ONLY"
+          INPUT_SLOT_ID: ${{ inputs.slot_id }}
+        run: |
+          if [ -n "$INPUT_SLOT_ID" ]; then
+            python3 -u -m core.publish --job-id "$INPUT_JOB_ID" --only "$INPUT_ONLY" --slot-id "$INPUT_SLOT_ID"
+          else
+            python3 -u -m core.publish --job-id "$INPUT_JOB_ID" --only "$INPUT_ONLY"
+          fi
