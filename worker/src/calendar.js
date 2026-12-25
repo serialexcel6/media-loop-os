@@ -6,6 +6,7 @@ import { getRecentTopicTitles } from "./signals.js";
 import { getTelegramChannelConfig } from "./analytics.js";
 import { publishThreadsPost } from "./threads.js";
 import { publishInstagramMedia } from "./instagram.js";
+import { fmtNum, getUiLang, t } from "./i18n.js";
 
 const KYIV_TZ = "Europe/Kyiv";
 
@@ -26,19 +27,19 @@ export const PLATFORMS = {
 
 export const FORMAT_LABELS = {
   shorts: "Shorts",
-  long: "Длинное видео",
-  video: "Видео",
-  photo: "Фото / 8с",
-  image: "Фото 4:5",
-  thread: "Обложка + тред",
+  long: "Long video",
+  video: "Video",
+  photo: "Photo / 8s",
+  image: "Image 4:5",
+  thread: "Cover + thread",
   reels: "Reels",
-  carousel: "Карусель",
-  stories: "Сторис",
-  post: "Допис / Пост",
-  text: "Текст (T0)",
+  carousel: "Carousel",
+  stories: "Stories",
+  post: "Post",
+  text: "Text (T0)",
 };
 
-const DOW_LABELS = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+const DOW_LABELS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const TEMPLATE_VERSION = 9;
 
@@ -113,34 +114,34 @@ export function ensureSlotHashtags(platform, format, bodyText, script = {}) {
   return tags ? `${base}\n\n${tags}` : base;
 }
 
-export function resolveAssetForSlot(meta = {}, platform = "", format = "") {
+export function resolveAssetForSlot(meta = {}, platform = "", format = "", lang = "en") {
   const tier = String(meta.tier || "t3").toLowerCase();
   const p = String(platform || "").toLowerCase();
   const f = String(format || "").toLowerCase();
   if (isStaticTier(tier)) {
     if (p === "tiktok" || p === "youtube" || (p === "instagram" && (f === "reels" || f === "stories"))) {
-      return { url: String(meta.drive_url_9x16 || meta.drive_url || ""), label: "Оригинал 9:16 PNG (8с Reels / Shorts / TikTok)" };
+      return { url: String(meta.drive_url_9x16 || meta.drive_url || ""), label: t(lang, "cal_asset_9x16_png") };
     }
-    return { url: String(meta.drive_url_4x5 || meta.drive_url || ""), label: "Оригинал 4:5 PNG (IG Пост / X / YT Допис)", publicUrl: String(meta.public_url_4x5 || "") };
+    return { url: String(meta.drive_url_4x5 || meta.drive_url || ""), label: t(lang, "cal_asset_4x5_png"), publicUrl: String(meta.public_url_4x5 || "") };
   }
   if (isCarouselTier(tier)) {
     if (p === "tiktok") {
-      return { url: String(meta.drive_url_9x16 || meta.carousel_drive_url || meta.drive_url || ""), label: "Папка слайдов 9:16 (TikTok Photo)" };
+      return { url: String(meta.drive_url_9x16 || meta.carousel_drive_url || meta.drive_url || ""), label: t(lang, "cal_asset_tt_slides") };
     }
     if (p === "x") {
-      return { url: String(meta.cover_4x5_url || meta.drive_url_4x5 || meta.drive_url || ""), label: "Обложка 4:5 (для X-треда)" };
+      return { url: String(meta.cover_4x5_url || meta.drive_url_4x5 || meta.drive_url || ""), label: t(lang, "cal_asset_x_cover") };
     }
     return {
       url: String(meta.drive_url_4x5 || meta.carousel_drive_url || meta.drive_url || ""),
-      label: p === "youtube" ? "Папка слайдов 4:5 (YouTube Допис, 5 шт.)" : "Папка слайдов 4:5 (IG / TG / Threads)",
+      label: p === "youtube" ? t(lang, "cal_asset_yt_slides") : t(lang, "cal_asset_4x5_slides"),
       publicUrls: Array.isArray(meta.public_urls_4x5) ? meta.public_urls_4x5 : [],
     };
   }
   if (p === "tiktok" || (p === "instagram" && f === "reels")) {
     const cleanUrl = String(meta.tiktok_drive_url || "");
-    if (cleanUrl) return { url: cleanUrl, label: "Clean MP4 9:16 (без музыки — под трендовый звук)" };
+    if (cleanUrl) return { url: cleanUrl, label: t(lang, "cal_asset_clean_mp4") };
   }
-  return { url: String(meta.drive_url || meta.tiktok_drive_url || ""), label: "Master MP4 9:16 (голос + музыка + SFX)" };
+  return { url: String(meta.drive_url || meta.tiktok_drive_url || ""), label: t(lang, "cal_asset_master_mp4") };
 }
 
 const DEFAULT_TEMPLATE = [
@@ -148,7 +149,7 @@ const DEFAULT_TEMPLATE = [
   // Internal tier codes -> UI labels: t1=T1.1, t1_1=T1.2, t2=T2.1, t2_1=T2.2, t3=T3, t4=T4, t5_alt=biweekly T5/T4, t0=T0
   // TikTok (7/wk): 1x T1.1, 1x T1.2, 1x T2.1, 1x T2.2, 1x T3, 1x T4, 1x T5* (strict 1 main post/day)
   // Instagram (7/wk): 1x T1.1, 1x T1.2, 1x T2.1, 1x T2.2, 1x T3, 1x T4, 1x T5* (strict 1 main post/day)
-  // YouTube Shorts (7/wk): 2x T1.1, 2x T1.2, 1x T3, 1x T4, 1x T5* (no YT Допис, no carousels)
+  // YouTube Shorts (7/wk): 2x T1.1, 2x T1.2, 1x T3, 1x T4, 1x T5* (no YT Community posts, no carousels)
   // Stories (19:45): alternating TT Stories [T0] (Mon/Wed/Fri) & IG Stories [T0] (Tue/Thu/Sun)
   // Autopilot: Telegram (all tiers + T0 posts) & Threads (2x/day T0 + T1.1/T1.2/T2.1/T2.2)
 
@@ -390,11 +391,11 @@ function statusIcon(status) {
 export function formatSlotTag(platform, format, targetTier = "") {
   const p = PLATFORMS[platform] || { icon: "📌", name: platform, short: platform.toUpperCase() };
   const tBadge = targetTier ? ` [${prettyTier(targetTier)}]` : "";
-  if (format === "stories") return `${p.icon} ${p.short} Сторис${tBadge || " [T0]"}`;
+  if (format === "stories") return `${p.icon} ${p.short} Stories${tBadge || " [T0]"}`;
   let f = FORMAT_LABELS[format] || format;
-  if (platform === "youtube" && format === "post") f = "Допис";
-  else if (platform === "instagram" && format === "post") f = "Пост 4:5";
-  else if (platform === "telegram" && format === "post") f = "Пост";
+  if (platform === "youtube" && format === "post") f = "Post";
+  else if (platform === "instagram" && format === "post") f = "Post 4:5";
+  else if (platform === "telegram" && format === "post") f = "Post";
   return `${p.icon} ${p.short} ${f}${tBadge}`;
 }
 
@@ -818,7 +819,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
     ).bind(brandSlug, now.toISOString()).run().catch(() => {});
   }
   if (curVer < 9) {
-    // v6.3.0: upgrade to Tiered Calendar 2.2 (T0-T5 matrix, alternating IG/TT Stories, no YT Допис)
+    // v6.3.0: upgrade to Tiered Calendar 2.2 (T0-T5 matrix, alternating IG/TT Stories, no YT Community posts)
     await saveCalendarTemplate(env, brandSlug, DEFAULT_TEMPLATE.map((x) => ({ ...x })));
     await env.DB.prepare(
       `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND (source = 'template' OR (platform = 'youtube' AND format = 'post')) AND scheduled_utc >= ?`
@@ -969,8 +970,8 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
     }
   }
   tryShift("telegram", "post", "00", { minSamples: 3, minHour: 10, maxHour: 22 });
-  tryShift("threads", "text", "30", { minSamples: 3, minHour: 9, maxHour: 15, idSuffix: "_th_am", labelSuffix: " дн." });
-  tryShift("threads", "text", "30", { minSamples: 3, minHour: 16, maxHour: 22, idSuffix: "_th_pm", labelSuffix: " веч." });
+  tryShift("threads", "text", "30", { minSamples: 3, minHour: 9, maxHour: 15, idSuffix: "_th_am", labelSuffix: " AM" });
+  tryShift("threads", "text", "30", { minSamples: 3, minHour: 16, maxHour: 22, idSuffix: "_th_pm", labelSuffix: " PM" });
 
   if (changes.length > 0) {
     await saveCalendarTemplate(env, brandSlug, tpl);
@@ -978,7 +979,7 @@ export async function runWeeklyAdaptiveTiming(env, brandSlug) {
       `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template' AND scheduled_utc > ?`
     ).bind(brandSlug, new Date().toISOString()).run();
     await syncCalendarWindow(env, brandSlug, { force: true });
-    const note = `сдвинул слоты (${changes.join(", ")}) по медиане просмотров`;
+    const note = `shifted slots (${changes.join(", ")}) by median views`;
     await env.DB.prepare(
       `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
@@ -1079,7 +1080,8 @@ export async function getJobCrossPostLine(env, jobId) {
       const ico = st === "published" ? "✅" : st === "ready" ? "🟢" : st === "draft" ? "🟡" : "⬜";
       return `${PLATFORMS[p].short} ${ico}`;
     });
-    return `🌐 <b>Выходы:</b> ${parts.join(" · ")}`;
+    const lang = await getUiLang(env);
+    return t(lang, "cal_crosspost_line", { parts: parts.join(" · ") });
   } catch {
     return "";
   }
@@ -1110,7 +1112,7 @@ async function callGeminiJson(env, prompt, maxTokens = 1400, opts = {}) {
   let effectivePrompt = prompt;
   let useNativeSearch = useSearch;
   if (useSearch && env.TAVILY_API_KEY) {
-    const qHint = String(prompt || "").split("\n").slice(0, 3).join(" ").replace(/[^a-zA-Z0-9а-яА-ЯёЁіїєґІЇЄҐ\s-]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    const qHint = String(prompt || "").split("\n").slice(0, 3).join(" ").replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 160);
     const tRes = await tavilySearch(env, qHint, { maxResults: 5, days: 14 });
     if (tRes.ok && tRes.results.length) {
       const ctxBlock = tRes.results.map((r, i) => `[${i + 1}] ${r.title}: ${r.content}`).join("\n");
@@ -1293,7 +1295,7 @@ export async function runWeeklyPlaybookUpdate(env, brandSlug) {
     .join("\n");
 
   if (!winners && !outliers) {
-    return { ok: false, error: "Недостаточно данных аналитики для обучения Playbook" };
+    return { ok: false, error: "Insufficient analytics data to train Playbook" };
   }
 
   const prompt = `You are the chief growth & retention strategist for brand "${brandName}" (content language: ${lang}).
@@ -1430,7 +1432,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest insight, law, or aphorism of the post (1-2 sentences).
 4) Final line: a short, natural closing question in <i>...</i> to invite comments.
 5) In extra_text, put ONLY a 2-4 word English visual search query for a moody, atmospheric stock photo matching the brand's aesthetic and this post's theme (e.g. "dark minimalist marble shadow" or "moody silhouette window rain").`,
-    "threads/text": `Write ONE conversational, reply-provoking T0 Threads post in ${lang} consistently addressing the reader on «ти». STRICTLY <= 460 characters total. Open with a sharp recognizable everyday phrase or tension (ZERO academic jargon), deliver 1 concrete insight, end with a polarizing discussion question. Max 0-1 hashtags, no links.`,
+    "threads/text": `Write ONE conversational, reply-provoking T0 Threads post in ${lang} consistently addressing the reader with informal singular you. STRICTLY <= 460 characters total. Open with a sharp recognizable everyday phrase or tension (ZERO academic jargon), deliver 1 concrete insight, end with a polarizing discussion question. Max 0-1 hashtags, no links.`,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write ONE fast, unique T0 interactive Instagram Story in ${lang} (NOT repeating a main feed post, 30 sec to publish on a dark background): 1 sharp everyday thought or psychological dilemma (<=140 chars) + 1 native Poll sticker question with 2 contrasting options (A / B). Put the poll question & 2 options in extra_text.`,
     "tiktok/stories": `Write ONE fast, unique T0 interactive TikTok Story in ${lang} (NOT repeating a main feed post, 30 sec to publish): 1 sharp everyday thought or tension (<=130 chars) + 1 short native Poll/Question sticker prompt with 2 options in extra_text.`,
@@ -1823,6 +1825,7 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
 }
 
 export async function sendCalendarView(env, chatId, tab = "today", editMsgId = null) {
+  const lang = await getUiLang(env);
   const brandSlug = await getActiveBrand(env);
   await syncCalendarWindow(env, brandSlug);
 
@@ -1840,8 +1843,8 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     if (selDow >= 1 && selDow <= 7) {
       const dayItems = tpl.filter((x) => x.dow === selDow).sort((a, b) => String(a.time).localeCompare(String(b.time)));
       const lines = [
-        `⚙️ <b>Сетка — ${DOW_LABELS[selDow]}</b> (<code>${escapeHtml(brandSlug)}</code>)`,
-        `<i>Нажми на слот, чтобы включить или выключить его:</i>`,
+        t(lang, "cal_grid_day_hdr", { day: DOW_LABELS[selDow], brand: escapeHtml(brandSlug) }),
+        t(lang, "cal_grid_day_hint"),
         "",
         ...dayItems.map((x) => `${x.enabled ? "✅" : "⬜"} <b>${x.time}</b> · ${formatSlotTag(x.platform, x.format, x.tier || "")}`),
       ];
@@ -1858,11 +1861,11 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         }
         kb.push(row);
       }
-      kb.push([{ text: "◀️ Все дни недели", callback_data: "cal_view:grid" }]);
+      kb.push([{ text: t(lang, "cal_btn_all_days"), callback_data: "cal_view:grid" }]);
     } else {
       const lines = [
-        `⚙️ <b>Недельная сетка календаря</b> (<code>${escapeHtml(brandSlug)}</code>)`,
-        `<i>Выбери день недели ниже, чтобы редактировать его слоты:</i>`,
+        t(lang, "cal_grid_week_hdr", { brand: escapeHtml(brandSlug) }),
+        t(lang, "cal_grid_week_hint"),
         "",
       ];
       for (let d = 1; d <= 7; d++) {
@@ -1874,14 +1877,14 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
           .sort((a, b) => String(a.time).localeCompare(String(b.time)))
           .map((x) => `${x.time} ${PLATFORMS[x.platform]?.short || x.platform}`)
           .join(" · ");
-        lines.push(`<b>${DOW_LABELS[d]} (${enabledCnt}/${dayItems.length}):</b> ${summary || "<i>выкл.</i>"}`);
+        lines.push(`<b>${DOW_LABELS[d]} (${enabledCnt}/${dayItems.length}):</b> ${summary || t(lang, "cal_off")}`);
       }
       text = lines.join("\n");
       kb.push([
-        { text: "🧠 Авто-время", callback_data: "cal_autotime:preview" },
-        { text: "📊 Тиры (аналитика)", callback_data: "cal_tierstats:preview" },
+        { text: t(lang, "cal_btn_autotime"), callback_data: "cal_autotime:preview" },
+        { text: t(lang, "cal_btn_tierstats"), callback_data: "cal_tierstats:preview" },
       ]);
-      kb.push([{ text: "♻️ Переразложить невышедшее", callback_data: "cal_repack:preview" }]);
+      kb.push([{ text: t(lang, "cal_btn_repack"), callback_data: "cal_repack:preview" }]);
       const dayBtn = (d) => {
         const on = tpl.filter((x) => x.dow === d && x.enabled).length;
         return { text: `${DOW_LABELS[d]} (${on})`, callback_data: `cal_view:grid_${d}` };
@@ -1901,20 +1904,20 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     let header = "";
     if (tab === "today") {
       filtered = all.filter((s) => getKyivParts(new Date(s.scheduled_utc)).ymd === todayYmd);
-      header = `📅 <b>Календарь — Сегодня (${getKyivParts(now).dowLabel} ${getKyivParts(now).ddmm})</b>`;
+      header = t(lang, "cal_today_hdr", { dow: getKyivParts(now).dowLabel, ddmm: getKyivParts(now).ddmm });
     } else if (tab === "gaps") {
       filtered = all.filter((s) => s.status === "empty" || s.status === "draft");
-      header = `🔴 <b>Незакрытые слоты на 7 дней (${filtered.length})</b>`;
+      header = t(lang, "cal_gaps_hdr", { n: filtered.length });
     } else {
-      header = `📆 <b>Календарь на 7 дней (${all.length})</b>`;
+      header = t(lang, "cal_week_hdr", { n: all.length });
     }
 
     const lines = [header, ""];
     if (!filtered.length) {
       lines.push(
         tab === "gaps"
-          ? "🎉 Все слоты на ближайшие 7 дней закрыты!"
-          : "На выбранный период слотов пока нет. Нажми «➕ Слот» или включи дни в «⚙️ Сетка»."
+          ? t(lang, "cal_all_filled")
+          : t(lang, "cal_no_slots")
       );
     } else {
       let lastDay = "";
@@ -1924,7 +1927,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         const kp = getKyivParts(new Date(s.scheduled_utc));
         const st = statusIcon(s.status);
         const tag = formatSlotTag(s.platform, s.format, s.target_tier || "");
-        const titlePart = s.title ? ` — ${escapeHtml(trimShort(s.title, titleLimit))}` : " — <i>пусто</i>";
+        const titlePart = s.title ? ` — ${escapeHtml(trimShort(s.title, titleLimit))}` : ` — ${t(lang, "cal_empty_lbl")}`;
         const rowLine = `${st} <b>${kp.hhmm}</b> · ${tag}${titlePart}`;
         const dayHeaderLen = tab !== "today" && kp.ymd !== lastDay ? 22 : 0;
         if (charLen + dayHeaderLen + rowLine.length > 3750) break;
@@ -1937,13 +1940,13 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         lines.push(rowLine);
         charLen += rowLine.length + 1;
       }
-      lines.push("", `<i>🔴 пусто · 🟡 ждёт визуал · 🟢 готово · ✅ вышло</i>`);
+      lines.push("", t(lang, "cal_legend"));
     }
     text = lines.join("\n");
 
     const hasGaps = all.some((s) => s.status === "empty" || s.status === "draft");
     if (hasGaps) {
-      kb.push([{ text: "🔥 Закрыть ближайшую дыру", callback_data: "cal_fill_next:0" }]);
+      kb.push([{ text: t(lang, "cal_btn_fill_next"), callback_data: "cal_fill_next:0" }]);
     }
     // Clickable slot buttons: all slots for Today (up to 12), active upcoming slots for 7d/Gaps (up to 10)
     const activeOnlyWeek = tab === "week" ? filtered.filter((s) => s.status !== "published") : filtered;
@@ -1968,13 +1971,13 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
 
   // Navigation bar
   kb.push([
-    { text: tab === "today" ? "• Сегодня •" : "Сегодня", callback_data: "cal_view:today" },
-    { text: tab === "week" ? "• 7 дней •" : "7 дней", callback_data: "cal_view:week" },
-    { text: tab === "gaps" ? "• 🔴 Дыры •" : "🔴 Дыры", callback_data: "cal_view:gaps" },
+    { text: tab === "today" ? `• ${t(lang, "cal_nav_today")} •` : t(lang, "cal_nav_today"), callback_data: "cal_view:today" },
+    { text: tab === "week" ? `• ${t(lang, "cal_nav_week")} •` : t(lang, "cal_nav_week"), callback_data: "cal_view:week" },
+    { text: tab === "gaps" ? `• ${t(lang, "cal_nav_gaps")} •` : t(lang, "cal_nav_gaps"), callback_data: "cal_view:gaps" },
   ]);
   kb.push([
-    { text: "➕ Слот", callback_data: "cal_add:start" },
-    { text: (tab === "grid" || String(tab).startsWith("grid_")) ? "• ⚙️ Сетка •" : "⚙️ Сетка", callback_data: "cal_view:grid" },
+    { text: t(lang, "cal_nav_add"), callback_data: "cal_add:start" },
+    { text: (tab === "grid" || String(tab).startsWith("grid_")) ? `• ${t(lang, "cal_nav_grid")} •` : t(lang, "cal_nav_grid"), callback_data: "cal_view:grid" },
   ]);
 
   const payload = {
@@ -1992,39 +1995,40 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
 }
 
 async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
+  const lang = await getUiLang(env);
   await ensureCalendarTables(env);
   const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
   if (!s) {
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "Слот не найден.");
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "cal_slot_missing"));
     return;
   }
   const stMap = {
-    empty: "🔴 Пусто (не закрыто)",
-    draft: "🟡 Ждёт визуал (сценарий готов)",
-    ready: "🟢 Готово к выходу (напомню за 5 мин)",
-    dispatched: "⏳ Отправлено в публикацию (ждём подтверждения площадки)",
-    publishing: "⏳ Публикуется...",
-    published: "✅ Опубликовано",
-    skipped: "⚪ Списано",
+    empty: t(lang, "cal_st_empty"),
+    draft: t(lang, "cal_st_draft"),
+    ready: t(lang, "cal_st_ready"),
+    dispatched: t(lang, "cal_st_dispatched"),
+    publishing: t(lang, "cal_st_publishing"),
+    published: t(lang, "cal_st_published"),
+    skipped: t(lang, "cal_st_skipped"),
   };
   const lines = [
     `<b>${formatSlotTag(s.platform, s.format, s.target_tier || "")}</b>`,
     `📅 <b>${escapeHtml(formatKyivLabel(s.scheduled_utc))}</b>`,
-    `Статус: ${stMap[s.status] || s.status}`,
+    t(lang, "cal_status_lbl", { st: stMap[s.status] || s.status }),
   ];
-  if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
-  if (s.drive_url) lines.push(`📂 <a href="${escapeHtml(s.drive_url)}">Открыть файл на Google Диске</a>`);
+  if (s.title) lines.push(t(lang, "cal_topic_lbl", { title: escapeHtml(s.title) }));
+  if (s.drive_url) lines.push(t(lang, "cal_open_drive", { url: escapeHtml(s.drive_url) }));
   if (s.body_text) {
     if (s.platform === "telegram" && s.format === "post") {
-      lines.push("", `<b>Превью поста в Telegram:</b>`, sanitizeTelegramHtml(s.body_text.slice(0, 1800)));
+      lines.push("", t(lang, "cal_tg_preview_hdr"), sanitizeTelegramHtml(s.body_text.slice(0, 1800)));
     } else {
-      lines.push("", `<b>Текст / сценарий (тап — скопировать):</b>`, `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+      lines.push("", t(lang, "cal_body_copy_hdr"), `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
     }
   }
   if (s.extra_text) {
     const exTitle = (s.platform === "telegram" && s.format === "post")
-      ? "🖼 Фото-тема:"
-      : "Подпись / описание / 1-й ответ:";
+      ? t(lang, "cal_photo_theme_hdr")
+      : t(lang, "cal_extra_copy_hdr");
     lines.push("", `<b>${exTitle}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
   }
 
@@ -2034,25 +2038,25 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
     const tLabel = tTier ? prettyTier(tTier) : "";
     const sigTier = isStaticTier(tTier) ? "t1" : isCarouselTier(tTier) ? "t2" : (tTier === "t5" ? "t5" : tTier === "t4" ? "t4" : "t3");
     if (tTier === "t0" || s.format === "stories" || s.format === "text" || (s.platform === "telegram" && s.format === "post")) {
-      const genLbl = s.format === "stories" ? "✨ Идея + Опрос T0 (5 сек)" : "✨ Пост T0 (5 сек)";
+      const genLbl = s.format === "stories" ? t(lang, "cal_btn_gen_story") : t(lang, "cal_btn_gen_post");
       kb.push([{ text: genLbl, callback_data: `cal_gen:${s.slot_id}` }]);
     } else if (isCarouselTier(tTier) || s.format === "carousel") {
-      kb.push([{ text: `📦 Из Хранилища (${tLabel || "T2"})`, callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: `🎠 Новая карусель ${tLabel || "T2"} (3 темы)`, callback_data: `discover_signals:3|${sigTier}` }]);
+      kb.push([{ text: t(lang, "cal_btn_from_vault", { tier: tLabel || "T2" }), callback_data: `cal_pick_vid:${s.slot_id}` }]);
+      kb.push([{ text: t(lang, "cal_btn_new_car", { tier: tLabel || "T2" }), callback_data: `discover_signals:3|${sigTier}` }]);
     } else if (isStaticTier(tTier) || s.format === "photo" || s.format === "image") {
-      kb.push([{ text: `📦 Из Хранилища (${tLabel || "T1"})`, callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: `🖼 Новая карточка ${tLabel || "T1"} (3 темы)`, callback_data: `discover_signals:3|${sigTier}` }]);
+      kb.push([{ text: t(lang, "cal_btn_from_vault", { tier: tLabel || "T1" }), callback_data: `cal_pick_vid:${s.slot_id}` }]);
+      kb.push([{ text: t(lang, "cal_btn_new_card", { tier: tLabel || "T1" }), callback_data: `discover_signals:3|${sigTier}` }]);
     } else {
-      kb.push([{ text: `📦 Из Хранилища (${tLabel || "T3–T5"})`, callback_data: `cal_pick_vid:${s.slot_id}` }]);
-      kb.push([{ text: `🎬 Новое видео ${tLabel || "T3–T5"} (3 темы)`, callback_data: `discover_signals:3|${sigTier}` }]);
+      kb.push([{ text: t(lang, "cal_btn_from_vault", { tier: tLabel || "T3–T5" }), callback_data: `cal_pick_vid:${s.slot_id}` }]);
+      kb.push([{ text: t(lang, "cal_btn_new_vid", { tier: tLabel || "T3–T5" }), callback_data: `discover_signals:3|${sigTier}` }]);
     }
   } else if (s.status === "draft") {
     kb.push([
-      { text: "🟢 Визуал готов", callback_data: `cal_ready:${s.slot_id}` },
+      { text: t(lang, "cal_btn_vis_ready"), callback_data: `cal_ready:${s.slot_id}` },
     ]);
     kb.push([
-      { text: "🔄 Перегенерировать", callback_data: `cal_gen:${s.slot_id}` },
-      { text: "✅ Уже вышло", callback_data: `cal_done:${s.slot_id}` },
+      { text: t(lang, "cal_btn_regen"), callback_data: `cal_gen:${s.slot_id}` },
+      { text: t(lang, "cal_btn_already_pub"), callback_data: `cal_done:${s.slot_id}` },
     ]);
   } else if (s.status === "ready") {
     const igModeCard = s.platform === "instagram"
@@ -2063,20 +2067,20 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
     if (((s.platform === "threads" || s.platform === "telegram") && s.body_text) || igCardEligible) {
       const pLbl = s.platform === "threads" ? "Threads" : (s.platform === "instagram" ? "Instagram" : "Telegram");
       kb.push([
-        { text: `🚀 Опубликовать в ${pLbl}`, callback_data: `cal_pub_now:${s.slot_id}` },
+        { text: t(lang, "cal_btn_pub_to", { plat: pLbl }), callback_data: `cal_pub_now:${s.slot_id}` },
       ]);
     }
     kb.push([
-      { text: "✅ Опубликовано", callback_data: `cal_done:${s.slot_id}` },
-      { text: "⏳ +1 час", callback_data: `cal_snooze:${s.slot_id}` },
+      { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
+      { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
     ]);
     if (!isVideoFormat(s.platform, s.format)) {
-      kb.push([{ text: "🔄 Перегенерировать текст", callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: t(lang, "cal_btn_regen_txt"), callback_data: `cal_gen:${s.slot_id}` }]);
     }
   }
   kb.push([
-    { text: "🗑 Удалить слот", callback_data: `cal_del:${s.slot_id}` },
-    { text: "◀️ К календарю", callback_data: "cal_view:today" },
+    { text: t(lang, "cal_btn_del_slot"), callback_data: `cal_del:${s.slot_id}` },
+    { text: t(lang, "cal_btn_back_cal"), callback_data: "cal_view:today" },
   ]);
 
   const payload = {
@@ -2094,6 +2098,7 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
 }
 
 export async function runCalendarReminders(env) {
+  const lang = await getUiLang(env);
   await ensureCalendarTables(env);
   const nowMs = Date.now();
 
@@ -2181,7 +2186,7 @@ export async function runCalendarReminders(env) {
       }
       const tgCfg = await getTelegramChannelConfig(env, s.brand_slug);
       if (!tgCfg?.chat_id) {
-        autoFailReason = "не задан TG-канал (/set_tg_channel)";
+        autoFailReason = "TG channel not set (/set_tg_channel)";
       } else {
         const claim = await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
@@ -2200,7 +2205,7 @@ export async function runCalendarReminders(env) {
             }));
             postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
           } else {
-            postRes = { ok: false, description: "нет публичных URL слайдов 4:5 для карусели (подмена текстом заблокирована)" };
+            postRes = { ok: false, description: "missing public 4:5 slide URLs for carousel (text fallback blocked)" };
           }
         } else if (tgNeedsPhoto) {
           if (linkedJobMeta.public_url_4x5) {
@@ -2211,7 +2216,7 @@ export async function runCalendarReminders(env) {
               parse_mode: "HTML",
             });
           } else {
-            postRes = { ok: false, description: "нет публичного URL 4:5 для карточки T1 (подмена текстом заблокирована)" };
+            postRes = { ok: false, description: "missing public 4:5 URL for T1 card (text fallback blocked)" };
           }
         } else {
           postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
@@ -2228,20 +2233,20 @@ export async function runCalendarReminders(env) {
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
-            `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format)} · ${s.title || s.slot_id}`
+            t(lang, "cal_auto_pub_ok", { tag: formatSlotTag(s.platform, s.format), title: s.title || s.slot_id })
           );
           continue;
         }
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(s.slot_id).run();
-        autoFailReason = String(postRes?.description || "ошибка API Telegram");
+        autoFailReason = String(postRes?.description || "Telegram API error");
       }
     }
 
     // 100% AUTO: Telegram Video (T3–T5 via stage2-publish.yml --only telegram)
     if (s.platform === "telegram" && s.format === "video" && tgAuto && !s.job_id) {
-      autoFailReason = "не привязан файл видео (job_id пуст)";
+      autoFailReason = "video file not attached (empty job_id)";
     }
     if (s.platform === "telegram" && s.format === "video" && tgAuto && s.job_id) {
       const schedMs = Date.parse(s.scheduled_utc);
@@ -2264,14 +2269,14 @@ export async function runCalendarReminders(env) {
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          `⏳ Отправлено в Stage 2 (ждём подтверждения 💬 Telegram): ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
+          t(lang, "cal_dispatched_msg", { plat: "💬 Telegram", tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || ""), title: s.title || s.slot_id })
         );
         continue;
       }
       await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
-      autoFailReason = String(dispatch?.error || "ошибка запуска publish workflow");
+      autoFailReason = String(dispatch?.error || "publish workflow dispatch error");
     }
 
     // 100% AUTO: Instagram (Option B Hybrid — T2.1/T2.2 Carousels & Posts direct + Story repost; T3-T5 Reels via workflow; T1.1/T1.2 & T0 Stories stay manual)
@@ -2306,18 +2311,18 @@ export async function runCalendarReminders(env) {
               format: "stories",
               mediaUrl: linkedJobMeta.public_urls_4x5[0],
             }).catch(() => ({ ok: false }));
-            const stNote = stRepost?.ok ? " + репост в Stories ✅" : "";
+            const stNote = stRepost?.ok ? t(lang, "cal_story_repost_ok") : "";
             await sendText(
               env.TELEGRAM_BOT_TOKEN,
               String(env.TELEGRAM_CHAT_ID),
-              `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id}${stNote}`
+              t(lang, "cal_auto_pub_ok", { tag: formatSlotTag(s.platform, s.format, s.target_tier || ""), title: `${s.title || s.slot_id}${stNote}` })
             );
             continue;
           }
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(s.slot_id).run();
-          autoFailReason = String(igRes?.error || "ошибка Instagram API");
+          autoFailReason = String(igRes?.error || "Instagram API error");
         } else if (s.format === "post" && linkedJobMeta.public_url_4x5) {
           const claim = await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
@@ -2340,18 +2345,18 @@ export async function runCalendarReminders(env) {
               format: "stories",
               mediaUrl: String(linkedJobMeta.public_url_4x5),
             }).catch(() => ({ ok: false }));
-            const stNote = stRepost?.ok ? " + репост в Stories ✅" : "";
+            const stNote = stRepost?.ok ? t(lang, "cal_story_repost_ok") : "";
             await sendText(
               env.TELEGRAM_BOT_TOKEN,
               String(env.TELEGRAM_CHAT_ID),
-              `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id}${stNote}`
+              t(lang, "cal_auto_pub_ok", { tag: formatSlotTag(s.platform, s.format, s.target_tier || ""), title: `${s.title || s.slot_id}${stNote}` })
             );
             continue;
           }
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(s.slot_id).run();
-          autoFailReason = String(igRes?.error || "ошибка Instagram API");
+          autoFailReason = String(igRes?.error || "Instagram API error");
         } else if (s.format === "reels" && s.job_id) {
           const claim = await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
@@ -2369,14 +2374,14 @@ export async function runCalendarReminders(env) {
             await sendText(
               env.TELEGRAM_BOT_TOKEN,
               String(env.TELEGRAM_CHAT_ID),
-              `⏳ Отправлено в Stage 2 (ждём подтверждения 📸 Instagram Reels): ${formatSlotTag(s.platform, s.format, s.target_tier || "")} · ${s.title || s.slot_id}`
+              t(lang, "cal_dispatched_msg", { plat: "📸 Instagram Reels", tag: formatSlotTag(s.platform, s.format, s.target_tier || ""), title: s.title || s.slot_id })
             );
             continue;
           }
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(s.slot_id).run();
-          autoFailReason = String(dispatch?.error || "ошибка запуска Instagram publish workflow");
+          autoFailReason = String(dispatch?.error || "Instagram publish workflow error");
         }
       }
     }
@@ -2408,14 +2413,14 @@ export async function runCalendarReminders(env) {
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          `✅ Опубликовано автоматически: ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
+          t(lang, "cal_auto_pub_ok", { tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || ""), title: s.title || s.slot_id })
         );
         continue;
       }
       await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
-      autoFailReason = String(thRes?.error || "ошибка Threads API");
+      autoFailReason = String(thRes?.error || "Threads API error");
     }
 
     // 100% AUTO: TikTok Drafts (Inbox) for video slots when tiktok_publish_mode is inbox / inbox_draft
@@ -2442,14 +2447,14 @@ export async function runCalendarReminders(env) {
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
-            `⏳ Отправлено в Stage 2 (загружаем черновик 🎵 TikTok Inbox): ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
+            t(lang, "cal_dispatched_msg", { plat: "🎵 TikTok Inbox", tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || ""), title: s.title || s.slot_id })
           );
           continue;
         }
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(s.slot_id).run();
-        autoFailReason = String(dispatch?.error || "ошибка запуска TikTok publish workflow");
+        autoFailReason = String(dispatch?.error || "TikTok publish workflow error");
       }
     }
 
@@ -2477,14 +2482,14 @@ export async function runCalendarReminders(env) {
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
-            `⏳ Отправлено в Stage 2 (ждём подтверждения 📺 YouTube): ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")} · ${s.title || s.slot_id}`
+            t(lang, "cal_dispatched_msg", { plat: "📺 YouTube", tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || ""), title: s.title || s.slot_id })
           );
           continue;
         }
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(s.slot_id).run();
-        autoFailReason = String(dispatch?.error || "ошибка запуска YouTube publish workflow");
+        autoFailReason = String(dispatch?.error || "YouTube publish workflow error");
       }
     }
 
@@ -2500,15 +2505,15 @@ export async function runCalendarReminders(env) {
     const kp = getKyivParts(new Date(s.scheduled_utc));
     const lines = [
       autoFailReason
-        ? `⚠️ <b>Автопостинг не сработал (${escapeHtml(autoFailReason)}) — выложи вручную · ${kp.hhmm}</b>`
-        : `⏰ <b>Через 5 минут выход · ${kp.hhmm} (Киев)</b>`,
-      `📌 <b>Площадка:</b> ${formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "")}`,
+        ? t(lang, "cal_rem_fail_hdr", { reason: escapeHtml(autoFailReason), time: kp.hhmm })
+        : t(lang, "cal_rem_5m_hdr", { time: kp.hhmm }),
+      t(lang, "cal_rem_plat_lbl", { tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "") }),
     ];
-    if (s.title) lines.push(`🎬 <b>Тема:</b> ${escapeHtml(s.title)}`);
+    if (s.title) lines.push(t(lang, "cal_topic_lbl", { title: escapeHtml(s.title) }));
 
     const assetInfo = s.job_id && Object.keys(linkedJobMeta).length
-      ? resolveAssetForSlot(linkedJobMeta, s.platform, s.format)
-      : { url: String(s.drive_url || ""), label: s.format === "carousel" ? "Папка со слайдами" : "Файл на Google Диске" };
+      ? resolveAssetForSlot(linkedJobMeta, s.platform, s.format, lang)
+      : { url: String(s.drive_url || ""), label: s.format === "carousel" ? t(lang, "cal_drive_slides") : t(lang, "cal_drive_file") };
     const effDriveUrl = assetInfo.url || String(s.drive_url || "");
 
     const isVideoReminderSlot =
@@ -2525,27 +2530,27 @@ export async function runCalendarReminders(env) {
     if (isVideoReminderSlot && masterVidUrl && nomusicVidUrl && masterVidUrl !== nomusicVidUrl) {
       lines.push(
         "",
-        `<b>${step}. 📁 Видео на Google Drive:</b>`,
-        `• 🎬 <a href="${escapeHtml(masterVidUrl)}">Видео (с музыкой и озвучкой)</a>`,
-        `• 🎙 <a href="${escapeHtml(nomusicVidUrl)}">Видео (только озвучка, без музыки)</a>`
+        t(lang, "cal_drive_vid_hdr", { step }),
+        `• 🎬 <a href="${escapeHtml(masterVidUrl)}">${escapeHtml(t(lang, "v_vid_master"))}</a>`,
+        `• 🎙 <a href="${escapeHtml(nomusicVidUrl)}">${escapeHtml(t(lang, "v_vid_nomusic"))}</a>`
       );
       step += 1;
     } else if (effDriveUrl) {
-      lines.push("", `<b>${step}. 📁 Файл (Google Drive):</b> <a href="${escapeHtml(effDriveUrl)}">${escapeHtml(assetInfo.label)}</a>`);
+      lines.push("", t(lang, "cal_drive_file_hdr", { step, url: escapeHtml(effDriveUrl), lbl: escapeHtml(assetInfo.label) }));
       step += 1;
     }
 
     const needsSeparateTitle = s.platform === "youtube" && (s.format === "shorts" || s.format === "long");
     const effectiveBody = ensureSlotHashtags(s.platform, s.format, s.body_text, linkedJobScript);
     if (effectiveBody) {
-      let bodyLabel = "📝 Описание + хэштеги (1 тап — копировать):";
-      if (needsSeparateTitle) bodyLabel = "📋 Заголовок YouTube (1 тап — копировать):";
-      else if (s.platform === "youtube" && s.format === "post") bodyLabel = "📋 Текст для YouTube Допис (1 тап — копировать):";
-      else if (s.platform === "x" && s.format === "thread") bodyLabel = "📋 Тред для X (1 тап — копировать):";
-      else if (s.platform === "x") bodyLabel = "📋 Пост X (1 тап — копировать):";
-      else if (s.platform === "threads") bodyLabel = "📋 Пост Threads (1 тап — копировать):";
-      else if (s.platform === "telegram") bodyLabel = "📋 Пост Telegram (1 тап — копировать):";
-      else if (s.format === "stories") bodyLabel = "📋 Текст / стикер для Сторис (1 тап — копировать):";
+      let bodyLabel = t(lang, "cal_body_lbl_def");
+      if (needsSeparateTitle) bodyLabel = t(lang, "cal_body_lbl_yt");
+      else if (s.platform === "youtube" && s.format === "post") bodyLabel = t(lang, "cal_body_lbl_ytp");
+      else if (s.platform === "x" && s.format === "thread") bodyLabel = t(lang, "cal_body_lbl_xth");
+      else if (s.platform === "x") bodyLabel = t(lang, "cal_body_lbl_x");
+      else if (s.platform === "threads") bodyLabel = t(lang, "cal_body_lbl_th");
+      else if (s.platform === "telegram") bodyLabel = t(lang, "cal_body_lbl_tg");
+      else if (s.format === "stories") bodyLabel = t(lang, "cal_body_lbl_st");
       lines.push("", `<b>${step}. ${bodyLabel}</b>`, `<code>${escapeHtml(effectiveBody.slice(0, 1400))}</code>`);
       step += 1;
     }
@@ -2554,146 +2559,146 @@ export async function runCalendarReminders(env) {
     const extraOut = String(s.extra_text || "").trim() || (!needsSeparateTitle ? firstCommentFallback : "");
     if (extraOut) {
       const exLabel = needsSeparateTitle
-        ? "📝 Описание + хэштеги YouTube (1 тап — копировать):"
-        : "💬 1-й закреплённый комментарий (1 тап — копировать):";
+        ? t(lang, "cal_ex_lbl_yt")
+        : t(lang, "cal_ex_lbl_cmt");
       lines.push("", `<b>${step}. ${exLabel}</b>`, `<code>${escapeHtml(extraOut.slice(0, 900))}</code>`);
       step += 1;
       if (needsSeparateTitle && firstCommentFallback) {
-        lines.push("", `<b>${step}. 💬 1-й закреплённый комментарий (1 тап — копировать):</b>`, `<code>${escapeHtml(firstCommentFallback.slice(0, 400))}</code>`);
+        lines.push("", `<b>${step}. ${t(lang, "cal_ex_lbl_cmt")}</b>`, `<code>${escapeHtml(firstCommentFallback.slice(0, 400))}</code>`);
       }
     }
 
     const isAiVisual = String(linkedJobMeta.tier || "").toLowerCase() !== "t1" && String(linkedJobMeta.tier || "").toLowerCase() !== "t2";
-    const aiLabel = isAiVisual ? "ВКЛ (есть AI-визуал)" : "ВЫКЛ (чистая типографика)";
+    const aiLabel = isAiVisual ? t(lang, "cal_ai_on") : t(lang, "cal_ai_off");
     const checklistMap = {
       "youtube/shorts": isStaticTier(linkedJobMeta.tier)
         ? [
-            "→ Скачай 9:16 PNG → YouTube «+» → Short → сделай 8-секундный ролик",
-            "→ Добавь спокойный трендовый звук YouTube (15–20%)",
-            "→ Вставь заголовок и описание с хэштегами",
-            `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
-            "→ После выхода: сразу закрепи 1-й комментарий выше",
+            "→ Download 9:16 PNG → YouTube '+' → Short → create 8s clip",
+            "→ Add calm trending YouTube sound (15–20%)",
+            "→ Paste title and description with hashtags",
+            `→ Audience: Not made for kids · Altered content (AI): ${aiLabel}`,
+            "→ After publish: pin 1st comment above",
           ]
         : [
-            "→ Скачай Master MP4 (9:16) → YouTube «+» → Short",
-            "→ Обложка → выбери самый сильный кадр хука",
-            "→ Вставь заголовок и единый блок описания с хэштегами",
-            `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
-            "→ После выхода: сразу закрепи 1-й комментарий выше",
+            "→ Download Master MP4 (9:16) → YouTube '+' → Short",
+            "→ Thumbnail → pick the strongest hook frame",
+            "→ Paste title and description block with hashtags",
+            `→ Audience: Not made for kids · Altered content (AI): ${aiLabel}`,
+            "→ After publish: pin 1st comment above",
           ],
       "youtube/post": effDriveUrl
         ? [
-            "→ Скачай 4:5 PNG (до 5 слайдов для карусели) → YouTube «+» → «Допис»",
-            "→ Вставь текст-вопрос (или добавь опрос) → Опубликуй",
-            "→ Сразу добавь 1-й комментарий под дописом",
+            "→ Download 4:5 PNG (up to 5 slides) → YouTube '+' → Post",
+            "→ Paste question text (or poll) → Publish",
+            "→ Add 1st comment right away",
           ]
         : [
-            "→ YouTube «+» → «Допис»: при желании прикрепи любую тёмную картинку из галереи/исходников (или публикуй чистый текстовый опрос)",
-            "→ Вставь текст-вопрос и варианты → Опубликуй",
-            "→ Сразу добавь 1-й комментарий под дописом",
+            "→ YouTube '+' → Post: optionally attach a dark image or publish text poll",
+            "→ Paste question and options → Publish",
+            "→ Add 1st comment right away",
           ],
       "youtube/long": [
-        "→ Загрузи видео 16:9 → обложка → вставь заголовок и таймкоды",
-        `→ Аудитория: «Не для детей» · Изменённый контент (AI): ${aiLabel}`,
+        "→ Upload 16:9 video → thumbnail → paste title & chapters",
+        `→ Audience: Not made for kids · Altered content (AI): ${aiLabel}`,
       ],
       "tiktok/photo": [
-        "→ Скачай 9:16 PNG → TikTok «+» → сделай 8с ролик или Photo Mode",
-        "→ Добавь нативный трендовый звук (15–20%) → вставь описание + хэштеги",
-        `→ Ещё параметры: «Контент с ИИ» ${aiLabel} · «Высокое качество» ВКЛ`,
-        "→ После выхода: 1-й комментарий + продублируй в TikTok Story в 1 тап",
+        "→ Download 9:16 PNG → TikTok '+' → 8s clip or Photo Mode",
+        "→ Add native trending sound (15–20%) → paste caption + hashtags",
+        `→ More options: AI-generated content ${aiLabel} · High quality ON`,
+        "→ After publish: 1st comment + share to TikTok Story",
       ],
       "tiktok/video": [
-        "→ Скачай Clean MP4 (без музыки) → TikTok «+» → Загрузить",
-        "→ Добавь тихий трендовый звук (8–10%, не глуши голос)",
-        "→ Вставь описание + хэштеги одним блоком",
-        `→ Ещё параметры: «Контент с ИИ» ${aiLabel} · «Высокое качество» ВКЛ`,
-        "→ После выхода: закрепи 1-й комментарий + репост в TikTok Story в 1 тап",
+        "→ Download Clean MP4 (no music) → TikTok '+' → Upload",
+        "→ Add quiet trending sound (8–10%, keep voice clear)",
+        "→ Paste caption + hashtags in one block",
+        `→ More options: AI-generated content ${aiLabel} · High quality ON`,
+        "→ After publish: pin 1st comment + share to TikTok Story",
       ],
       "tiktok/carousel": [
-        "→ Скачай 5 слайдов 9:16 по порядку → TikTok «+» → «Фото» (Photo Mode)",
-        "→ Добавь трендовый звук (15–20%) → вставь описание + хэштеги",
-        `→ Ещё параметры: «Контент с ИИ» ${aiLabel}`,
-        "→ После выхода: закрепи 1-й коммент + репост в TikTok Story в 1 тап",
+        "→ Download 5 slides 9:16 in order → TikTok '+' → Photo Mode",
+        "→ Add trending sound (15–20%) → paste caption + hashtags",
+        `→ More options: AI-generated content ${aiLabel}`,
+        "→ After publish: pin 1st comment + share to TikTok Story",
       ],
       "tiktok/stories": [
-        "→ 1. Фон: «+» → История/Фото → чёрный фон (#0E0F11) или любое тёмное нуар-фото из галереи",
-        "→ 2. Текст: ровный строгий шрифт, белый цвет, размести в средней трети экрана",
-        "→ 3. Стикер: иконка стикеров → «Опрос» (Poll) → вставь вопрос и 2 варианта под текстом",
-        "→ 4. Звук: тихий dark ambient/инструментал (10–15%) → Опубликуй",
+        "→ 1. Background: '+' → Story → dark #0E0F11 or noir photo",
+        "→ 2. Text: clean white font in middle third",
+        "→ 3. Sticker: Poll → paste question & 2 options",
+        "→ 4. Audio: quiet dark ambient/instrumental (10–15%) → Publish",
       ],
       "instagram/reels": [
-        "→ Скачай 9:16 файл (PNG на 8с или Clean MP4) → Instagram «+» → Reels",
-        "→ Аудио: добавь трендовый звук IG (15% для PNG / 6–8% для видео с голосом)",
-        "→ Вставь описание + хэштеги · «Поделиться в ленту» ВКЛ · 3 темы",
-        `→ Доп. настройки: «Метка ИИ» ${aiLabel} · «Высокое качество» ВКЛ`,
-        "→ После выхода: репост в Stories + 1-й закреплённый коммент",
+        "→ Download 9:16 file (8s PNG or Clean MP4) → Instagram '+' → Reels",
+        "→ Audio: trending IG sound (15% for PNG / 6–8% for voiced video)",
+        "→ Paste caption + hashtags · Share to Feed ON · 3 topics",
+        `→ Advanced: AI label ${aiLabel} · Upload at highest quality ON`,
+        "→ After publish: share to Stories + pin 1st comment",
       ],
       "instagram/carousel": [
-        "→ Скачай 5 слайдов 4:5 по порядку → Instagram «+» → Публикация (4:5)",
-        "→ Добавь нативную музыку IG (попадёт в Reels/Explore) + 3 темы",
-        `→ Вставь описание + хэштеги · «Метка ИИ» ${aiLabel}`,
-        "→ После выхода: репост 1-го слайда в Stories + 1-й коммент",
+        "→ Download 5 slides 4:5 in order → Instagram '+' → Post (4:5)",
+        "→ Add native IG music + 3 topics",
+        `→ Paste caption + hashtags · AI label ${aiLabel}`,
+        "→ After publish: share slide 1 to Stories + 1st comment",
       ],
       "instagram/post": [
-        "→ Скачай 4:5 PNG → Instagram «+» → Публикация (4:5) + нативная музыка IG",
-        `→ Вставь описание + хэштеги · «Метка ИИ» ${aiLabel}`,
-        "→ После выхода: репост в Stories + 1-й коммент",
+        "→ Download 4:5 PNG → Instagram '+' → Post (4:5) + native IG music",
+        `→ Paste caption + hashtags · AI label ${aiLabel}`,
+        "→ After publish: share to Stories + 1st comment",
       ],
       "instagram/stories": [
-        "→ 1. Фон: «+» → История → «Aa» (чёрный/графитовый #0E0F11) или любое тёмное нуар-фото из галереи",
-        "→ 2. Текст: шрифт Modern или Classic, белый без подложки (или тёмная подложка на фото), держи в средней трети",
-        "→ 3. Стикер: сверху иконка стикера → «Опрос» (Poll) → вставь вопрос и 2 варианта под текстом",
-        "→ 4. Музыка: сверху нота → тихий dark ambient/инструментал → убери виджет трека в угол",
+        "→ 1. Background: '+' → Story → dark #0E0F11 or noir photo",
+        "→ 2. Text: Modern/Classic white font in middle third",
+        "→ 3. Sticker: Poll → paste question & 2 options",
+        "→ 4. Music: quiet dark ambient/instrumental → tuck widget to corner",
       ],
       "x/image": [
-        "→ Скачай 4:5 PNG → X «+» → прикрепи фото + вставь короткий острый пост",
-        "→ Опубликуй → сразу ответь 1-м реплаем для дискуссии",
+        "→ Download 4:5 PNG → X '+' → attach photo + paste short sharp post",
+        "→ Publish → add 1st reply to spark discussion",
       ],
       "x/thread": [
-        "→ Скачай только Обложку 4:5 (НЕ 4 фото сеткой!) → X «+»",
-        "→ Прикрепи обложку к 1-му посту треда + разбей тезисы на 3–4 ответа",
+        "→ Download 4:5 Cover only → X '+'",
+        "→ Attach cover to tweet 1 + split takeaways into 3–4 replies",
       ],
       "x/text": [
-        "→ X «+» → вставь пост (без ссылок и спама хэштегов) → ответь 1-м реплаем",
+        "→ X '+' → paste post (no links/hashtag spam) → add 1st reply",
       ],
       "x/video": [
-        "→ Прикрепи видео → вставь короткий пост → вопрос вынеси в 1-й реплай",
+        "→ Attach video → paste short post → put question in 1st reply",
       ],
       "telegram/post": [
-        "→ Открой канал → вставь текст → опубликуй",
+        "→ Open channel → paste text → publish",
       ],
       "telegram/photo": [
-        "→ Прикрепи 4:5 PNG + подпись (без хэштегов) → опубликуй",
+        "→ Attach 4:5 PNG + caption (no hashtags) → publish",
       ],
       "telegram/carousel": [
-        "→ Прикрепи 5 слайдов 4:5 альбомом + подпись → опубликуй",
+        "→ Attach 5 slides 4:5 as album + caption → publish",
       ],
       "telegram/video": [
-        "→ Прикрепи Master MP4 + подпись → опубликуй",
+        "→ Attach Master MP4 + caption → publish",
       ],
       "threads/text": (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2)
         ? [
-            "→ Скачай 5 слайдов 4:5 по ссылке выше → Threads → прикрепи карусель",
-            "→ Вставь текст (до 500 знаков) → опубликуй → ответь 1-м комментом",
+            "→ Download 5 slides 4:5 above → Threads → attach carousel",
+            "→ Paste text (<=500 chars) → publish → add 1st reply",
           ]
         : linkedJobMeta.public_url_4x5
           ? [
-              "→ Скачай 4:5 PNG по ссылке выше → Threads → прикрепи фото",
-              "→ Вставь текст (до 500 знаков) → опубликуй → ответь 1-м комментом",
+              "→ Download 4:5 PNG above → Threads → attach photo",
+              "→ Paste text (<=500 chars) → publish → add 1st reply",
             ]
           : [
-              "→ Открой Threads → вставь текст (до 500 знаков) → ответь 1-м комментом",
+              "→ Open Threads → paste text (<=500 chars) → add 1st reply",
             ],
       "threads/image": [
-        "→ Прикрепи 4:5 PNG + короткий провокационный вопрос → опубликуй",
+        "→ Attach 4:5 PNG + short discussion hook → publish",
       ],
       "threads/carousel": [
-        "→ Прикрепи 5 слайдов 4:5 + короткий провокационный вопрос → опубликуй",
+        "→ Attach 5 slides 4:5 + short discussion hook → publish",
       ],
     };
     const steps = checklistMap[`${s.platform}/${s.format}`];
     if (steps && steps.length) {
-      lines.push("", `<b>🧭 Чек-лист перед публикацией:</b>`, ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
+      lines.push("", t(lang, "cal_chk_hdr"), ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
     }
 
     const sendRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -2704,11 +2709,11 @@ export async function runCalendarReminders(env) {
       reply_markup: {
         inline_keyboard: [
           [
-            { text: "✅ Опубликовано", callback_data: `cal_done:${s.slot_id}` },
-            { text: "⏳ +1 час", callback_data: `cal_snooze:${s.slot_id}` },
+            { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
+            { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
           ],
           [
-            { text: "📅 Календарь", callback_data: "cal_view:today" },
+            { text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" },
           ],
         ],
       },
@@ -2723,6 +2728,7 @@ export async function runCalendarReminders(env) {
 }
 
 export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) {
+  const lang = await getUiLang(env);
   if (!action.startsWith("cal_")) return false;
   const token = env.TELEGRAM_BOT_TOKEN;
   const msgId = cb?.message?.message_id || null;
@@ -2730,7 +2736,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   await ensureCalendarTables(env);
 
   if (action === "cal_view") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📅 Календарь" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_cal") });
     await sendCalendarView(env, chatId, arg || "today", msgId);
     return true;
   }
@@ -2747,27 +2753,27 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const applied = await applyTierRecommendations(env, brandSlug, data.recommendations);
       await tgApi(token, "answerCallbackQuery", {
         callback_query_id: cb.id,
-        text: applied.length ? `✅ Обновлено слотов: ${applied.length}` : "Нет рекомендаций для применения",
+        text: applied.length ? `✅ Updated slots: ${applied.length}` : "No recommendations to apply",
       });
       if (applied.length) {
         const desc = applied.map((r) => `• ${PLATFORMS[r.platform]?.short || r.platform}: <b>${prettyTier(r.fromTier)} → ${prettyTier(r.toTier)}</b> (×${r.lift})`).join("\n");
         await tgApi(token, "sendMessage", {
           chat_id: chatId,
-          text: `✅ <b>Пропорция тиров обновлена по аналитике!</b>\n\n${desc}\n\nБудущие пустые слоты пересобраны.`,
+          text: `✅ <b>Tier mix updated from analytics!</b>\n\n${desc}\n\nFuture empty slots rebuilt.`,
           parse_mode: "HTML",
-          reply_markup: { inline_keyboard: [[{ text: "📆 Открыть 7 дней", callback_data: "cal_view:week" }]] },
+          reply_markup: { inline_keyboard: [[{ text: t(lang, "cal_btn_open_7d"), callback_data: "cal_view:week" }]] },
         });
       }
       return true;
     }
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     const lines = [
-      "📊 <b>Аналитика тиров (T1.1 – T5)</b>",
-      `<i>Сопоставлено роликов с тирами: ${data.matched} из ${data.totalTracked}</i>`,
+      "📊 <b>Tier Analytics (T1.1 – T5)</b>",
+      `<i>Matched assets to tiers: ${data.matched} of ${data.totalTracked}</i>`,
       "",
     ];
     if (!data.stats.length) {
-      lines.push("Пока нет накопленной статистики по новым тирам. Как только наберётся по ≥3 выхода в паре (например T1.1 vs T1.2 или T3 vs T4), здесь появятся медианы просмотров и советы по перестройке сетки.");
+      lines.push("Not enough tier data yet. Once >=3 posts exist per pair (e.g. T1.1 vs T1.2 or T3 vs T4), median views and grid recommendations will appear here.");
     } else {
       for (const plat of ["tiktok", "instagram", "youtube"]) {
         const pRows = data.stats.filter((x) => x.platform === plat);
@@ -2775,23 +2781,23 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const pMeta = PLATFORMS[plat] || { icon: "📌", name: plat };
         lines.push(`<b>${pMeta.icon} ${pMeta.name}</b>`);
         for (const r of pRows) {
-          const wNote = r.avgWatch ? ` · досмотр ${r.avgWatch}%` : "";
-          lines.push(`• <b>${prettyTier(r.tier)}</b> (n=${r.n}): медиана <b>${r.medianViews}</b> просм.${wNote}`);
+          const wNote = r.avgWatch ? ` · fw ${r.avgWatch}%` : "";
+          lines.push(`• <b>${prettyTier(r.tier)}</b> (n=${r.n}): median <b>${r.medianViews}</b> views${wNote}`);
         }
         lines.push("");
       }
     }
     const kb = [];
     if (data.recommendations.length) {
-      lines.push("💡 <b>Рекомендации по сетке (≥3 ролика и отрыв ≥20%):</b>");
+      lines.push("💡 <b>Grid recommendations (>=3 posts & >=20% lift):</b>");
       for (const rec of data.recommendations) {
-        lines.push(`• ${PLATFORMS[rec.platform]?.short || rec.platform}: <b>${prettyTier(rec.toTier)}</b> даёт <b>×${rec.lift}</b> к ${prettyTier(rec.fromTier)} (${rec.winnerMedian} vs ${rec.loserMedian}) → заменить 1 слот?`);
+        lines.push(`• ${PLATFORMS[rec.platform]?.short || rec.platform}: <b>${prettyTier(rec.toTier)}</b> lifts <b>×${rec.lift}</b> over ${prettyTier(rec.fromTier)} (${rec.winnerMedian} vs ${rec.loserMedian}) → swap 1 slot?`);
       }
-      kb.push([{ text: "✅ Применить рекомендации к сетке", callback_data: "cal_tierstats:apply" }]);
+      kb.push([{ text: "✅ Apply recommendations to grid", callback_data: "cal_tierstats:apply" }]);
     } else {
-      lines.push("<i>Для авто-замены слота нужно ≥3 публикации каждого сравниваемого тира на площадке и отрыв медианы ≥20%.</i>");
+      lines.push("<i>Auto-swapping requires >=3 posts per tier on the platform and >=20% median lift.</i>");
     }
-    kb.push([{ text: "◀️ К сетке", callback_data: "cal_view:grid" }]);
+    kb.push([{ text: t(lang, "cal_btn_back_grid"), callback_data: "cal_view:grid" }]);
     const payload = { chat_id: chatId, text: lines.join("\n"), parse_mode: "HTML", reply_markup: { inline_keyboard: kb } };
     if (msgId) await tgApi(token, "editMessageText", { ...payload, message_id: msgId });
     else await tgApi(token, "sendMessage", payload);
@@ -2800,14 +2806,14 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_repack") {
     if (arg === "apply") {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "♻️ Перераскладываю..." });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "♻️ Repacking..." });
       const res = await repackUnpublishedCalendar(env, brandSlug);
-      const dupNote = res.skippedDupes ? `\n• Пропущено дублей уже вышедшего: <b>${res.skippedDupes}</b>` : "";
+      const dupNote = res.skippedDupes ? `\n• Skipped duplicates of published items: <b>${res.skippedDupes}</b>` : "";
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
-        text: `✅ <b>Календарь переразложен по вечерней волне (19:25 / 19:30 / 19:35)!</b>\n\n• Переразложено невышедших слотов: <b>${res.moved}</b>\n• Опубликованные слоты не тронуты: <b>${res.keptPublished}</b>${dupNote}\n\n<i>На TikTok и Instagram действует жёсткий лимит 1 основной пост в день (с учётом уже вышедших сегодня).</i>`,
+        text: `✅ <b>Calendar repacked onto evening wave (19:25 / 19:30 / 19:35)!</b>\n\n• Unpublished slots repacked: <b>${res.moved}</b>\n• Published slots untouched: <b>${res.keptPublished}</b>${dupNote}\n\n<i>TikTok & Instagram keep a strict 1 main feed post/day limit.</i>`,
         parse_mode: "HTML",
-        reply_markup: { inline_keyboard: [[{ text: "📆 Открыть 7 дней", callback_data: "cal_view:week" }]] },
+        reply_markup: { inline_keyboard: [[{ text: t(lang, "cal_btn_open_7d"), callback_data: "cal_view:week" }]] },
       });
       return true;
     }
@@ -2823,21 +2829,21 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const payload = {
       chat_id: chatId,
       text: [
-        "♻️ <b>Переразложить невышедшие публикации</b>",
+        "♻️ <b>Repack Unpublished Slots</b>",
         "",
-        `• Невышедших слотов в очереди: <b>${unpubCnt}</b>`,
-        `• Уже опубликованных (не тронем): <b>${pubCnt}</b>`,
+        `• Unpublished slots queued: <b>${unpubCnt}</b>`,
+        `• Already published (untouched): <b>${pubCnt}</b>`,
         "",
-        "Что сделает бот:",
-        "1. Снимет только невышедшие слоты и пересоберёт сетку на волну <b>19:25 TT · 19:30 IG · 19:35 YT</b>.",
-        "2. Сохранит все готовые подписи, хэштеги и ссылки на файлы.",
-        "3. Разведёт TikTok и Instagram по 1 основному посту в день (учитывая то, что уже вышло сегодня) и исключит любые дубли уже опубликованного.",
+        "What will happen:",
+        "1. Clear unpublished slots and rebuild onto <b>19:25 TT · 19:30 IG · 19:35 YT</b>.",
+        "2. Preserve all ready captions, hashtags, and Drive links.",
+        "3. Space TikTok & Instagram to 1 main post/day and skip duplicates.",
       ].join("\n"),
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
-          [{ text: "✅ Да, переразложить всё невышедшее", callback_data: "cal_repack:apply" }],
-          [{ text: "◀️ Отмена", callback_data: "cal_view:grid" }],
+          [{ text: "✅ Yes, repack unpublished", callback_data: "cal_repack:apply" }],
+          [{ text: t(lang, "cal_btn_cancel"), callback_data: "cal_view:grid" }],
         ],
       },
     };
@@ -2864,30 +2870,30 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template'`
       ).bind(brandSlug).run();
       await syncCalendarWindow(env, brandSlug, { force: true });
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✅ Время сетки обновлено из аналитики" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✅ Grid times updated from analytics" });
       await sendCalendarView(env, chatId, "week", msgId);
       return true;
     }
 
     const fmtBuckets = (arr) =>
       arr.length
-        ? arr.map((b) => `• <b>${String(b.hour).padStart(2, "0")}:00</b> (${b.n} видео) — мед. <b>${b.median.toLocaleString("ru-RU")}</b>, макс. ${b.max.toLocaleString("ru-RU")}`).join("\n")
-        : "• <i>Пока мало данных (нужно ≥3 видео), использую прайм-тайм.</i>";
+        ? arr.map((b) => `• <b>${String(b.hour).padStart(2, "0")}:00</b> (${b.n} posts) — med. <b>${fmtNum(lang, b.median)}</b>, max ${fmtNum(lang, b.max)}`).join("\n")
+        : "• <i>Not enough data yet (need >=3 posts), using prime time.</i>";
 
     const report = [
-      `🧠 <b>Адаптивное время публикаций (из твоей аналитики)</b>`,
+      "🧠 <b>Adaptive Publish Times (from analytics)</b>",
       "",
-      `📺 <b>YouTube Shorts</b> (анализ ${analysis.youtube.sampleSize} видео):`,
+      `📺 <b>YouTube Shorts</b> (${analysis.youtube.sampleSize} videos analyzed):`,
       fmtBuckets(analysis.youtube.topBuckets),
-      `→ Рекомендуемый слот: <b>${analysis.recommended["youtube/shorts"]}</b>`,
+      `→ Recommended slot: <b>${analysis.recommended["youtube/shorts"]}</b>`,
       "",
-      `🎵 <b>TikTok</b> (анализ ${analysis.tiktok.sampleSize} видео):`,
+      `🎵 <b>TikTok</b> (${analysis.tiktok.sampleSize} videos analyzed):`,
       fmtBuckets(analysis.tiktok.topBuckets),
-      `→ Видео: <b>${analysis.recommended["tiktok/video"]}</b> | Карусель (тест): <b>${analysis.recommended["tiktok/carousel"]}</b>`,
+      `→ Video: <b>${analysis.recommended["tiktok/video"]}</b> | Carousel: <b>${analysis.recommended["tiktok/carousel"]}</b>`,
       "",
-      `📸 <b>Instagram / 𝕏 / 💬 TG (стартовые пики Киева):</b>`,
-      `• IG Reels: <b>${analysis.recommended["instagram/reels"]}</b> · Карусель: <b>${analysis.recommended["instagram/carousel"]}</b> · Сторис: <b>${analysis.recommended["instagram/stories"]}</b>`,
-      `• X Текст: <b>${analysis.recommended["x/text"]}</b> · Telegram: <b>13:30 / 19:00</b>`,
+      "📸 <b>Instagram / 𝕏 / 💬 TG (Kyiv peaks):</b>",
+      `• IG Reels: <b>${analysis.recommended["instagram/reels"]}</b> · Carousel: <b>${analysis.recommended["instagram/carousel"]}</b> · Stories: <b>${analysis.recommended["instagram/stories"]}</b>`,
+      `• X Text: <b>${analysis.recommended["x/text"]}</b> · Telegram: <b>13:30 / 19:00</b>`,
     ].join("\n");
 
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
@@ -2897,8 +2903,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
-          [{ text: "✅ Применить это время к сетке", callback_data: "cal_autotime:apply" }],
-          [{ text: "◀️ Назад к сетке", callback_data: "cal_view:grid" }],
+          [{ text: "✅ Apply these times to grid", callback_data: "cal_autotime:apply" }],
+          [{ text: t(lang, "cal_btn_back_grid"), callback_data: "cal_view:grid" }],
         ],
       },
     };
@@ -2920,7 +2926,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     }
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: target?.enabled ? "✅ Слот включён в сетку" : "⬜ Слот выключен",
+      text: target?.enabled ? "✅ Slot enabled" : "⬜ Slot disabled",
     });
     await sendCalendarView(env, chatId, backDow ? `grid_${backDow}` : "grid", msgId);
     return true;
@@ -2934,11 +2940,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
        ORDER BY scheduled_utc ASC LIMIT 1`
     ).bind(brandSlug).first();
     if (!nextGap) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🎉 Все слоты закрыты!" });
-      await sendText(token, chatId, "🎉 На ближайшие 7 дней все слоты календаря закрыты!");
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🎉 All slots filled!" });
+      await sendText(token, chatId, "🎉 All calendar slots for the next 7 days are filled!");
       return true;
     }
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🔥 Открываю ближайшую дыру" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🔥 Opening nearest gap" });
     await sendSlotCard(env, chatId, nextGap.slot_id, null);
     return true;
   }
@@ -2946,7 +2952,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_pick_vid") {
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
     if (!s) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Слот не найден" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Slot not found" });
       return true;
     }
     // Cross-Post Radar: find ready/published videos NOT yet placed on this platform
@@ -2997,21 +3003,21 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     if (!candidates.length) {
-      const noun = slotIsCarousel ? "карусели (T2.1/T2.2)" : (slotIsStatic || s.format === "stories") ? "карточки (T1.1/T1.2)" : "видео (T3–T5)";
+      const noun = slotIsCarousel ? "carousels (T2.1/T2.2)" : (slotIsStatic || s.format === "stories") ? "cards (T1.1/T1.2)" : "videos (T3–T5)";
       const fbRows = slotIsVideo
-        ? [[{ text: "🎬 3 темы под новое видео", callback_data: "discover_signals:3|t4" }]]
+        ? [[{ text: "🎬 3 topics for new video", callback_data: "discover_signals:3|t4" }]]
         : slotIsCarousel
           ? [
-              [{ text: "🎠 Новая тема под карусель (T2)", callback_data: "discover_signals:3|t2" }],
-              [{ text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }],
+              [{ text: "🎠 New carousel topic (T2)", callback_data: "discover_signals:3|t2" }],
+              [{ text: "✨ Generate text (5s)", callback_data: `cal_gen:${s.slot_id}` }],
             ]
           : [
-              [{ text: "🃏 Новая тема под карточку (T1)", callback_data: "discover_signals:3|t1" }],
-              [{ text: "✨ Сгенерировать текст (5 сек)", callback_data: `cal_gen:${s.slot_id}` }],
+              [{ text: "🃏 New card topic (T1)", callback_data: "discover_signals:3|t1" }],
+              [{ text: "✨ Generate text (5s)", callback_data: `cal_gen:${s.slot_id}` }],
             ];
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
-        text: `📦 Подходящие ${noun} из Хранилища уже стоят в сетке <b>${escapeHtml(PLATFORMS[s.platform]?.name || s.platform)}</b> или их пока нет в банке.`,
+        text: `📦 Matching ${noun} from Library are already scheduled on <b>${escapeHtml(PLATFORMS[s.platform]?.name || s.platform)}</b> or none are ready yet.`,
         parse_mode: "HTML",
         reply_markup: { inline_keyboard: fbRows },
       });
@@ -3030,13 +3036,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     });
     kb.push([
       slotIsVideo
-        ? { text: "🎬 Снять новое видео", callback_data: "discover_signals:3" }
-        : { text: "✨ Сгенерировать с нуля", callback_data: `cal_gen:${s.slot_id}` },
+        ? { text: "🎬 Create new video", callback_data: "discover_signals:3" }
+        : { text: "✨ Generate from scratch", callback_data: `cal_gen:${s.slot_id}` },
     ]);
-    const pickNoun = slotIsCarousel ? "готовую карусель (T2.1/T2.2)" : slotIsStatic ? "готовую карточку (T1.1/T1.2)" : "готовое видео";
+    const pickNoun = slotIsCarousel ? "a ready carousel (T2.1/T2.2)" : slotIsStatic ? "a ready card (T1.1/T1.2)" : "a ready video";
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `🌐 <b>Cross-Post Radar (${formatSlotTag(s.platform, s.format)}):</b>\nВыбери ${pickNoun}, которое ещё не выходило на этой площадке:`,
+      text: `🌐 <b>Cross-Post Radar (${formatSlotTag(s.platform, s.format)}):</b>\nPick ${pickNoun} not yet published on this platform:`,
       parse_mode: "HTML",
       reply_markup: { inline_keyboard: kb },
     });
@@ -3048,10 +3054,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
     const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!s || !j) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Не найдено" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Not found" });
       return true;
     }
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✨ Адаптирую подпись..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✨ Adapting caption..." });
     const work = async () => {
       try {
         let meta = {};
@@ -3070,7 +3076,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ).bind(jobId, title, bodyText, extraText, driveUrl, slotId).run();
         await sendSlotCard(env, chatId, slotId, msgId);
       } catch (err) {
-        await sendText(token, chatId, `⚠️ Ошибка привязки слота: ${String(err).slice(0, 160)}`);
+        await sendText(token, chatId, `⚠️ Slot attach error: ${String(err).slice(0, 160)}`);
       }
     };
     if (ctx?.waitUntil) ctx.waitUntil(work());
@@ -3081,25 +3087,25 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_gen") {
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
     if (!s) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Слот не найден" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Slot not found" });
       return true;
     }
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✨ Генерирую (5–8 сек)..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✨ Generating (5–8s)..." });
     const work = async () => {
       try {
         const gen = await generateSlotContent(env, brandSlug, s, null);
         if (!gen.ok) {
-          await sendText(token, chatId, `⚠️ Не удалось сгенерировать пост: ${gen.error}`);
+          await sendText(token, chatId, `⚠️ Failed to generate post: ${gen.error}`);
           return;
         }
         const nextStatus = needsManualVisual(s.platform, s.format) ? "draft" : "ready";
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = ?, title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
            WHERE slot_id = ?`
-        ).bind(nextStatus, gen.title || "Новый пост", gen.body_text, gen.extra_text, s.slot_id).run();
+        ).bind(nextStatus, gen.title || "New post", gen.body_text, gen.extra_text, s.slot_id).run();
         await sendSlotCard(env, chatId, s.slot_id, msgId);
       } catch (err) {
-        await sendText(token, chatId, `⚠️ Ошибка генерации: ${String(err).slice(0, 160)}`);
+        await sendText(token, chatId, `⚠️ Generation error: ${String(err).slice(0, 160)}`);
       }
     };
     if (ctx?.waitUntil) ctx.waitUntil(work());
@@ -3111,7 +3117,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const jobId = arg;
     const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!j) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Контент не найден" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Content not found" });
       return true;
     }
     await syncCalendarWindow(env, brandSlug, { force: true });
@@ -3124,9 +3130,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const isCar = isCarouselTier(tier);
     const isCard = isStaticTier(tier);
     const toastMsg =
-      isCar ? `🌐 Раскладываю карусель ${tierBadge}...` :
-      isCard ? `🌐 Раскладываю карточку ${tierBadge}...` :
-      `🌐 Раскладываю видео ${tierBadge}...`;
+      isCar ? `🌐 Spreading carousel ${tierBadge}...` :
+      isCard ? `🌐 Spreading card ${tierBadge}...` :
+      `🌐 Spreading video ${tierBadge}...`;
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: toastMsg });
 
     const title = String(sc.title || j.topic || jobId).trim();
@@ -3217,7 +3223,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const existing = (jobExistingRows?.results || []).find((r) => r.platform === step.platform);
       if (existing) {
         const exYmd = getKyivParts(new Date(existing.scheduled_utc)).ymd;
-        createdLines.push(`• ${formatSlotTag(step.platform, step.format)} — уже в сетке (${formatKyivLabel(existing.scheduled_utc)})`);
+        createdLines.push(`• ${formatSlotTag(step.platform, step.format)} — already scheduled (${formatKyivLabel(existing.scheduled_utc)})`);
         if (!step.sameDayAuto) {
           const nextAfterEx = addDaysYmd(exYmd, 1);
           if (nextAfterEx > minYmd) minYmd = nextAfterEx;
@@ -3286,7 +3292,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
 
       if (actualSchedUtc && (!earliestUtc || actualSchedUtc < earliestUtc)) earliestUtc = actualSchedUtc;
-      const autoTag = step.sameDayAuto ? " <i>(авто)</i>" : "";
+      const autoTag = step.sameDayAuto ? " <i>(auto)</i>" : "";
       createdLines.push(`• 🟢 ${formatKyivLabel(actualSchedUtc)} · ${formatSlotTag(step.platform, step.format)}${autoTag}`);
     }
 
@@ -3299,18 +3305,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
       ).bind(JSON.stringify(meta), jobId).run().catch(() => {});
     }
-    const headNoun = isCar ? "Карусель разложена" : isCard ? "Карточка разложена" : "Видео разложено";
+    const headNoun = isCar ? "Carousel spread" : isCard ? "Card spread" : "Video spread";
     const headIcon = isCar ? "🎠" : isCard ? "🖼" : "🎬";
     const footerRow =
       (isCard || isCar)
-        ? [{ text: "📅 Календарь", callback_data: "cal_view:week" }]
+        ? [{ text: t(lang, "cal_toast_cal"), callback_data: "cal_view:week" }]
         : [
-            { text: "✍️ T0 Пост TH/X", callback_data: `cal_derive:${jobId}` },
-            { text: "📅 Календарь", callback_data: "cal_view:week" },
+            { text: "✍️ T0 Post TH/X", callback_data: `cal_derive:${jobId}` },
+            { text: t(lang, "cal_toast_cal"), callback_data: "cal_view:week" },
           ];
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `🌐 <b>${headNoun} по умной сетке:</b>\n${headIcon} <b>[${tierBadge}]</b> ${escapeHtml(title)}\n\n${createdLines.join("\n")}\n\n<i>Авто-слоты выйдут сами; за 5 мин до ручных придёт карточка со ссылкой на нужный формат (9:16 / 4:5 / Clean) и 1-м комментом.</i>`,
+      text: `🌐 <b>${headNoun} across smart grid:</b>\n${headIcon} <b>[${tierBadge}]</b> ${escapeHtml(title)}\n\n${createdLines.join("\n")}\n\n<i>Auto slots publish automatically; manual slots send a 5-min reminder card with the right format link (9:16 / 4:5 / Clean) and 1st comment.</i>`,
       parse_mode: "HTML",
       reply_markup: { inline_keyboard: [footerRow] },
     });
@@ -3321,11 +3327,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const jobId = arg;
     const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!j) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Контент не найден" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Content not found" });
       return true;
     }
     await syncCalendarWindow(env, brandSlug);
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✍️ Пишу посты для Threads и Telegram..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✍️ Writing posts for Threads & Telegram..." });
     const now = new Date();
     const nowIsoStr = now.toISOString();
     const todayYmd = getKyivParts(now).ymd;
@@ -3358,7 +3364,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     }
 
     const xFallback = kyivYmdTimeToUtcIso(getKyivParts(now).hhmm >= "20:45" ? addDaysYmd(todayYmd, 1) : todayYmd, "21:00");
-    const out = [`✍️ <b>Текстовые посты для Threads, Telegram и X:</b>`];
+    const out = ["✍️ <b>Text posts for Threads, Telegram & X:</b>"];
     const pubRow = [];
     const work = async () => {
       try {
@@ -3369,24 +3375,24 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ]);
         if (thGen.ok && thGen.body_text) {
           const resTh = await placeDerived("threads", "text", thFallback, thGen);
-          const tagTh = resTh.skipped ? `уже в сетке (${formatKyivLabel(resTh.schedUtc)})` : formatKyivLabel(resTh.schedUtc);
+          const tagTh = resTh.skipped ? `already scheduled (${formatKyivLabel(resTh.schedUtc)})` : formatKyivLabel(resTh.schedUtc);
           out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml(thGen.body_text.slice(0, 500))}</code>`);
-          if (resTh.slotId) pubRow.push({ text: "🚀 В Threads", callback_data: `cal_pub_now:${resTh.slotId}` });
+          if (resTh.slotId) pubRow.push({ text: "🚀 To Threads", callback_data: `cal_pub_now:${resTh.slotId}` });
         }
         if (tgGen.ok && tgGen.body_text) {
           const resTg = await placeDerived("telegram", "post", tgFallback, tgGen);
-          const tagTg = resTg.skipped ? `уже в сетке (${formatKyivLabel(resTg.schedUtc)})` : formatKyivLabel(resTg.schedUtc);
+          const tagTg = resTg.skipped ? `already scheduled (${formatKyivLabel(resTg.schedUtc)})` : formatKyivLabel(resTg.schedUtc);
           out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml(tgGen.body_text.slice(0, 900))}</code>`);
-          if (resTg.slotId) pubRow.push({ text: "🚀 В Telegram", callback_data: `cal_pub_now:${resTg.slotId}` });
+          if (resTg.slotId) pubRow.push({ text: "🚀 To Telegram", callback_data: `cal_pub_now:${resTg.slotId}` });
         }
         if (xGen.ok && xGen.body_text) {
           const resX = await placeDerived("x", "text", xFallback, xGen);
-          const tagX = resX.skipped ? `уже в сетке (${formatKyivLabel(resX.schedUtc)})` : formatKyivLabel(resX.schedUtc);
-          out.push("", `𝕏 <b>X (${tagX}, вручную):</b>`, `<code>${escapeHtml(xGen.body_text.slice(0, 300))}</code>`);
+          const tagX = resX.skipped ? `already scheduled (${formatKyivLabel(resX.schedUtc)})` : formatKyivLabel(resX.schedUtc);
+          out.push("", `𝕏 <b>X (${tagX}, manual):</b>`, `<code>${escapeHtml(xGen.body_text.slice(0, 300))}</code>`);
         }
         const kb = [];
         if (pubRow.length) kb.push(pubRow);
-        kb.push([{ text: "📅 Календарь", callback_data: "cal_view:week" }]);
+        kb.push([{ text: t(lang, "cal_toast_cal"), callback_data: "cal_view:week" }]);
         await tgApi(token, "sendMessage", {
           chat_id: chatId,
           text: out.join("\n"),
@@ -3394,7 +3400,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           reply_markup: { inline_keyboard: kb },
         });
       } catch (err) {
-        await sendText(token, chatId, `⚠️ Ошибка генерации постов: ${String(err).slice(0, 160)}`);
+        await sendText(token, chatId, `⚠️ Post generation error: ${String(err).slice(0, 160)}`);
       }
     };
     if (ctx?.waitUntil) ctx.waitUntil(work());
@@ -3405,7 +3411,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_pub_now") {
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
     if (!s || !s.body_text) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Слот или текст не найден" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Slot or text not found" });
       return true;
     }
     if (s.platform === "instagram") {
@@ -3414,7 +3420,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status NOT IN ('publishing', 'published')`
       ).bind(s.slot_id).run();
       if (!(claim?.meta?.changes > 0)) {
-        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Уже публикуется или опубликовано" });
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Already publishing or published" });
         return true;
       }
       let jMeta = {};
@@ -3426,30 +3432,30 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       if (isStaticTier(jMeta.tier || s.target_tier)) {
         await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ?`).bind(prevSt, s.slot_id).run();
-        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "T1.1/T1.2 — вручную (8с Reels со звуком)" });
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "T1.1/T1.2 — manual (8s Reels with sound)" });
         return true;
       }
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📸 Публикую в Instagram..." });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📸 Publishing to Instagram..." });
       if (s.format === "reels" && s.job_id) {
         const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "instagram" });
         if (disp?.ok) {
           const dispRec = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(`UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`).bind(dispRec, s.slot_id).run();
-          await sendText(token, chatId, `⏳ Отправлено в Stage 2 (ждём подтверждения 📸 Instagram Reels): ${s.title || s.slot_id}`);
+          await sendText(token, chatId, `⏳ Sent to Stage 2 (awaiting 📸 Instagram Reels): ${s.title || s.slot_id}`);
         } else {
           await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
-          await sendText(token, chatId, `⚠️ Не удалось запустить публикацию Reels в Instagram: ${disp?.error || "ошибка workflow"}`);
+          await sendText(token, chatId, `⚠️ Failed to start Instagram Reels publish: ${disp?.error || "workflow error"}`);
         }
         return true;
       }
       if (s.format === "carousel" && !(Array.isArray(jMeta.public_urls_4x5) && jMeta.public_urls_4x5.length >= 2)) {
         await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
-        await sendText(token, chatId, "⚠️ У этой карусели нет публичных URL слайдов 4:5 (рендер старой версии) — выложи вручную из Google Диска.");
+        await sendText(token, chatId, "⚠️ This carousel has no public 4:5 slide URLs — publish manually from Google Drive.");
         return true;
       }
       if (s.format === "post" && !jMeta.public_url_4x5) {
         await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
-        await sendText(token, chatId, "⚠️ У этого поста нет публичного URL 4:5 — выложи вручную из Google Диска.");
+        await sendText(token, chatId, "⚠️ This post has no public 4:5 URL — publish manually from Google Drive.");
         return true;
       }
       const igCap = ensureSlotHashtags("instagram", s.format, s.body_text, jScript);
@@ -3464,10 +3470,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
         const stUrl = igPayload.mediaUrls?.[0] || igPayload.mediaUrl || "";
         const stRes = stUrl ? await publishInstagramMedia(env, s.brand_slug || brandSlug, { format: "stories", mediaUrl: stUrl }).catch(() => ({ ok: false })) : { ok: false };
-        await sendText(token, chatId, `✅ Опубликовано в 📸 Instagram: ${s.title || s.slot_id}${stRes?.ok ? " + репост в Stories ✅" : ""}`);
+        await sendText(token, chatId, `✅ Published to 📸 Instagram: ${s.title || s.slot_id}${stRes?.ok ? t(lang, "cal_story_repost_ok") : ""}`);
       } else {
         await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
-        await sendText(token, chatId, `⚠️ Не удалось опубликовать в Instagram: ${igRes?.error || "ошибка API"}`);
+        await sendText(token, chatId, `⚠️ Failed to publish to Instagram: ${igRes?.error || "API error"}`);
       }
       return true;
     }
@@ -3477,11 +3483,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status NOT IN ('publishing', 'published')`
       ).bind(s.slot_id).run();
       if (!(claim?.meta?.changes > 0)) {
-        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Уже публикуется или опубликовано" });
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Already publishing or published" });
         return true;
       }
       if (s.platform === "threads") {
-        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Публикую в Threads..." });
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧵 Publishing to Threads..." });
         let thJobMeta = {};
         if (s.job_id) {
           try {
@@ -3503,16 +3509,16 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
           ).bind(thExtId, thRec, s.slot_id).run();
           if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id).catch(() => {});
-          await sendText(token, chatId, `✅ Опубликовано в 🧵 Threads: ${s.title || s.slot_id}`);
+          await sendText(token, chatId, `✅ Published to 🧵 Threads: ${s.title || s.slot_id}`);
         } else {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(prevSt, s.slot_id).run();
-          await sendText(token, chatId, `⚠️ Не удалось опубликовать в Threads: ${res?.error || "ошибка API"}`);
+          await sendText(token, chatId, `⚠️ Failed to publish to Threads: ${res?.error || "API error"}`);
         }
         return true;
       }
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💬 Публикую в Telegram..." });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "💬 Publishing to Telegram..." });
       if (s.format === "video" && s.job_id) {
         const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "telegram" });
         if (disp?.ok) {
@@ -3520,12 +3526,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
           ).bind(dispRec, s.slot_id).run();
-          await sendText(token, chatId, `⏳ Отправлено в Stage 2 (ждём подтверждения 💬 Telegram): ${s.title || s.slot_id}`);
+          await sendText(token, chatId, `⏳ Sent to Stage 2 (awaiting 💬 Telegram): ${s.title || s.slot_id}`);
         } else {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(prevSt, s.slot_id).run();
-          await sendText(token, chatId, `⚠️ Не удалось запустить публикацию видео в Telegram: ${disp?.error || "ошибка workflow"}`);
+          await sendText(token, chatId, `⚠️ Failed to start Telegram video publish: ${disp?.error || "workflow error"}`);
         }
         return true;
       }
@@ -3534,7 +3540,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(prevSt, s.slot_id).run();
-        await sendText(token, chatId, "⚠️ TG-канал не привязан (/set_tg_channel @канал).");
+        await sendText(token, chatId, "⚠️ TG channel not linked (/set_tg_channel @channel).");
         return true;
       }
       const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
@@ -3545,16 +3551,16 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
         ).bind(tgExtId, tgRec, s.slot_id).run();
         if (s.job_id) await maybeArchiveJobIfComplete(env, s.job_id);
-        await sendText(token, chatId, `✅ Опубликовано в 💬 Telegram: ${s.title || s.slot_id}`);
+        await sendText(token, chatId, `✅ Published to 💬 Telegram: ${s.title || s.slot_id}`);
       } else {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(prevSt, s.slot_id).run();
-        await sendText(token, chatId, `⚠️ Не удалось опубликовать в Telegram: ${res?.description || "ошибка API"}`);
+        await sendText(token, chatId, `⚠️ Failed to publish to Telegram: ${res?.description || "API error"}`);
       }
       return true;
     }
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Для этой площадки — только вручную" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Manual publish only for this platform" });
     return true;
   }
 
@@ -3562,7 +3568,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'ready', reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ?`
     ).bind(arg).run();
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🟢 Напоминание за 5 мин включено" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🟢 5-min reminder enabled" });
     await sendSlotCard(env, chatId, arg, msgId);
     return true;
   }
@@ -3573,15 +3579,15 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
     ).bind(arg).run();
     const archived = slotRow?.job_id ? await maybeArchiveJobIfComplete(env, slotRow.job_id) : false;
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: archived ? "✅ Всё вышло → в Архив!" : "✅ Отмечено опубликованным" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: archived ? "✅ All done → Archived!" : "✅ Marked published" });
     if (msgId) {
       await tgApi(token, "editMessageText", {
         chat_id: chatId,
         message_id: msgId,
         text: archived
-          ? "✅ Слот опубликован! Все площадки этого ролика вышли — материал перенесён в Архив."
-          : "✅ Слот отмечен как опубликованный!",
-        reply_markup: { inline_keyboard: [[{ text: "📅 Календарь", callback_data: "cal_view:today" }]] },
+          ? "✅ Slot published! All platforms complete — asset archived."
+          : "✅ Slot marked as published!",
+        reply_markup: { inline_keyboard: [[{ text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" }]] },
       });
     }
     return true;
@@ -3592,8 +3598,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     await env.DB.prepare(
       `UPDATE calendar_slots SET scheduled_utc = ?, reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ?`
     ).bind(nextIso, arg).run();
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⏳ Отложено на +1 час" });
-    await sendText(token, chatId, `⏳ Напоминание перенесено на ${formatKyivLabel(nextIso)}.`);
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⏳ Snoozed +1 hour" });
+    await sendText(token, chatId, `⏳ Reminder moved to ${formatKyivLabel(nextIso)}.`);
     return true;
   }
 
@@ -3617,18 +3623,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       ).bind(nextJobStatus, JSON.stringify(jm), jobId).run().catch(() => {});
     }
     await syncCalendarWindow(env, brandSlug, { force: true });
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧹 Слоты очищены" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🧹 Slots cleared" });
     let sc = {};
     try { sc = JSON.parse(j?.script_json || "{}"); } catch {}
     const title = String(sc.title || j?.topic || jobId).trim();
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `🧹 Невышедшие слоты очищены для:\n🎬 <b>${escapeHtml(title)}</b>\n\nТеперь его можно заново разложить по сетке или привязать к сегодняшнему окну.`,
+      text: `🧹 Unpublished slots cleared for:\n🎬 <b>${escapeHtml(title)}</b>\n\nYou can now re-spread it across the grid or bind it to today.`,
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [[
-          { text: "🌐 По сетке", callback_data: `cal_spread:${jobId}` },
-          { text: "📅 Календарь", callback_data: "cal_view:today" },
+          { text: "🌐 Spread", callback_data: `cal_spread:${jobId}` },
+          { text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" },
         ]],
       },
     });
@@ -3637,7 +3643,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_del") {
     await env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(arg).run();
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🗑 Слот удалён" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🗑 Slot deleted" });
     await sendCalendarView(env, chatId, "today", msgId);
     return true;
   }
@@ -3649,7 +3655,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "editMessageText", {
         chat_id: chatId,
         message_id: msgId,
-        text: "➕ <b>Новый слот — шаг 1/3</b>\nВыбери площадку:",
+        text: t(lang, "cal_add_s1"),
         parse_mode: "HTML",
         reply_markup: {
           inline_keyboard: [
@@ -3666,7 +3672,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
               { text: "𝕏 X", callback_data: "cal_add:p|x" },
             ],
             [
-              { text: "◀️ Назад", callback_data: "cal_view:today" },
+              { text: t(lang, "cal_btn_back"), callback_data: "cal_view:today" },
             ],
           ],
         },
@@ -3679,11 +3685,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       if (!info) return true;
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
       const kb = info.formats.map((f) => [{ text: `${info.icon} ${FORMAT_LABELS[f] || f}`, callback_data: `cal_add:f|${plat}|${f}` }]);
-      kb.push([{ text: "◀️ Назад", callback_data: "cal_add:start" }]);
+      kb.push([{ text: t(lang, "cal_btn_back"), callback_data: "cal_add:start" }]);
       await tgApi(token, "editMessageText", {
         chat_id: chatId,
         message_id: msgId,
-        text: `➕ <b>Новый слот — шаг 2/3 (${info.icon} ${info.name})</b>\nВыбери формат:`,
+        text: t(lang, "cal_add_s2", { icon: info.icon, name: info.name }),
         parse_mode: "HTML",
         reply_markup: { inline_keyboard: kb },
       });
@@ -3694,22 +3700,22 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
       const kb = [
         [
-          { text: "Сегодня 18:00", callback_data: `cal_add:t|${plat}|${fmt}|0|18:00` },
-          { text: "Сегодня 21:00", callback_data: `cal_add:t|${plat}|${fmt}|0|21:00` },
+          { text: t(lang, "cal_add_today", { time: "18:00" }), callback_data: `cal_add:t|${plat}|${fmt}|0|18:00` },
+          { text: t(lang, "cal_add_today", { time: "21:00" }), callback_data: `cal_add:t|${plat}|${fmt}|0|21:00` },
         ],
         [
-          { text: "Завтра 13:30", callback_data: `cal_add:t|${plat}|${fmt}|1|13:30` },
-          { text: "Завтра 19:00", callback_data: `cal_add:t|${plat}|${fmt}|1|19:00` },
+          { text: t(lang, "cal_add_tomorrow", { time: "13:30" }), callback_data: `cal_add:t|${plat}|${fmt}|1|13:30` },
+          { text: t(lang, "cal_add_tomorrow", { time: "19:00" }), callback_data: `cal_add:t|${plat}|${fmt}|1|19:00` },
         ],
         [
-          { text: "Через 2 дня 19:00", callback_data: `cal_add:t|${plat}|${fmt}|2|19:00` },
-          { text: "◀️ Назад", callback_data: `cal_add:p|${plat}` },
+          { text: t(lang, "cal_add_in2d", { time: "19:00" }), callback_data: `cal_add:t|${plat}|${fmt}|2|19:00` },
+          { text: t(lang, "cal_btn_back"), callback_data: `cal_add:p|${plat}` },
         ],
       ];
       await tgApi(token, "editMessageText", {
         chat_id: chatId,
         message_id: msgId,
-        text: `➕ <b>Новый слот — шаг 3/3 (${formatSlotTag(plat, fmt)})</b>\nВыбери время (Киев):`,
+        text: t(lang, "cal_add_s3", { tag: formatSlotTag(plat, fmt) }),
         parse_mode: "HTML",
         reply_markup: { inline_keyboard: kb },
       });
@@ -3725,7 +3731,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, source)
          VALUES (?, ?, ?, ?, ?, 'empty', 'manual')`
       ).bind(slotId, brandSlug, schedUtc, plat, fmt).run();
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "✅ Слот создан" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_added") });
       await sendSlotCard(env, chatId, slotId, msgId);
       return true;
     }
