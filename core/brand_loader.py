@@ -97,6 +97,18 @@ class BrandKnowledge:
         return [c for c in raw if isinstance(c, dict) and (c.get("name") or c.get("raw"))]
 
     @property
+    def language_rules(self) -> list[dict[str, str]]:
+        cfg = self.config or {}
+        raw = cfg.get("language_rules") or []
+        return [r for r in raw if isinstance(r, dict) and r.get("wrong") and r.get("right")] if isinstance(raw, list) else []
+
+    @property
+    def card_labels(self) -> dict[str, Any]:
+        cfg = self.config or {}
+        raw = cfg.get("card_labels") or {}
+        return raw if isinstance(raw, dict) else {}
+
+    @property
     def cast_rules(self) -> list[str]:
         cfg = self.config or {}
         raw = cfg.get("cast_rules") or []
@@ -204,6 +216,8 @@ def load_brand(repo_root: Path, brand_slug: str) -> BrandKnowledge:
                 "base_hashtags": cfg.get("base_hashtags", ""),
                 "cast": remote.get("cast") or cfg.get("cast") or [],
                 "cast_rules": remote.get("cast_rules") or cfg.get("cast_rules") or [],
+                "language_rules": remote.get("language_rules") or cfg.get("language_rules") or [],
+                "card_labels": remote.get("card_labels") or cfg.get("card_labels") or {},
             },
         )
 

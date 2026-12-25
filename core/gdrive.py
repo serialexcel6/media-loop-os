@@ -879,6 +879,7 @@ def sync_brands_from_drive(access_token: str) -> list[dict[str, Any]]:
         brand_files = list_files_in_folder(access_token, str(brand_folder["id"]))
         passport_text = ""
         design_text = ""
+        lang_rules_text = ""
         for bf in brand_files:
             name_low = str(bf.get("name", "")).lower()
             mime = str(bf.get("mimeType", ""))
@@ -888,7 +889,17 @@ def sync_brands_from_drive(access_token: str) -> list[dict[str, Any]]:
                 passport_text = export_google_doc_text(access_token, str(bf["id"]), mime)
             elif "design" in name_low:
                 design_text = export_google_doc_text(access_token, str(bf["id"]), mime)
+            elif "language" in name_low or "purity" in name_low:
+                lang_rules_text = export_google_doc_text(access_token, str(bf["id"]), mime)
         cfg = parse_brand_passport(passport_text, fallback_slug=slug)
+        if lang_rules_text.strip():
+            from core.uk_purity import parse_language_rules
+            parsed_rules, parsed_labels = parse_language_rules(lang_rules_text)
+            if parsed_rules:
+                cfg["language_rules"] = parsed_rules
+            if parsed_labels:
+                cfg["card_labels"] = parsed_labels
+            cfg["language_rules_md"] = lang_rules_text.strip()
         results.append(
             {
                 "slug": slug,

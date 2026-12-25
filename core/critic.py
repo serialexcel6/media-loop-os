@@ -241,8 +241,9 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
             "4. Brand voice fidelity, consistent «ти», & lingering closing punchline."
         )
 
-    uk_rule_block = ukrainian_purity_prompt_block(lang_name)
-    uk_findings = audit_script_ukrainian(script, lang_name)
+    brand_lang_rules = getattr(brand, "language_rules", None) or []
+    uk_rule_block = ukrainian_purity_prompt_block(lang_name, rules=brand_lang_rules)
+    uk_findings = audit_script_ukrainian(script, lang_name, rules=brand_lang_rules)
     uk_audit_note = ""
     if uk_findings:
         uk_audit_note = (
@@ -368,12 +369,13 @@ def _upload_video_to_gemini_files(api_key: str, video_path: Path) -> tuple[str, 
         return "", ""
 
     # Step 1: Start resumable upload
-    start_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}"
+    start_url = "https://generativelanguage.googleapis.com/upload/v1beta/files"
     meta_bytes = json.dumps({"file": {"display_name": video_path.name}}).encode("utf-8")
     start_req = urllib.request.Request(
         start_url,
         data=meta_bytes,
         headers={
+            "x-goog-api-key": api_key,
             "X-Goog-Upload-Protocol": "resumable",
             "X-Goog-Upload-Command": "start",
             "X-Goog-Upload-Header-Content-Length": str(num_bytes),
@@ -408,7 +410,7 @@ def _upload_video_to_gemini_files(api_key: str, video_path: Path) -> tuple[str, 
         return "", ""
 
     # Step 3: Poll until ACTIVE (up to 45s)
-    poll_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={api_key}"
+    poll_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
     for _ in range(15):
         if state == "ACTIVE":
             return file_uri, file_name
@@ -416,7 +418,7 @@ def _upload_video_to_gemini_files(api_key: str, video_path: Path) -> tuple[str, 
             return "", file_name
         time.sleep(3)
         try:
-            with urllib.request.urlopen(urllib.request.Request(poll_url, method="GET"), timeout=15) as presp:
+            with urllib.request.urlopen(urllib.request.Request(poll_url, headers={"x-goog-api-key": api_key}, method="GET"), timeout=15) as presp:
                 pdata = json.loads(presp.read().decode("utf-8"))
             state = str(pdata.get("state") or "")
             file_uri = str(pdata.get("uri") or file_uri)
@@ -429,8 +431,8 @@ def _delete_gemini_file(api_key: str, file_name: str) -> None:
     if not api_key or not file_name:
         return
     try:
-        del_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={api_key}"
-        urllib.request.urlopen(urllib.request.Request(del_url, method="DELETE"), timeout=10)
+        del_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
+        urllib.request.urlopen(urllib.request.Request(del_url, headers={"x-goog-api-key": api_key}, method="DELETE"), timeout=10)
     except Exception:
         pass
 
@@ -571,7 +573,7 @@ def review_rendered_preview(
     try:
         brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "Brand")
         lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "Ukrainian")
-        uk_media_findings = audit_script_ukrainian(script, lang_name)
+        uk_media_findings = audit_script_ukrainian(script, lang_name, rules=getattr(brand, "language_rules", None) or [])
         uk_izyum_extra = ""
         if is_ukrainian_lang(lang_name):
             uk_izyum_extra = (

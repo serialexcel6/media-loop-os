@@ -193,7 +193,7 @@ def _http_json(
 def discover_tts_models(api_key: str) -> list[str]:
     candidates = list(PREFERRED_TTS_MODELS)
     try:
-        data = _http_json(f"{API_BASE}/models?key={api_key}", timeout=30)
+        data = _http_json(f"{API_BASE}/models", timeout=30, extra_headers={"x-goog-api-key": api_key})
         for model in data.get("models", []):
             name = model.get("name", "").replace("models/", "")
             if "tts" in name.lower() and name not in candidates:
@@ -458,7 +458,7 @@ def _synthesize_via_generate_content(
     output_wav: Path,
 ) -> float:
     """Legacy fallback via generateContent (passes ONLY pure target-language text)."""
-    url = f"{API_BASE}/models/{model_name}:generateContent?key={api_key}"
+    url = f"{API_BASE}/models/{model_name}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": clean_text}]}],
         "generationConfig": {
@@ -472,7 +472,7 @@ def _synthesize_via_generate_content(
             },
         },
     }
-    resp = _http_json(url, payload=payload, timeout=120)
+    resp = _http_json(url, payload=payload, timeout=120, extra_headers={"x-goog-api-key": api_key})
     parts = resp["candidates"][0]["content"]["parts"]
     inline = next((p["inlineData"] for p in parts if "inlineData" in p), None)
     if not inline or not inline.get("data"):

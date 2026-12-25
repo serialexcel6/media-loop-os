@@ -1,6 +1,6 @@
 /**
- * MediaLoop OS — Brand-Agnostic Ukrainian Literary Purity Guard (Worker JS)
- * Activated strictly when the active brand's language is Ukrainian (uk / Ukrainian).
+ * MediaLoop OS — Brand-Agnostic Language Purity Guard (Worker JS, 100% English)
+ * Injects English literary-purity instructions plus private brand rules synced from Drive (`01-BRAND/Language Rules`).
  */
 
 export function isUkrainianLang(lang) {
@@ -12,30 +12,35 @@ export function isUkrainianLang(lang) {
     s === "ukr" ||
     s === "uk-ua" ||
     s === "ukrainian" ||
-    s.includes("ukrainian") ||
-    s.startsWith("українськ")
+    s.includes("ukrainian")
   );
 }
 
-export function ukrainianPurityRule(lang) {
-  if (!isUkrainianLang(lang)) return "";
-  return [
-    "UKRAINIAN LITERARY PURITY & ANTI-RUSSISM GUARD (MANDATORY — ZERO TOLERANCE):",
-    "- Write EXCLUSIVELY in modern literary Ukrainian (правопис 2019), natural live cadence, consistent direct «ти» (present/imperative/infinitive, 100% gender-neutral; NEVER jump between «ти» and «ви»).",
-    "- STRICTLY FORBID Russianisms, surzhyk, Russian calques, and active participles (-учий/-ючий).",
-    "- NEVER use -> ALWAYS replace with:",
-    "  * «тупик / тупиковий» -> «глухий кут / безвихідь / безвихідний»",
-    "  * «самообман» -> «самоомана» | «точка окупності» -> «точка беззбитковості»",
-    "  * «самовладдя» (самоконтроль) -> «самовладання» | «навик» -> «навичка» | «без єдиного» -> «без жодного»",
-    "  * «приймати участь / рішення» -> «брати участь / ухвалювати рішення»",
-    "  * «на протязі» (час) -> «протягом / упродовж» | «слідуючий» -> «наступний»",
-    "  * «являється» -> «є / становить» | «співпадати» -> «збігатися» | «даний» -> «цей»",
-    "  * «виключення» (exception) -> «виняток» | «вірне рішення» -> «правильне рішення»",
-    "  * «по причині» -> «через» | «по крайній мірі» -> «принаймні» | «в кінці кінців» -> «зрештою»",
-    "  * «не дивлячись на» (попри) -> «попри / незважаючи на» | «так як» -> «оскільки / бо»",
-    "  * «самий кращий / головний» -> «найкращий / найголовніший» | «на даний момент» -> «наразі / нині»",
-    "  * «задавати питання» -> «ставити запитання» | «робити вигляд» -> «удавати» | «приводити до» -> «призводити до»",
-    "  * «оточуючий / існуючий / бувший» -> «люди навколо / наявний / колишній» | «відношення» -> «ставлення»",
-    "  * «попередити біль / конфлікт / проблему» -> «запобігти / уникнути»",
-  ].join("\n");
+export function ukrainianPurityRule(lang, brandRules = []) {
+  const rules = Array.isArray(brandRules)
+    ? brandRules.filter((r) => r && typeof r === "object" && r.wrong && r.right)
+    : [];
+  const isUk = isUkrainianLang(lang);
+  if (!isUk && rules.length === 0) return "";
+
+  const lines = [
+    "LANGUAGE LITERARY PURITY & STYLE GUARD (MANDATORY — ZERO TOLERANCE):",
+  ];
+  if (isUk) {
+    lines.push(
+      "- Write EXCLUSIVELY in modern literary Ukrainian (2019 standard orthography), natural live cadence, consistent direct 2nd-person singular address (gender-neutral; never mix informal and formal address).",
+      "- STRICTLY FORBID Russianisms, surzhyk, syntactic calques, and bureaucratic active participles."
+    );
+  } else {
+    lines.push(
+      `- Write EXCLUSIVELY in clean, natural, idiomatic ${String(lang || "target language")} with consistent tone and zero calques.`
+    );
+  }
+  if (rules.length > 0) {
+    lines.push("- MANDATORY BRAND REPLACEMENTS (NEVER use the left-hand phrase; replace with the right-hand phrase):");
+    for (const r of rules.slice(0, 45)) {
+      lines.push(`  * ${r.wrong} -> ${r.right}`);
+    }
+  }
+  return lines.join("\n");
 }

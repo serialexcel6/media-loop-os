@@ -247,7 +247,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
   const profile = await getBrandProfile(env, brandSlug);
   const clamped = Math.max(1, Math.min(5, Number(count) || 3));
   const lang = profile.language_name;
-  const ukPurity = ukrainianPurityRule(lang);
+  const ukPurity = ukrainianPurityRule(lang, profile?.raw_config?.language_rules);
   const topicLedger = await getEternalTopicLedger(env, profile.slug);
   const [analyticsBlock, compBlock, liveBrief] = await Promise.all([
     getTopInsightsForPrompt(env, profile.slug),

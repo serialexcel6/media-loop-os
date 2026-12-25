@@ -1124,7 +1124,7 @@ async function callGeminiJson(env, prompt, maxTokens = 1400, opts = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), useNativeSearch ? att.timeoutMs + 3000 : att.timeoutMs);
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent`;
       const buildReqBody = (disableThinking) => ({
         contents: [{ role: "user", parts: [{ text: effectivePrompt }] }],
         generationConfig: {
@@ -1137,14 +1137,14 @@ async function callGeminiJson(env, prompt, maxTokens = 1400, opts = {}) {
       });
       let resp = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         signal: controller.signal,
         body: JSON.stringify(buildReqBody(true)),
       });
       if (resp.status === 400) {
         resp = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           signal: controller.signal,
           body: JSON.stringify(buildReqBody(false)),
         });
@@ -1447,7 +1447,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
   };
 
   const spec = formatSpecs[`${slot.platform}/${slot.format}`] || `Write a native ${slot.platform} ${slot.format} post in ${lang}.`;
-  const ukPurity = ukrainianPurityRule(lang);
+  const ukPurity = ukrainianPurityRule(lang, profile?.raw_config?.language_rules);
 
   const intelBlock = await getLiveIntelligenceContext(env, brandSlug);
   const todayYmd = getKyivParts(new Date()).ymd;

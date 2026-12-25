@@ -171,7 +171,7 @@ def select_cleanup_eligible_jobs(
             published_archive_jobs.append(
                 {
                     "job_id": jid,
-                    "brand_slug": str(jb.get("brand_slug") or "channel-01-uk").strip(),
+                    "brand_slug": str(jb.get("brand_slug") or "default").strip(),
                     "short_id": sid,
                     "title": title,
                     "video_meta": meta,
@@ -195,7 +195,7 @@ def select_cleanup_eligible_jobs(
         eligible_jobs.append(
             {
                 "job_id": jid,
-                "brand_slug": str(jb.get("brand_slug") or "channel-01-uk").strip(),
+                "brand_slug": str(jb.get("brand_slug") or "default").strip(),
                 "status": status,
                 "short_id": sid,
                 "title": title,

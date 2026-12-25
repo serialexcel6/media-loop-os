@@ -12,9 +12,11 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertTrue(is_ukrainian_lang("uk"))
         self.assertTrue(is_ukrainian_lang("Ukrainian"))
         self.assertFalse(is_ukrainian_lang("en"))
-        issues = audit_ukrainian_text("Це самий кращий спосіб прийняти рішення.")
+        sample_rules = [{"wrong": "bad phrase", "right": "clean phrase", "note": "test"}]
+        issues = audit_ukrainian_text("This uses a bad phrase here.", rules=sample_rules)
         self.assertIsInstance(issues, list)
-        self.assertTrue(len(issues) >= 1)
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["suggestion"], "clean phrase")
 
     def test_pipeline_cli_supports_d1_backup_mode(self):
         repo_root = Path(__file__).resolve().parent.parent
@@ -46,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.7" in line for line in lines))
+        self.assertTrue(any("v6.5.8" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -73,8 +75,8 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             td_p = Path(td)
             bg = td_p / "test_noir.jpg"
             Image.new("RGB", (768, 1024), (90, 82, 74)).save(bg, format="JPEG")
-            t1 = render_t1_dual(sample_script, td_p / "t1", bg_image=None, brand_label="UA.DARKMIND")
-            t1_1 = render_t1_dual(sample_script, td_p / "t1_1", bg_image=bg, brand_label="UA.DARKMIND")
+            t1 = render_t1_dual(sample_script, td_p / "t1", bg_image=None, brand_label="DEMO.BRAND")
+            t1_1 = render_t1_dual(sample_script, td_p / "t1_1", bg_image=bg, brand_label="DEMO.BRAND")
             with Image.open(t1["9x16"]) as im:
                 self.assertEqual(im.size, (1080, 1920))
             with Image.open(t1["4x5"]) as im:
@@ -85,8 +87,8 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 self.assertEqual(im.getpixel((540, 10)), (14, 15, 17))
             with Image.open(t1_1["4x5"]) as im:
                 self.assertEqual(im.size, (1080, 1350))
-            t2 = render_t2_dual(sample_script, td_p / "t2", bg_images=None, brand_label="UA.DARKMIND")
-            t2_1 = render_t2_dual(sample_script, td_p / "t2_1", bg_images=[bg] * 5, brand_label="UA.DARKMIND")
+            t2 = render_t2_dual(sample_script, td_p / "t2", bg_images=None, brand_label="DEMO.BRAND")
+            t2_1 = render_t2_dual(sample_script, td_p / "t2_1", bg_images=[bg] * 5, brand_label="DEMO.BRAND")
             self.assertEqual(len(t2["slides_4x5"]), 5)
             self.assertEqual(len(t2["slides_9x16"]), 5)
             self.assertTrue(t2["cover_4x5"].is_file())
@@ -96,8 +98,8 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             with Image.open(t2_1["slides_9x16"][0]) as im:
                 self.assertEqual(im.size, (1080, 1920))
             from core.uk_purity import audit_ukrainian_text
-            hits = audit_ukrainian_text("Ви зможете попередити можливий біль.")
-            self.assertTrue(any("попередити" in h["found"].lower() for h in hits))
+            hits = audit_ukrainian_text("Avoid old cliche phrase.", rules=[{"wrong": "old cliche", "right": "fresh line"}])
+            self.assertTrue(any("old cliche" in h["found"].lower() for h in hits))
             from core.pipeline import _extract_preview_thumb_b64
             self.assertTrue(len(_extract_preview_thumb_b64(t1_1["9x16"], td_p)) > 100)
             th_src = (Path(__file__).resolve().parent / "telegram_handoff.py").read_text(encoding="utf-8")
@@ -161,7 +163,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             for ch in chunks:
                 self.assertEqual(len({w.speaker for w in ch}), 1)
             ass_p = td_p / "dialogue.ass"
-            build_interactive_ass(ass_p, "UA.DARKMIND", chunks, total_d)
+            build_interactive_ass(ass_p, "DEMO.BRAND", chunks, total_d)
             ass_txt = ass_p.read_text(encoding="utf-8")
             self.assertIn("SpeakerA", ass_txt)
             self.assertIn("SpeakerB", ass_txt)
@@ -282,7 +284,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             if path == "/api/jobs/job_man":
                 return {
                     "job_id": "job_man",
-                    "brand_slug": "channel-01-uk",
+                    "brand_slug": "demo-brand",
                     "status": "publishing",
                     "script_json": _json.dumps({"title": "Test"}),
                     "video_meta_json": _json.dumps({"tier": "t3", "drive_file_id": "f1", "tiktok_kit_sent": True}),
@@ -311,7 +313,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             if path == "/api/jobs/job_ig":
                 return {
                     "job_id": "job_ig",
-                    "brand_slug": "channel-01-uk",
+                    "brand_slug": "demo-brand",
                     "status": "publishing",
                     "script_json": _json.dumps({"title": "Reels Test"}),
                     "video_meta_json": _json.dumps({"tier": "t3", "drive_file_id": "f1"}),
@@ -360,7 +362,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 return {
                     "items": [{
                         "id": "UC123",
-                        "snippet": {"title": "UA.DARKMIND"},
+                        "snippet": {"title": "DEMO.BRAND"},
                         "statistics": {"subscriberCount": "22", "viewCount": "20210", "videoCount": "18"},
                         "contentDetails": {"relatedPlaylists": {"uploads": ""}},
                     }]
@@ -369,10 +371,10 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
 
         with mock.patch.object(an, "_yt_get_json", side_effect=fake_yt_get):
             ch, vids = an.fetch_youtube_channel_videos("tok")
-        self.assertEqual(ch["title"], "UA.DARKMIND")
+        self.assertEqual(ch["title"], "DEMO.BRAND")
         self.assertEqual(ch["views"], 20210)
         self.assertEqual(ch["videos"], 18)
-        self.assertEqual(ch["channel_title"], "UA.DARKMIND")
+        self.assertEqual(ch["channel_title"], "DEMO.BRAND")
 
         # 2. verify_render_qa rejects nearly-inaudible track (mean_volume < -42 dB) even if max_volume passes
         with _tf.TemporaryDirectory() as td:
@@ -435,11 +437,11 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         payload = {
             "tables": {
                 "jobs": [
-                    {"job_id": "20261220111111", "brand_slug": "channel-01-uk", "status": "published", "updated_at": "2026-12-20 12:00:00", "video_meta_json": "{}"},
-                    {"job_id": "20261228222222", "brand_slug": "channel-01-uk", "status": "published", "updated_at": "2026-12-28 12:00:00", "video_meta_json": "{}"},
-                    {"job_id": "20261219333333", "brand_slug": "channel-01-uk", "status": "published", "updated_at": "2026-12-19 12:00:00", "video_meta_json": "{}"},
-                    {"job_id": "20261218444444", "brand_slug": "channel-01-uk", "status": "scheduled", "updated_at": "2026-12-18 12:00:00", "video_meta_json": "{}"},
-                    {"job_id": "20261218555555", "brand_slug": "channel-01-uk", "status": "vaulted", "updated_at": "2026-12-18 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261220111111", "brand_slug": "demo-brand", "status": "published", "updated_at": "2026-12-20 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261228222222", "brand_slug": "demo-brand", "status": "published", "updated_at": "2026-12-28 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261219333333", "brand_slug": "demo-brand", "status": "published", "updated_at": "2026-12-19 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261218444444", "brand_slug": "demo-brand", "status": "scheduled", "updated_at": "2026-12-18 12:00:00", "video_meta_json": "{}"},
+                    {"job_id": "20261218555555", "brand_slug": "demo-brand", "status": "vaulted", "updated_at": "2026-12-18 12:00:00", "video_meta_json": "{}"},
                 ],
                 "calendar_slots": [
                     {"job_id": "20261220111111", "status": "published", "scheduled_utc": "2026-12-20T18:00:00Z"},
@@ -457,7 +459,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         subfolders_map = {
             "root": [{"id": "sys", "name": "_SYSTEM"}, {"id": "projs", "name": "PROJECTS"}],
             "sys": [{"id": "arch", "name": "archive"}],
-            "projs": [{"id": "b1", "name": "channel-01-uk"}],
+            "projs": [{"id": "b1", "name": "demo-brand"}],
             "b1": [
                 {"id": "masters", "name": "02-MASTERS"},
                 {"id": "sources", "name": "03-SOURCES"},
@@ -522,7 +524,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         # 3. ensure_project_tree does NOT create 04-MUSIC/t5
         created_folders = []
         with mock.patch("core.gdrive.ensure_folder", side_effect=lambda tok, name, parent_id=None: created_folders.append(name) or f"id_{name}"):
-            tree = ensure_project_tree("tok", "channel-01-uk")
+            tree = ensure_project_tree("tok", "demo-brand")
         self.assertNotIn("t5", created_folders)
         self.assertNotIn("music_t5", tree)
 
@@ -547,23 +549,23 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
 - Platform Hashtag Rules (No #fyp, No Duplicates): TikTok & YouTube Shorts.
 
 # **8. Recurring Cinema Cast (01-BRAND/cast/ — Machine-Parsed for T4 & T5)**
-- Міра (mira) — 28yo woman. Refs: mira_face.jpg + mira_body.jpg. Voice: Despina.
-- Сергій (serhiy) — 34yo man. Refs: serhiy_face.jpg + serhiy_body.jpg. Voice: Enceladus.
-- Роман (roman) — 43yo man. Refs: roman_face.jpg + roman_body.jpg. Voice: Algieba.
-- Настя (nastya) — 28yo woman. Refs: nastya_face.jpg + nastya_body.jpg. Voice: Kore.
+- Actor A (actor_a) — 28yo woman. Refs: actor_a_face.jpg + actor_a_body.jpg. Voice: Despina.
+- Actor B (actor_b) — 34yo man. Refs: actor_b_face.jpg + actor_b_body.jpg. Voice: Enceladus.
+- Actor C (actor_c) — 43yo man. Refs: actor_c_face.jpg + actor_c_body.jpg. Voice: Algieba.
+- Actor D (actor_d) — 28yo woman. Refs: actor_d_face.jpg + actor_d_body.jpg. Voice: Kore.
 """
-        cfg = parse_brand_passport(passport, fallback_slug="channel-01-uk")
-        self.assertEqual([c["id"] for c in cfg["cast"]], ["mira", "serhiy", "roman", "nastya"])
+        cfg = parse_brand_passport(passport, fallback_slug="demo-brand")
+        self.assertEqual([c["id"] for c in cfg["cast"]], ["actor_a", "actor_b", "actor_c", "actor_d"])
         self.assertEqual([c["voice"] for c in cfg["cast"]], ["Despina", "Enceladus", "Algieba", "Kore"])
 
         md = build_self_learning_markdown(
-            "channel-01-uk",
+            "demo-brand",
             "2026-12-25",
-            {"channel_title": "UA.DARKMIND", "subscribers": 22},
+            {"channel_title": "DEMO.BRAND", "subscribers": 22},
             [{"platform": "tiktok", "title": "Тест", "views": 100, "likes": 10}],
-            tt_profile={"display_name": "UA.DARKMIND", "follower_count": 284, "video_count": 71},
+            tt_profile={"display_name": "DEMO.BRAND", "follower_count": 284, "video_count": 71},
         )
-        self.assertIn("UA.DARKMIND", md)
+        self.assertIn("DEMO.BRAND", md)
         self.assertIn("Saves: N/A (API unavailable)", md)
 
     def test_v657_t1_council_alignment_and_yt_shorts_hooks(self):
@@ -590,6 +592,28 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         prompt = build_script_prompt(bk, "Межі", "")
         self.assertIn("YOUTUBE SHORTS 1-SECOND HOOK GATE", prompt)
         self.assertIn("WITHOUT vertical pipe", prompt)
+
+    def test_v658_zero_brand_leaks_and_dynamic_language_rules(self):
+        import re as _re
+        from core.uk_purity import parse_language_rules, ukrainian_purity_prompt_block, audit_ukrainian_text
+
+        repo_root = Path(__file__).resolve().parent.parent
+        for rel in ("core/uk_purity.py", "worker/src/uk_purity.js", "core/cards.py"):
+            src = (repo_root / rel).read_text(encoding="utf-8")
+            self.assertIsNone(_re.search(r"[\u0400-\u04FF]", src), f"Unexpected Cyrillic in {rel}")
+
+        dc_src = (repo_root / "core" / "drive_cleanup.py").read_text(encoding="utf-8")
+        self.assertNotIn("channel-01", dc_src)
+
+        doc = "# Rules\n- utilize -> use\n- cover_cta: SWIPE NEXT\n- swipe_hooks: ONE ; TWO\n"
+        rules, labels = parse_language_rules(doc)
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0]["wrong"], "utilize")
+        self.assertEqual(labels["cover_cta"], "SWIPE NEXT")
+        self.assertEqual(labels["swipe_hooks"], ["ONE", "TWO"])
+        blk = ukrainian_purity_prompt_block("en", rules=rules)
+        self.assertIn("utilize -> use", blk)
+        self.assertEqual(len(audit_ukrainian_text("Please utilize this tool.", rules=rules)), 1)
 
 if __name__ == "__main__":
     unittest.main()

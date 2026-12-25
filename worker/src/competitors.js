@@ -424,7 +424,7 @@ Return ONLY valid JSON:
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), att.timeoutMs);
         try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent`;
           const buildTavilyBody = (disableThinking) => JSON.stringify({
             contents: [{ role: "user", parts: [{ text: tavilyPrompt }] }],
             generationConfig: {
@@ -436,14 +436,14 @@ Return ONLY valid JSON:
           });
           let resp = await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
             signal: controller.signal,
             body: buildTavilyBody(true),
           });
           if (resp.status === 400) {
             resp = await fetch(url, {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
               signal: controller.signal,
               body: buildTavilyBody(false),
             });
@@ -506,7 +506,7 @@ Return ONLY valid JSON:
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), att.timeoutMs + 8000);
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${att.model}:generateContent`;
       const buildSearchBody = (disableThinking) => JSON.stringify({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         generationConfig: {
@@ -518,14 +518,14 @@ Return ONLY valid JSON:
       });
       let resp = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         signal: controller.signal,
         body: buildSearchBody(true),
       });
       if (resp.status === 400) {
         resp = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           signal: controller.signal,
           body: buildSearchBody(false),
         });

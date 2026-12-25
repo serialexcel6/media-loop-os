@@ -265,18 +265,18 @@ Return ONLY valid JSON with this exact schema:
 }}
 
 STRICT RULES:
-1. Create 6 to 8 razor-sharp beats total. Total narration length: STRICTLY 45 to 58 words (~19-24 seconds spoken — NEVER over 26s!) with deliberate PACING SHIFTS: Beats 1–3 = rapid-fire 1.5–2.3s opening hook cuts (4–6 words each, instant tension); Beats 4–5 = vivid lived-in moment & hidden psychological turn (6–9 words each); Beats 6–8 = concrete counter-move + one sharp closing question/punchline. EVERY beat narration MUST end with proper punctuation (. ! ?). STRICT ANTI-ESSAY GATE: Write live spoken human speech, NEVER dry essay/textbook phrases ("мета полягає в тому, щоб", "відкрита саморегуляція", "окреслення меж", "когнітивне перевантаження").
+1. Create 6 to 8 razor-sharp beats total. Total narration length: STRICTLY 45 to 58 words (~19-24 seconds spoken — NEVER over 26s!) with deliberate PACING SHIFTS: Beats 1–3 = rapid-fire 1.5–2.3s opening hook cuts (4–6 words each, instant tension); Beats 4–5 = vivid lived-in moment & hidden psychological turn (6–9 words each); Beats 6–8 = concrete counter-move + one sharp closing question/punchline. EVERY beat narration MUST end with proper punctuation (. ! ?). STRICT ANTI-ESSAY GATE: Write live spoken human speech, NEVER dry essay/textbook abstractions or clinical lecture phrasing.
 2. DIRECTOR-GRADE STORYTELLING ARC (MANDATORY): Write the narration as ONE cohesive, gripping spoken monologue directed by a screenwriter — NEVER a dry list of disconnected tips. Structure the beats into a clear 4-act emotional arc: (a) Beat 1 = sharp paradox/tension hook (zero greetings), (b) Beats 2–3 = vivid everyday micro-scene the viewer immediately recognizes, (c) Middle beats = the deeper hidden turn/mechanism (why this actually happens), (d) Final 1–2 beats = concrete mental shift + one unforgettable closing line with lingering aftertaste. Every sentence must flow seamlessly out of the previous one. CRITICAL PROMISE CHECK: If the title, hook, or pitch promises a concrete phrase, question, or counter-move, you MUST deliver that exact quotable phrase verbatim inside the narration — never stay abstract!
 2b. CINEMATIC VISUAL FRAMING & VARIETY (MANDATORY — ZERO UNCANNY AI FACES): Every beat MUST have a unique, vivid English `visual_prompt`. STRICTLY FORBID ANY close-up or medium-close human faces or frontal portraits (AI faces create uncanny valley and repel viewers!). NEVER start Beat 1 or end the final beat with a pitch-black empty room or static empty chair, and NEVER repeat the same back-of-head silhouette across more than 2 consecutive beats — actively vary framing across beats (dramatic architectural light shafts, rain streaks on glass, wet city reflections, backlit side-profile in mist, wide brutalist staircase, symbolic still-life objects in warm-gold rim light). NEVER depict clocks, watches, numbers, screens, or text. Also ensure any number in the title (e.g. "3 pauses") matches the exact count delivered in the narration!
 3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
 4. `carousel_slides` MUST have EXACTLY 3 crisp body slides (making the 5-slide golden standard: Cover + 3 body + Final) with punchy everyday headlines, **bold gold** phrases, and 3 visually DIFFERENT `visual_prompt` scenes (zero cloned silhouettes!).
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
-6. STRICT CITATION HONESTY & YOUTUBE SHORTS 1-SECOND HOOK GATE: NEVER invent statistics or attach famous names (e.g., Kahneman & Tversky) to topics they did not study (Kahneman/Tversky studied decision/judgment biases, NOT romantic relationship dynamics; use Gottman/attachment science for relationships or describe the behavioral mechanism honestly without forced name-dropping). NEVER open `title`, `youtube_title`, or `hook` with dry textbook/abstract nouns ("когнітивне перевантаження", "когнітивні пастки", "емоційне розмежування", "префронтальна кора", "мовчазна витримка", "тихий статус", "самовладання") or pipe-separated subtitles (`|`). Open the first 3-4 words with a concrete number ("3 фрази...", "5 ознак..."), a raw verbatim everyday trigger ("Коли тобі кажуть..."), or an immediate personal-stakes contrast so cold YouTube Shorts scrollers do not swipe away in second 1. Keep consistent direct «ти» across ALL fields (NEVER jump between «ти» and «ви»!).
+6. STRICT CITATION HONESTY & YOUTUBE SHORTS 1-SECOND HOOK GATE: NEVER invent statistics or attach famous names (e.g., Kahneman & Tversky) to topics they did not study (Kahneman/Tversky studied decision/judgment biases, NOT romantic relationship dynamics; use Gottman/attachment science for relationships or describe the behavioral mechanism honestly without forced name-dropping). NEVER open `title`, `youtube_title`, or `hook` with dry textbook/abstract nouns or pipe-separated subtitles (`|`). Open the first 3-4 words with a concrete number ("3 phrases...", "5 signs..."), a raw verbatim everyday trigger ("When someone tells you..."), or an immediate personal-stakes contrast so cold YouTube Shorts scrollers do not swipe away in second 1. Keep consistent direct 2nd-person singular address across ALL fields.
 7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
 8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
 9. Proofread every `title`, `hook`, `narration`, `key_points`, `carousel_slides`, and `on_screen_text` carefully for exact literary standard spelling, grammar, and idiomatic vocabulary in `{brand.language}` (zero typos, zero Russianisms/calques, zero surzhyk).
 10. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
-{ukrainian_purity_prompt_block(brand.language)}"""
+{ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, "language_rules", None))}"""
 
 
 
@@ -387,7 +387,7 @@ STRICT STORYTELLING RULES (0:45 TO 1:30 FLAGSHIP):
 3. Proofread `{brand.language}` for flawless literary rhythm and natural spoken cadence.
 4. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in `{brand.language}`.
 5. Never invent fake statistics, fake studies, or fake track names.
-{ukrainian_purity_prompt_block(brand.language)}"""
+{ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, "language_rules", None))}"""
 
 
 def _build_t5_director_pass_prompt(
@@ -609,7 +609,7 @@ STRICT T4 DIALOGUE RULES (30–40 SECONDS):
 3. ONE SILENT PAUSE BEAT: On the turning point beat, set `"pause_before_ms": 420` so the viewer feels the 0.4s silence before the calm counter-move.
 4. ZERO ACADEMIC JARGON: Real human speech only on direct «ти». NEVER mix «ти» and «ви».
 5. STRICT CITATION HONESTY: Never falsely attach Kahneman & Tversky to relationship dialogues.
-{ukrainian_purity_prompt_block(brand.language)}"""
+{ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, "language_rules", None))}"""
 
 
 def _build_t4_director_pass_prompt(
@@ -930,7 +930,7 @@ def generate_script(
 
                 # v5.7.6: Programmatic Ukrainian literary purity gate (brand-agnostic, only for uk/Ukrainian brands)
                 if is_ukrainian_lang(brand.language):
-                    uk_findings = audit_script_ukrainian(script, brand.language)
+                    uk_findings = audit_script_ukrainian(script, brand.language, rules=getattr(brand, "language_rules", None))
                     if uk_findings:
                         findings_txt = "\n".join(
                             f"- {f['field']}: found «{f['found']}» ({f['note']}) -> replace with: {f['suggestion']}"
@@ -941,7 +941,7 @@ def generate_script(
                             "You are a senior Ukrainian literary editor (правопис 2019). "
                             "Fix ALL Russianisms, surzhyk, and Russian calques in the Ukrainian text fields of this JSON script.\n\n"
                             f"DETECTED VIOLATIONS TO FIX:\n{findings_txt}\n"
-                            f"{ukrainian_purity_prompt_block(brand.language)}\n"
+                            f"{ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, 'language_rules', None))}\n"
                             "STRICT CONSTRAINTS:\n"
                             "- Keep the EXACT same JSON keys, structure, beat count, carousel_slides count, and **bold** markers.\n"
                             "- Do NOT touch English visual_prompt / frame_prompt / motion_prompt / voice_style / tiktok_music.track.\n"
@@ -964,7 +964,7 @@ def generate_script(
                                 orig_slides = script.get("carousel_slides")
                                 new_slides = p_script.get("carousel_slides")
                                 if not isinstance(orig_slides, list) or (isinstance(new_slides, list) and len(new_slides) == len(orig_slides)):
-                                    rem = audit_script_ukrainian(p_script, brand.language)
+                                    rem = audit_script_ukrainian(p_script, brand.language, rules=getattr(brand, "language_rules", None))
                                     print(f"[brain] UK purity proofread complete: {len(uk_findings)} -> {len(rem)} remaining.", flush=True)
                                     script = p_script
                                     beats = p_script["beats"]

@@ -460,6 +460,8 @@ def _run_repair_carousel(
             bg_images = generate_carousel_backdrops(script, out_dir / "bg_slides", count=5)
             flux_calls += sum(1 for x in bg_images if x)
 
+    if getattr(brand, "card_labels", None):
+        script["_card_labels"] = brand.card_labels
     from core.cards import render_t2_dual
     bundle = render_t2_dual(script, out_dir / "carousel", bg_images=bg_images, brand_label=brand.display_name, max_body_slides=3)
     slides_4x5 = bundle["slides_4x5"]
@@ -1511,6 +1513,8 @@ def main() -> int:
             bg_images = generate_carousel_backdrops(script, out_dir / "bg_slides", count=5)
             flux_calls = sum(1 for x in bg_images if x)
 
+        if getattr(brand, "card_labels", None):
+            script["_card_labels"] = brand.card_labels
         from core.cards import render_t2_dual
         bundle = render_t2_dual(script, out_dir / "carousel", bg_images=bg_images, brand_label=brand.display_name, max_body_slides=3)
         slides_4x5 = bundle["slides_4x5"]

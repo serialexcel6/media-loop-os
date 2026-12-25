@@ -51,18 +51,23 @@ CARD_BG = (21, 23, 27)
 CARD_BORDER = (52, 48, 42)
 
 _SHORT_UNBREAKABLE = {
-    "в", "у", "з", "із", "зі", "і", "й", "та", "а", "на", "до", "від", "про", "по", "не", "ні",
-    "що", "як", "чи", "це", "ти", "ви", "ми", "він", "вона", "вони", "їх", "її", "його",
-    "к", "о", "с", "из", "от", "за", "для", "без", "при", "под", "над", "об", "или", "но",
     "a", "an", "in", "on", "at", "to", "of", "by", "or", "is", "as", "be",
 }
 
-_SWIPE_HOOKS = (
-    "АЛЕ ЦЕ ЩЕ НЕ ВСЕ →",
-    "І ОСЬ ГОЛОВНА ПАСТКА →",
-    "А ТЕПЕР — ГОЛОВНЕ →",
-    "ДАЛІ — НАЙВАЖЛИВІШЕ →",
-)
+_DEFAULT_CARD_LABELS: dict[str, Any] = {
+    "cover_cta": "SWIPE →",
+    "swipe_hooks": [
+        "KEEP SWIPING →",
+        "HERE IS THE CATCH →",
+        "NOW THE KEY SHIFT →",
+        "NEXT — THE CORE POINT →",
+    ],
+    "final_label": "KEY TAKEAWAY",
+    "save_cta": "SAVE FOR LATER",
+    "basis_prefix": "Basis",
+    "fallback_point": "Point",
+    "fallback_step": "Step",
+}
 
 
 def _find_custom_brand_font(bold: bool) -> str | None:
@@ -109,7 +114,7 @@ def _text_width(draw: ImageDraw.ImageDraw, text: str, font: Any) -> int:
 
 
 def _line_height(draw: ImageDraw.ImageDraw, font: Any) -> int:
-    bbox = draw.textbbox((0, 0), "ЙйЩр", font=font)
+    bbox = draw.textbbox((0, 0), "AgQp", font=font)
     return int(bbox[3] - bbox[1])
 
 
@@ -130,7 +135,8 @@ def _wrap_text(
     i = 0
     while i < len(raw_words):
         w = raw_words[i]
-        if (w.isdigit() or w.lower().rstrip(".,:") in _SHORT_UNBREAKABLE) and i + 1 < len(raw_words):
+        clean_w = w.lower().rstrip(".,:")
+        if (w.isdigit() or len(clean_w) <= 2 or clean_w in _SHORT_UNBREAKABLE) and i + 1 < len(raw_words):
             cand = f"{w} {raw_words[i + 1]}"
             if _text_width(draw, cand, font) <= max_width:
                 tokens.append(cand)
@@ -602,7 +608,7 @@ def render_t1_editorial_card(
         raw_points = [str(b.get("narration") or b.get("on_screen_text") or "").strip() for b in (script.get("beats") or [])[:3]]
     raw_points = [re.sub(r"^\d+[\.\)]\s*", "", p).strip() for p in raw_points if p]
 
-    m_num = re.match(r"^\s*([2-4])\s+(?:правил|причин|ознак|крок|фраз|спосіб|способи|принцип|секрет|помил)", title, flags=re.I)
+    m_num = re.match(r"^\s*([2-4])\s+\w+", title, flags=re.UNICODE)
     target_pts = int(m_num.group(1)) if m_num else 3
     points = raw_points[:max(target_pts, min(3, len(raw_points)))]
     closing = str(script.get("t1_closing") or script.get("viewer_value") or "").strip()
@@ -771,10 +777,17 @@ def render_t2_carousel(
     cta_font = _load_font(27, bold=True)
     source_font = _load_font(27, bold=False)
 
+    labels = dict(_DEFAULT_CARD_LABELS)
+    custom_lbls = script.get("_card_labels") if isinstance(script.get("_card_labels"), dict) else {}
+    for lk, lv in custom_lbls.items():
+        if lv:
+            labels[lk] = lv
+    swipe_hooks = labels.get("swipe_hooks") or _DEFAULT_CARD_LABELS["swipe_hooks"]
     raw_slides = list(script.get("carousel_slides") or [])
     if not raw_slides:
         pts = [str(p).strip() for p in (script.get("key_points") or []) if str(p).strip()]
-        raw_slides = [{"headline": f"Теза {i}", "body": p} for i, p in enumerate(pts[:max_body_slides], start=1)]
+        fp_lbl = str(labels.get("fallback_point") or "Point")
+        raw_slides = [{"headline": f"{fp_lbl} {i}", "body": p} for i, p in enumerate(pts[:max_body_slides], start=1)]
     raw_slides = raw_slides[: max(1, int(max_body_slides))]
     total_slides = len(raw_slides) + 2
 
@@ -818,7 +831,7 @@ def render_t2_carousel(
         h_lines = _wrap_rich_tokens(draw, h_toks, cover_hook_font, cover_hook_font, max_w)
         _draw_rich_lines(draw, margin_x, y, h_lines, cover_hook_font, cover_hook_font, WHITE, GOLD, _line_height(draw, cover_hook_font) + 12)
 
-    draw.text((margin_x, cta_y), "ГОРТАЙ ДАЛІ →", font=cta_font, fill=GOLD)
+    draw.text((margin_x, cta_y), str(labels.get("cover_cta") or "SWIPE →"), font=cta_font, fill=GOLD)
     p1 = output_dir / "slide_01_cover.png"
     cover.save(p1, format="PNG")
     saved.append(p1)
@@ -846,7 +859,8 @@ def render_t2_carousel(
 
         probe_d = ImageDraw.Draw(img)
         num_y = body_start_base - 15
-        head = _strip_md(str(slide.get("headline") or f"Крок {idx - 1}"))
+        fs_lbl = str(labels.get("fallback_step") or "Step")
+        head = _strip_md(str(slide.get("headline") or f"{fs_lbl} {idx - 1}"))
         body = str(slide.get("body") or "").strip()
 
         hy = num_y + _line_height(probe_d, slide_num_font) + 28
@@ -879,7 +893,7 @@ def render_t2_carousel(
             d.text((margin_x, cy), line, font=slide_head_font, fill=WHITE)
             cy += _line_height(d, slide_head_font) + 12
         _draw_rich_lines(d, margin_x, by, b_lines, reg_f, bold_f, BODY_TEXT, GOLD, _line_height(d, reg_f) + 12)
-        swipe_cue = _SWIPE_HOOKS[(idx - 2) % len(_SWIPE_HOOKS)]
+        swipe_cue = str(swipe_hooks[(idx - 2) % len(swipe_hooks)])
         d.text((margin_x, cta_y), swipe_cue, font=cta_font, fill=GOLD)
 
         sp = output_dir / f"slide_{idx:02d}.png"
@@ -912,7 +926,8 @@ def render_t2_carousel(
     basis = _strip_md(str(script.get("research_basis") or ""))
     v_toks = _parse_rich_tokens(val_text, auto_highlight=True, force_gold=True)
     val_font = slide_head_font
-    basis_lines = _wrap_text(probe_f, f"Опора: {basis}", source_font, max_w, max_lines=4) if basis else []
+    basis_pref = str(labels.get("basis_prefix") or "Basis")
+    basis_lines = _wrap_text(probe_f, f"{basis_pref}: {basis}", source_font, max_w, max_lines=4) if basis else []
     basis_h = (44 + len(basis_lines) * (_line_height(probe_f, source_font) + 10)) if basis_lines else 0
     v_lines: list[list[tuple[str, bool]]] = []
     for sz in (48, 42, 36, 32):
@@ -928,7 +943,7 @@ def render_t2_carousel(
 
     df = ImageDraw.Draw(fin)
     _draw_brand_header(df, width, margin_x, margin_r, header_y, brand_label, f"{total_slides:02d} / {total_slides:02d}", badge_font)
-    df.text((margin_x, label_y), "ГОЛОВНИЙ ВИСНОВОК", font=cta_font, fill=GOLD)
+    df.text((margin_x, label_y), str(labels.get("final_label") or "KEY TAKEAWAY"), font=cta_font, fill=GOLD)
     fy = _draw_rich_lines(df, margin_x, fy_start, v_lines, val_font, val_font, WHITE, GOLD, _line_height(df, val_font) + 12)
 
     if basis_lines:
@@ -939,7 +954,7 @@ def render_t2_carousel(
             df.text((margin_x, fy), line, font=source_font, fill=MUTED)
             fy += _line_height(df, source_font) + 10
 
-    df.text((margin_x, cta_y), "ЗБЕРЕЖИ, ЩОБ НЕ ЗАГУБИТИ", font=cta_font, fill=GOLD)
+    df.text((margin_x, cta_y), str(labels.get("save_cta") or "SAVE FOR LATER"), font=cta_font, fill=GOLD)
     pf = output_dir / f"slide_{total_slides:02d}_final.png"
     fin.save(pf, format="PNG")
     saved.append(pf)

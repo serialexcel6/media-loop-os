@@ -64,7 +64,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(calSrc.includes("cal_view:grid_${d}"));
   assert.ok(pitchSrc.includes('action === "edit_menu"'));
   const ttSrc = fs.readFileSync(new URL("../src/tiktok.js", import.meta.url), "utf8");
-  assert.ok(!ttSrc.includes("serial-excel-6e.workers.dev"));
+  assert.ok(!/https:\/\/media-loop-os-hub\.[a-z0-9-]+\.workers\.dev/i.test(ttSrc));
   const repSrc = fs.readFileSync(new URL("../src/reports.js", import.meta.url), "utf8");
   assert.ok(repSrc.includes("sys_open:tiktok"));
   assert.ok(repSrc.includes("sys_open:tg_channel_help"));
@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.7"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.8"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -301,8 +301,8 @@ test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispa
   };
   try {
     const db = createMockDb({
-      settings: { active_brand: "channel-01-uk" },
-      jobs: { del1: { job_id: "del1", brand_slug: "channel-01-uk", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
+      settings: { active_brand: "demo-brand" },
+      jobs: { del1: { job_id: "del1", brand_slug: "demo-brand", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
     });
     const env = {
       DB: db,
@@ -310,7 +310,7 @@ test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispa
       TELEGRAM_BOT_TOKEN: "tok",
       TELEGRAM_CHAT_ID: "42",
       GH_DISPATCH_TOKEN: "gh",
-      GITHUB_OWNER: "serialexcel6",
+      GITHUB_OWNER: "demo-owner",
       GITHUB_REPO: "media-loop-os",
     };
     const sendCb = (update_id, data) => workerApp.fetch(new Request("https://w.test/telegram/webhook", {
@@ -450,15 +450,15 @@ test("v6.5.1 upsertAnalytics maps YT channel_title/total_views/video_count, clea
     },
   };
   const res = await upsertAnalytics({ DB: db }, {
-    brand_slug: "channel-01-uk",
-    channel: { channel_title: "UA.DARKMIND", subscribers: 22, total_views: 20210, video_count: 18 },
+    brand_slug: "demo-brand",
+    channel: { channel_title: "DEMO.BRAND", subscribers: 22, total_views: 20210, video_count: 18 },
     videos: [
       { platform: "youtube", video_id: "vid1", title: "Test", views: 132, full_watch_rate: 193.6 },
     ],
   });
   assert.equal(res.ok, true);
-  const ytStats = JSON.parse(savedSettings.get("yt_stats_channel-01-uk") || "{}");
-  assert.equal(ytStats.title, "UA.DARKMIND");
+  const ytStats = JSON.parse(savedSettings.get("yt_stats_demo-brand") || "{}");
+  assert.equal(ytStats.title, "DEMO.BRAND");
   assert.equal(ytStats.views, 20210);
   assert.equal(ytStats.videos, 18);
   assert.equal(ytStats.subscribers, 22);
@@ -485,7 +485,7 @@ test("v6.5.1 getCompetitorInsightsForPrompt separates unmeasured web radar ideas
       };
     },
   };
-  const prompt = await getCompetitorInsightsForPrompt({ DB: db }, "channel-01-uk");
+  const prompt = await getCompetitorInsightsForPrompt({ DB: db }, "demo-brand");
   assert.ok(prompt.includes("[15.0x outlier]"));
   assert.ok(prompt.includes("[web trend idea — views unmeasured]"));
   assert.ok(!prompt.includes("2.5x outlier"));
@@ -512,7 +512,7 @@ test("v6.5.1 computeTierPerformance reads analytics_videos.tier directly and ign
       };
     },
   };
-  const perf = await computeTierPerformance({ DB: db }, "channel-01-uk");
+  const perf = await computeTierPerformance({ DB: db }, "demo-brand");
   assert.equal(perf.matched, 2);
 });
 
@@ -527,7 +527,7 @@ test("v6.5.1 Phase 1A cron (04:30 UTC) dispatches sync_analytics before Phase 1B
     return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
   };
   try {
-    const db = createMockDb({ settings: { active_brand: "channel-01-uk" } });
+    const db = createMockDb({ settings: { active_brand: "demo-brand" } });
     await workerApp.scheduled({ cron: "30 4 * * *" }, {
       DB: db, GH_DISPATCH_TOKEN: "gh", GITHUB_OWNER: "o", GITHUB_REPO: "r",
     });
@@ -538,7 +538,7 @@ test("v6.5.1 Phase 1A cron (04:30 UTC) dispatches sync_analytics before Phase 1B
 });
 
 test("v6.5.1 buildLimitsReport clearly separates D1 facts, estimates (~), and reference notes", async () => {
-  const db = createMockDb({ settings: { active_brand: "channel-01-uk" } });
+  const db = createMockDb({ settings: { active_brand: "demo-brand" } });
   const text = await buildLimitsReport({ DB: db });
   assert.ok(text.includes("Факт (счётчики D1 и токены)"));
   assert.ok(text.includes("Оценка (~приблизительно"));
@@ -555,7 +555,7 @@ test("v6.5.2 /api/interruptions and recordInterruption persist Loop Interruption
       return {
         args: [],
         bind(...a) { this.args = a; return this; },
-        async first() { return { value: "channel-01-uk" }; },
+        async first() { return { value: "demo-brand" }; },
         async run() {
           if (/INSERT INTO interruptions/i.test(q)) {
             inserted.push({ job_id: this.args[0], brand_slug: this.args[1], rule_number: this.args[2], reason: this.args[3] });
@@ -566,12 +566,12 @@ test("v6.5.2 /api/interruptions and recordInterruption persist Loop Interruption
     },
   };
   const env = { DB: db, WORKER_API_SECRET: "sec123" };
-  const okDirect = await recordInterruption(env, { brandSlug: "channel-01-uk", jobId: "j99", ruleNumber: 6, reason: "Threads HTTP 500" });
+  const okDirect = await recordInterruption(env, { brandSlug: "demo-brand", jobId: "j99", ruleNumber: 6, reason: "Threads HTTP 500" });
   assert.equal(okDirect, true);
   const rApi = await workerApp.fetch(new Request("https://w.test/api/interruptions", {
     method: "POST",
     headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" },
-    body: JSON.stringify({ brand_slug: "channel-01-uk", job_id: "j100", rule_number: 1, reason: "Editorial QA block" }),
+    body: JSON.stringify({ brand_slug: "demo-brand", job_id: "j100", rule_number: 1, reason: "Editorial QA block" }),
   }), env, {});
   assert.equal(rApi.status, 200);
   assert.equal(inserted.length, 2);

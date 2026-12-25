@@ -94,7 +94,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
   const apiKey = env.GEMINI_API_KEY;
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile.language_name;
-  const ukPurity = ukrainianPurityRule(lang);
+  const ukPurity = ukrainianPurityRule(lang, profile?.raw_config?.language_rules);
   const liveResearchPromise = env?.TAVILY_API_KEY
     ? tavilySearch(env, `${String(topic || "").slice(0, 120)} ${String(profile.niche || "").slice(0, 60)} study research mechanism`, {
         maxResults: 4,

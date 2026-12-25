@@ -104,7 +104,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.5.7";
+const OS_VERSION = "6.5.8";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -242,7 +242,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
 }
 
 async function sendFoldersMessage(env, chatId) {
-  const owner = env.GITHUB_OWNER || "serialexcel6";
+  const owner = env.GITHUB_OWNER || "owner";
   const repo = env.GITHUB_REPO || "media-loop-os";
   const active = await getActiveBrand(env);
   const msg = [
