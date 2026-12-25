@@ -74,7 +74,7 @@ export async function syncXAnalytics(env, brandSlug) {
     if (!meRes.ok || !meJson?.data?.id) {
       return {
         ok: false,
-        reason: String(meJson?.detail || "Добавь X_USERNAME в переменные Cloudflare (или User Token)"),
+        reason: String(meJson?.detail || "Add X_USERNAME in Cloudflare variables (or use a User Token)"),
       };
     }
     userData = meJson.data;

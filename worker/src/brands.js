@@ -5,6 +5,7 @@
  */
 
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
+import { getUiLang, t } from "./i18n.js";
 
 export async function getActiveBrand(env) {
   try {
@@ -121,34 +122,31 @@ export async function upsertSyncedBrands(env, brandsList) {
 }
 
 export async function handleBrandCommand(env, chatId, trimmed) {
+  const uiLang = await getUiLang(env);
   const arg = trimmed.replace(/^\/brand(@\S+)?\s*/i, "").trim();
   const brands = await listBrands(env);
 
   if (arg) {
     const found = brands.find((b) => b.slug === arg);
     if (!found) {
-      await sendText(
-        env.TELEGRAM_BOT_TOKEN,
-        chatId,
-        `Канал «${arg}» не найден в D1. Нажми /sync_brands, чтобы подтянуть каналы с Google Диска.`
-      );
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "br_not_found", { arg }));
       return;
     }
     await setActiveBrand(env, found.slug);
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Активный канал переключён на: ${found.display_name} (${found.slug})`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "br_switched", { name: found.display_name, slug: found.slug }));
     return;
   }
 
   const active = await getActiveBrand(env);
   const profile = await getBrandProfile(env, active);
   const syncLine = profile.synced_at
-    ? `Последняя синхронизация с Drive: <code>${escapeHtml(profile.synced_at)}</code>`
-    : "⚠️ Ещё не синхронизирован с Google Drive — нажми <b>🔄 Синхронизировать с Drive</b>.";
+    ? t(uiLang, "br_last_sync", { ts: escapeHtml(profile.synced_at) })
+    : t(uiLang, "br_not_synced");
 
   const lines = [
-    `🎛 <b>Активный канал:</b> ${escapeHtml(profile.display_name)} (<code>${escapeHtml(profile.slug)}</code>)`,
-    `🌐 Язык: <code>${escapeHtml(profile.language_name)}</code> | 🎙 Голоса: <code>Авто-кастинг (7 голосов, резерв: ${escapeHtml(profile.default_voice)})</code>`,
-    `🎯 Ниша: ${escapeHtml(profile.niche.slice(0, 140))}`,
+    t(uiLang, "br_active_hdr", { name: escapeHtml(profile.display_name), slug: escapeHtml(profile.slug) }),
+    t(uiLang, "br_lang_voice", { lang: escapeHtml(profile.language_name), voice: escapeHtml(profile.default_voice) }),
+    t(uiLang, "br_niche", { niche: escapeHtml(profile.niche.slice(0, 140)) }),
     syncLine,
   ];
 
@@ -157,7 +155,7 @@ export async function handleBrandCommand(env, chatId, trimmed) {
     const mark = b.slug === active ? "✅ " : "";
     rows.push([{ text: `${mark}${b.display_name} (${b.slug})`, callback_data: `brand_select:${b.slug}` }]);
   }
-  rows.push([{ text: "🔄 Синхронизировать с Drive", callback_data: "brand_sync:all" }]);
+  rows.push([{ text: t(uiLang, "br_btn_sync"), callback_data: "brand_sync:all" }]);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
@@ -168,6 +166,7 @@ export async function handleBrandCommand(env, chatId, trimmed) {
 }
 
 export async function handleSyncBrandsCommand(env, chatId) {
+  const uiLang = await getUiLang(env);
   const jobId = makeJobId();
   const active = await getActiveBrand(env);
   const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
@@ -179,29 +178,31 @@ export async function handleSyncBrandsCommand(env, chatId) {
     tier: "t4",
   });
   if (!dispatch.ok) {
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить синхронизацию брендов: ${dispatch.error}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "br_sync_err", { err: dispatch.error }));
     return;
   }
-  await sendText(
-    env.TELEGRAM_BOT_TOKEN,
-    chatId,
-    "🔄 Синхронизирую паспорта и дизайн-коды каналов из MediaLoop-OS/PROJECTS/*/01-BRAND/ в Cloudflare D1 (~15–20 сек)..."
-  );
+  await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "br_sync_started"));
 }
 
 export async function handleBrandCallback(env, chatId, cb, action, arg) {
   const token = env.TELEGRAM_BOT_TOKEN;
+  const uiLang = await getUiLang(env);
   if (action === "brand_select") {
     const saved = await setActiveBrand(env, arg);
     const profile = await getBrandProfile(env, saved);
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: `Канал: ${profile.display_name}`,
+      text: t(uiLang, "br_toast_channel", { name: profile.display_name }),
     });
     await sendText(
       token,
       chatId,
-      `✅ Активный канал переключён: ${profile.display_name} (${profile.slug})\n🌐 Язык: ${profile.language_name} | 🎙 Голоса: Авто-кастинг (7 голосов, резерв: ${profile.default_voice})`
+      t(uiLang, "br_switched_full", {
+        name: profile.display_name,
+        slug: profile.slug,
+        lang: profile.language_name,
+        voice: profile.default_voice,
+      })
     );
     return true;
   }
@@ -209,11 +210,10 @@ export async function handleBrandCallback(env, chatId, cb, action, arg) {
   if (action === "brand_sync") {
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: "🔄 Запускаю синхронизацию...",
+      text: t(uiLang, "br_toast_sync"),
     });
     await handleSyncBrandsCommand(env, chatId);
     return true;
   }
-
   return false;
 }

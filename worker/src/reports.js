@@ -10,11 +10,12 @@ import { getInstagramConfig } from "./instagram.js";
 import { getThreadsConfig } from "./threads.js";
 import { getTavilyMonthlyUsage } from "./tavily.js";
 import { getTikTokAccount, getWorkerBaseUrl } from "./tiktok.js";
+import { fmtNum, getUiLang, t } from "./i18n.js";
 
 /**
  * LIMITS REGISTRY — PERMANENT RULE:
  * Whenever a new platform, API, storage, or render tier is added to MediaLoop OS,
- * add its quota/limits and live D1 counters here so "📊 Лимиты" stays 100% up to date.
+ * add its quota/limits and live D1 counters here so Limits stays 100% up to date.
  */
 export function makeBar(remaining, total, slots = 6) {
   const ratio = total > 0 ? Math.max(0, Math.min(1, remaining / total)) : 1;
@@ -46,13 +47,14 @@ export async function setYoutubePrivacy(env, mode) {
   return clean;
 }
 
-function formatYtModeLabel(mode) {
-  if (mode === "public") return "🌍 Боевой (public — видят все)";
-  if (mode === "manual") return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
-  return "🔒 Тест (unlisted — доступ по ссылке)";
+function formatYtModeLabel(mode, uiLang = "en") {
+  if (mode === "public") return t(uiLang, "rep_yt_public");
+  if (mode === "manual") return t(uiLang, "rep_yt_manual");
+  return t(uiLang, "rep_yt_unlisted");
 }
 
 export async function buildLimitsReport(env) {
+  const uiLang = await getUiLang(env);
   const todayRows = await env.DB.prepare(
     `SELECT status, video_meta_json FROM jobs WHERE date(created_at) = date('now')`
   ).all();
@@ -133,45 +135,52 @@ export async function buildLimitsReport(env) {
   const thCfg = await getThreadsConfig(env, activeBrand).catch(() => null);
   const igCfg = await getInstagramConfig(env, activeBrand).catch(() => null);
   const tvUsage = await getTavilyMonthlyUsage(env).catch(() => ({ used: 0, limit: 1000, left: 1000, pct: 100 }));
-  let thTokenNote = "⚪ не подкл.";
+  let thTokenNote = t(uiLang, "rep_not_conn");
   if (thCfg?.access_token) {
     const expMs = thCfg.expires_at ? Date.parse(thCfg.expires_at) : 0;
     const daysLeft = expMs ? Math.max(0, Math.round((expMs - Date.now()) / 86400000)) : null;
-    thTokenNote = daysLeft !== null ? `${daysLeft <= 7 ? "⚠️ " : ""}токен ${daysLeft}д` : "активен";
+    thTokenNote = daysLeft !== null
+      ? t(uiLang, "rep_token_days", { warn: daysLeft <= 7 ? "⚠️ " : "", d: daysLeft })
+      : t(uiLang, "rep_active");
   }
-  let igTokenNote = igCfg?.from_env ? "Secret активен" : "активен";
+  let igTokenNote = igCfg?.from_env ? t(uiLang, "rep_secret_active") : t(uiLang, "rep_active");
   if (igCfg?.access_token && !igCfg?.from_env && igCfg?.expires_at) {
     const expMs = Date.parse(igCfg.expires_at);
     if (Number.isFinite(expMs)) {
       const d = Math.max(0, Math.round((expMs - Date.now()) / 86400000));
-      igTokenNote = `${d <= 7 ? "⚠️ " : ""}токен ${d}д`;
+      igTokenNote = t(uiLang, "rep_token_days", { warn: d <= 7 ? "⚠️ " : "", d });
     }
   }
-  const ttTokenNote = ttDaysLeft !== null ? `OAuth (${ttDaysLeft <= 7 ? "⚠️ " : ""}${ttDaysLeft}д)` : "OAuth активен";
+  const ttTokenNote = ttDaysLeft !== null
+    ? t(uiLang, "rep_oauth_days", { warn: ttDaysLeft <= 7 ? "⚠️ " : "", d: ttDaysLeft })
+    : t(uiLang, "rep_oauth_active");
 
   const thTotal = 250;
   const thLeft = Math.max(0, thTotal - threadsToday);
   const gsTotal = 5000;
   const gsLeft = Math.max(0, gsTotal - monthSearchEst);
   const gsPct = Math.round((gsLeft / gsTotal) * 100);
+  const notConnHtml = `⚪ <i>${t(uiLang, "rep_not_conn_short")}</i>`;
 
   return [
-    `📊 <b>Лимиты и подключения (${new Date().getUTCFullYear()})</b>`,
+    t(uiLang, "rep_lim_title", { year: new Date().getUTCFullYear() }),
     "",
-    `<b>Факт (счётчики D1 и токены):</b>`,
-    `• YouTube v3: ${makeBar(ytLeft, ytTotal)} <b>${ytLeft}/${ytTotal}</b>/д (по D1)`,
-    `• Threads:    ${makeBar(thLeft, thTotal)} <b>${thLeft}/${thTotal}</b>/24ч (${thTokenNote})`,
-    `• Tavily Web: ${env.TAVILY_API_KEY ? `${makeBar(tvUsage.left, tvUsage.limit)} <b>${tvUsage.left}/${tvUsage.limit}</b>/м (${tvUsage.used} лок.)` : "⬜⬜⬜⬜⬜⬜ <i>не подкл.</i>"}`,
-    `• Instagram:  ${igCfg?.access_token ? `🟢 подключён (${igTokenNote})` : "⚪ <i>не подкл.</i>"}`,
-    `• TikTok API: ${ttConnected ? `🟢 ${ttTokenNote}` : "⚪ <i>не подкл.</i>"}`,
+    t(uiLang, "rep_lim_facts"),
+    t(uiLang, "rep_lim_yt", { bar: makeBar(ytLeft, ytTotal), left: ytLeft, total: ytTotal }),
+    t(uiLang, "rep_lim_th", { bar: makeBar(thLeft, thTotal), left: thLeft, total: thTotal, note: thTokenNote }),
+    env.TAVILY_API_KEY
+      ? t(uiLang, "rep_lim_tv_on", { bar: makeBar(tvUsage.left, tvUsage.limit), left: tvUsage.left, limit: tvUsage.limit, used: tvUsage.used })
+      : t(uiLang, "rep_lim_tv_off"),
+    t(uiLang, "rep_lim_ig", { status: igCfg?.access_token ? t(uiLang, "rep_connected", { note: igTokenNote }) : notConnHtml }),
+    t(uiLang, "rep_lim_tt", { status: ttConnected ? `🟢 ${ttTokenNote}` : notConnHtml }),
     "",
-    `<b>Оценка (~приблизительно, без API биллинга):</b>`,
-    `• Gemini AI:  ${makeBar(brainLeft, brainTotal)} <b>~${brainPct}%</b> (~${todayJobs * 2} запр./д)`,
-    `• Gemini TTS: ${makeBar(ttsLeft, ttsTotal)} <b>~${ttsLeft}/${ttsTotal}</b>/д (${ttsPct}%)`,
-    `• ${env.TAVILY_API_KEY ? "Search Grounding" : "Gemini Search"}: ${makeBar(gsLeft, gsTotal)} <b>~${gsLeft}/${gsTotal}</b>/м (${gsPct}%)`,
-    `• CF AI FLUX: ${makeBar(cfAiLeft, cfAiTotal)} <b>~${(cfAiLeft / 1000).toFixed(1)}K/10K</b> (${cfAiPct}%)`,
+    t(uiLang, "rep_lim_est"),
+    t(uiLang, "rep_lim_gem", { bar: makeBar(brainLeft, brainTotal), pct: brainPct, req: todayJobs * 2 }),
+    t(uiLang, "rep_lim_tts", { bar: makeBar(ttsLeft, ttsTotal), left: ttsLeft, total: ttsTotal, pct: ttsPct }),
+    t(uiLang, "rep_lim_search", { lbl: env.TAVILY_API_KEY ? "Search Grounding" : "Gemini Search", bar: makeBar(gsLeft, gsTotal), left: gsLeft, total: gsTotal, pct: gsPct }),
+    t(uiLang, "rep_lim_flux", { bar: makeBar(cfAiLeft, cfAiTotal), left: (cfAiLeft / 1000).toFixed(1), pct: cfAiPct }),
     "",
-    `<i>Справочно (тарифные рамки, не live-биллинг): CF Worker 100K/д · Flow 50/д · Drive 2 ТБ · GitHub Public ∞</i>`,
+    t(uiLang, "rep_lim_ref"),
   ].join("\n");
 }
 
@@ -184,6 +193,7 @@ function _trimWord(str, maxLen = 52) {
 }
 
 export async function buildMorningPage(env, trendScout = null) {
+  const uiLang = await getUiLang(env);
   const activeBrand = await getActiveBrand(env);
   const counts = await env.DB.prepare(
     `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') GROUP BY status`
@@ -199,7 +209,7 @@ export async function buildMorningPage(env, trendScout = null) {
   const statusMap = {};
   for (const r of counts?.results || []) statusMap[r.status] = Number(r.cnt || 0);
 
-  let analyticsLine = "• Аналитика: синхронизируется автоматически каждое утро";
+  let analyticsLine = t(uiLang, "rep_mp_an_auto");
   try {
     const aRow = await env.DB.prepare(
       `SELECT COUNT(*) AS vids, COALESCE(SUM(views), 0) AS v, COALESCE(SUM(likes), 0) AS l FROM analytics_videos WHERE brand_slug = ?`
@@ -209,25 +219,23 @@ export async function buildMorningPage(env, trendScout = null) {
     ).bind(activeBrand).first();
     if (aRow && Number(aRow.vids || 0) > 0) {
       const topPart = topVid?.title
-        ? `
-• Топ-ролик: «${escapeHtml(_trimWord(topVid.title, 44))}» (<b>${Number(topVid.views || 0).toLocaleString("ru-RU")}</b> просм.)`
+        ? t(uiLang, "rep_mp_top_vid", { title: escapeHtml(_trimWord(topVid.title, 44)), views: fmtNum(uiLang, topVid.views || 0) })
         : "";
-      analyticsLine =
-        `• Всего: <b>${Number(aRow.v || 0).toLocaleString("ru-RU")}</b> просм. (${aRow.vids} видео, ❤️ ${Number(aRow.l || 0).toLocaleString("ru-RU")})` +
-        topPart;
+      analyticsLine = t(uiLang, "rep_mp_total", {
+        views: fmtNum(uiLang, aRow.v || 0),
+        vids: aRow.vids,
+        likes: fmtNum(uiLang, aRow.l || 0),
+        top: topPart,
+      });
     }
   } catch {}
 
-  const lines = [
-    trendScout
-      ? `☀️ <b>Утренний брифинг • MediaLoop OS</b>`
-      : `📊 <b>MediaLoop OS — Статус</b>`,
-  ];
+  const lines = [trendScout ? t(uiLang, "rep_mp_hdr_brief") : t(uiLang, "rep_mp_hdr_status")];
 
   // Block 1: Today's Calendar & 48h Gaps
   try {
     const cal = await getCalendarDigestSummary(env, activeBrand);
-    lines.push("", "<b>📅 График на сегодня:</b>");
+    lines.push("", t(uiLang, "rep_mp_today_hdr"));
     if (cal.todaySlots.length > 0) {
       for (const s of cal.todaySlots.slice(0, 6)) {
         const dt = new Date(s.scheduled_utc);
@@ -240,16 +248,16 @@ export async function buildMorningPage(env, trendScout = null) {
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
         const f = FORMAT_LABELS[s.format] || s.format;
         const st = s.status === "published" ? "✅" : s.status === "ready" ? "🟢" : s.status === "draft" ? "🟡" : "🔴";
-        const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : " — <i>пусто</i>";
+        const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);
       }
     } else {
-      lines.push("• На сегодня слотов пока нет.");
+      lines.push(t(uiLang, "rep_mp_no_slots"));
     }
     if (cal.gaps48h.length > 0) {
-      lines.push(`• Незакрытые окна (48ч): <b>${cal.gaps48h.length}</b> 🔴`);
+      lines.push(t(uiLang, "rep_mp_gaps", { n: cal.gaps48h.length }));
     } else {
-      lines.push("• Ближайшие 48ч полностью закрыты 🟢");
+      lines.push(t(uiLang, "rep_mp_closed"));
     }
     if (trendScout) {
       const atRow = await env.DB.prepare(
@@ -258,7 +266,7 @@ export async function buildMorningPage(env, trendScout = null) {
       if (atRow?.value && atRow?.updated_at) {
         const ageMs = Date.now() - Date.parse(String(atRow.updated_at).replace(" ", "T") + "Z");
         if (!Number.isNaN(ageMs) && ageMs < 36 * 3600_000) {
-          lines.push(`• 🧠 Авто-время: ${escapeHtml(String(atRow.value))}`);
+          lines.push(t(uiLang, "rep_mp_autotime", { val: escapeHtml(String(atRow.value)) }));
         }
       }
     }
@@ -267,20 +275,20 @@ export async function buildMorningPage(env, trendScout = null) {
   // Block 2: Channel Pulse
   lines.push(
     "",
-    "<b>📈 Пульс и запас:</b>",
+    t(uiLang, "rep_mp_pulse_hdr"),
     analyticsLine,
-    `• Хранилище: <b>${readyRow?.cnt || 0}</b> готовых видео | 💡 <b>${ideaRow?.cnt || 0}</b> в Банке идей`,
-    `• За 24ч: вышло <b>${statusMap.published || 0}</b>`
+    t(uiLang, "rep_mp_vault", { ready: readyRow?.cnt || 0, ideas: ideaRow?.cnt || 0 }),
+    t(uiLang, "rep_mp_24h", { pub: statusMap.published || 0 })
   );
 
   // Block 3: Morning Trend Scout (only when scout ran)
   if (trendScout && (trendScout.trend_summary_ru || (trendScout.ideas && trendScout.ideas.length > 0))) {
-    lines.push("", "<b>🔍 Утренняя разведка трендов:</b>");
+    lines.push("", t(uiLang, "rep_mp_scout_hdr"));
     if (trendScout.trend_summary_ru) {
       lines.push(escapeHtml(trendScout.trend_summary_ru));
     }
     if (trendScout.ideas && trendScout.ideas.length > 0) {
-      lines.push("<i>Добавлено в 💡 Банк идей:</i>");
+      lines.push(t(uiLang, "rep_mp_added_ideas"));
       for (const idea of trendScout.ideas) {
         lines.push(`• <b>${escapeHtml(_trimWord(idea.title, 58))}</b>`);
       }
@@ -291,10 +299,11 @@ export async function buildMorningPage(env, trendScout = null) {
 }
 
 export async function handleYtModeCommand(env, chatId, trimmed, editMsgId = null) {
+  const uiLang = await getUiLang(env);
   const arg = trimmed.replace(/^\/yt_mode\s*/i, "").trim().toLowerCase();
   if (arg === "public" || arg === "unlisted" || arg === "manual" || arg === "off") {
     const saved = await setYoutubePrivacy(env, arg);
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим YouTube обновлён: ${formatYtModeLabel(saved)}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "rep_yt_updated", { lbl: formatYtModeLabel(saved, uiLang) }));
     return;
   }
   const cur = await getYoutubePrivacy(env);
@@ -302,16 +311,16 @@ export async function handleYtModeCommand(env, chatId, trimmed, editMsgId = null
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
     ...(editMsgId ? { message_id: editMsgId } : {}),
-    text: `🎬 Режим публикации YouTube Shorts\nСейчас: ${formatYtModeLabel(cur)}\n\nВыбери режим:`,
+    text: t(uiLang, "rep_yt_prompt", { lbl: formatYtModeLabel(cur, uiLang) }),
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🔒 Тест (Unlisted)", callback_data: "yt_mode_set:unlisted" },
-          { text: "🌍 Боевой (Public)", callback_data: "yt_mode_set:public" },
+          { text: t(uiLang, "rep_btn_yt_unlisted"), callback_data: "yt_mode_set:unlisted" },
+          { text: t(uiLang, "rep_btn_yt_public"), callback_data: "yt_mode_set:public" },
         ],
         [
-          { text: "🛑 Вручную", callback_data: "yt_mode_set:manual" },
-          { text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" },
+          { text: t(uiLang, "rep_btn_manual"), callback_data: "yt_mode_set:manual" },
+          { text: t(uiLang, "rep_btn_back_modes"), callback_data: "sys_open:pub_modes" },
         ],
       ],
     },
@@ -319,24 +328,25 @@ export async function handleYtModeCommand(env, chatId, trimmed, editMsgId = null
 }
 
 export async function handleYtModeCallback(env, chatId, cb, modeArg) {
+  const uiLang = await getUiLang(env);
   const saved = await setYoutubePrivacy(env, modeArg);
   const toast =
     saved === "manual"
-      ? "🛑 YouTube: Вручную"
+      ? t(uiLang, "rep_toast_yt_manual")
       : saved === "public"
-        ? "🌍 YouTube: Public"
-        : "🔒 YouTube: Unlisted";
+        ? t(uiLang, "rep_toast_yt_public")
+        : t(uiLang, "rep_toast_yt_unlisted");
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
     text: toast,
   });
-  const text = `✅ Режим YouTube обновлён: ${formatYtModeLabel(saved)}`;
+  const text = t(uiLang, "rep_yt_updated", { lbl: formatYtModeLabel(saved, uiLang) });
   if (cb?.message?.message_id) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
       chat_id: chatId,
       message_id: cb.message.message_id,
       text,
-      reply_markup: { inline_keyboard: [[{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }]] },
+      reply_markup: { inline_keyboard: [[{ text: t(uiLang, "rep_btn_back_modes"), callback_data: "sys_open:pub_modes" }]] },
     });
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
@@ -344,17 +354,18 @@ export async function handleYtModeCallback(env, chatId, cb, modeArg) {
 }
 
 export async function handleLimitsCallback(env, chatId, cb) {
+  const uiLang = await getUiLang(env);
   const report = await buildLimitsReport(env);
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: "📊 Лимиты обновлены",
+    text: t(uiLang, "rep_toast_lim_refreshed"),
   });
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text: report,
     parse_mode: "HTML",
     reply_markup: {
-      inline_keyboard: [[{ text: "🔄 Обновить лимиты", callback_data: "show_limits:refresh" }]],
+      inline_keyboard: [[{ text: t(uiLang, "rep_btn_lim_refresh"), callback_data: "show_limits:refresh" }]],
     },
   });
 }
@@ -380,57 +391,57 @@ export async function setTikTokPublishMode(env, mode) {
   return clean;
 }
 
-export function formatTtModeLabel(mode) {
-  if (mode === "manual" || mode === "off") {
-    return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
-  }
-  return "📥 Черновики (автозагрузка в TikTok Inbox + подпись)";
+export function formatTtModeLabel(mode, uiLang = "en") {
+  if (mode === "manual" || mode === "off") return t(uiLang, "rep_tt_manual");
+  return t(uiLang, "rep_tt_inbox");
 }
 
 export async function handleTtModeCommand(env, chatId, trimmed, editMsgId = null) {
+  const uiLang = await getUiLang(env);
   const arg = trimmed.replace(/^\/tt_mode\s*/i, "").trim().toLowerCase();
   if (arg === "inbox" || arg === "manual" || arg === "off") {
     const saved = await setTikTokPublishMode(env, arg);
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим TikTok обновлён: ${formatTtModeLabel(saved)}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "rep_tt_updated", { lbl: formatTtModeLabel(saved, uiLang) }));
     return;
   }
   const cur = await getTikTokPublishMode(env);
   const active = await getActiveBrand(env);
   const ttAcc = await getTikTokAccount(env, active).catch(() => null);
   const ttAccLine = ttAcc?.access_token
-    ? `\nАккаунт: ${ttAcc.display_name || ttAcc.username || "подключён"} (OAuth активен)`
-    : "\nАккаунт: не подключён (нажми кнопку ниже)";
+    ? t(uiLang, "rep_tt_acc_on", { name: ttAcc.display_name || ttAcc.username || "OAuth" })
+    : t(uiLang, "rep_tt_acc_off");
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
     ...(editMsgId ? { message_id: editMsgId } : {}),
-    text: `🎵 Режим публикации TikTok\nСейчас: ${formatTtModeLabel(cur)}${ttAccLine}\n\nВыбери режим:`,
+    text: t(uiLang, "rep_tt_prompt", { lbl: formatTtModeLabel(cur, uiLang), acc: ttAccLine }),
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "📥 Черновики (Inbox)", callback_data: "tt_mode_set:inbox" },
-          { text: "🛑 Вручную", callback_data: "tt_mode_set:manual" },
+          { text: t(uiLang, "rep_btn_tt_inbox"), callback_data: "tt_mode_set:inbox" },
+          { text: t(uiLang, "rep_btn_manual"), callback_data: "tt_mode_set:manual" },
         ],
-        [{ text: ttAcc?.access_token ? "🔑 TikTok OAuth (статус / переподкл.)" : "🔗 Подключить TikTok OAuth", callback_data: "sys_open:tiktok" }],
-        [{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }],
+        [{ text: ttAcc?.access_token ? t(uiLang, "rep_btn_tt_oauth_on") : t(uiLang, "rep_btn_tt_oauth_off"), callback_data: "sys_open:tiktok" }],
+        [{ text: t(uiLang, "rep_btn_back_modes"), callback_data: "sys_open:pub_modes" }],
       ],
     },
   });
 }
 
 export async function handleTtModeCallback(env, chatId, cb, modeArg) {
+  const uiLang = await getUiLang(env);
   const saved = await setTikTokPublishMode(env, modeArg);
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: saved === "inbox" ? "📥 TikTok: Черновики" : "🛑 TikTok: Вручную",
+    text: saved === "inbox" ? t(uiLang, "rep_toast_tt_inbox") : t(uiLang, "rep_toast_tt_manual"),
   });
-  const text = `✅ Режим TikTok обновлён: ${formatTtModeLabel(saved)}`;
+  const text = t(uiLang, "rep_tt_updated", { lbl: formatTtModeLabel(saved, uiLang) });
   if (cb?.message?.message_id) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
       chat_id: chatId,
       message_id: cb.message.message_id,
       text,
-      reply_markup: { inline_keyboard: [[{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }]] },
+      reply_markup: { inline_keyboard: [[{ text: t(uiLang, "rep_btn_back_modes"), callback_data: "sys_open:pub_modes" }]] },
     });
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
@@ -438,38 +449,10 @@ export async function handleTtModeCallback(env, chatId, cb, modeArg) {
 }
 
 const EXTRA_PLATFORM_MODES = {
-  telegram: {
-    key: "tg_publish_mode",
-    icon: "💬",
-    name: "Telegram",
-    autoLabel: "🚀 Автопубликация (в канал Telegram при настроенном ID)",
-    autoToast: "🚀 Telegram: Авто",
-    manualToast: "🛑 Telegram: Вручную",
-  },
-  instagram: {
-    key: "ig_publish_mode",
-    icon: "📸",
-    name: "Instagram",
-    autoLabel: "🚀 Автопостинг (Reels T3–T5 + Карусели T2.1/T2.2 + репост в Stories; T1.1/T1.2 и T0 Stories — вручную)",
-    autoToast: "🚀 Instagram: Авто",
-    manualToast: "🛑 Instagram: Вручную",
-  },
-  threads: {
-    key: "threads_publish_mode",
-    icon: "🧵",
-    name: "Threads",
-    autoLabel: "🚀 Автопубликация (через официальный Threads API по расписанию)",
-    autoToast: "🚀 Threads: Авто",
-    manualToast: "🛑 Threads: Вручную",
-  },
-  x: {
-    key: "x_publish_mode",
-    icon: "𝕏",
-    name: "X",
-    autoLabel: "🚀 Автопубликация (при подключённом API; без API — напоминание за 5 мин)",
-    autoToast: "🚀 X: Авто",
-    manualToast: "🛑 X: Вручную",
-  },
+  telegram: { key: "tg_publish_mode", icon: "💬", name: "Telegram", autoKey: "rep_plat_auto_telegram" },
+  instagram: { key: "ig_publish_mode", icon: "📸", name: "Instagram", autoKey: "rep_plat_auto_instagram" },
+  threads: { key: "threads_publish_mode", icon: "🧵", name: "Threads", autoKey: "rep_plat_auto_threads" },
+  x: { key: "x_publish_mode", icon: "𝕏", name: "X", autoKey: "rep_plat_auto_x" },
 };
 
 export async function getPlatformPublishMode(env, platform) {
@@ -496,20 +479,21 @@ export async function setPlatformPublishMode(env, platform, mode) {
   return clean;
 }
 
-export function formatPlatformModeLabel(platform, mode) {
+export function formatPlatformModeLabel(platform, mode, uiLang = "en") {
   const cfg = EXTRA_PLATFORM_MODES[platform];
-  if (!cfg) return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
-  if (mode === "auto") return cfg.autoLabel;
-  return "🛑 Отключён автопостинг (вручную + напоминание за 5 мин)";
+  if (!cfg) return t(uiLang, "rep_plat_manual");
+  if (mode === "auto") return t(uiLang, cfg.autoKey);
+  return t(uiLang, "rep_plat_manual");
 }
 
 export async function handlePlatformModeCommand(env, chatId, platform, trimmed = "", editMsgId = null) {
   const cfg = EXTRA_PLATFORM_MODES[platform];
   if (!cfg) return;
+  const uiLang = await getUiLang(env);
   const arg = String(trimmed || "").replace(/^\/\S+\s*/i, "").trim().toLowerCase();
   if (arg === "auto" || arg === "manual" || arg === "off") {
     const saved = await setPlatformPublishMode(env, platform, arg);
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `✅ Режим ${cfg.name} обновлён: ${formatPlatformModeLabel(platform, saved)}`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(uiLang, "rep_plat_updated", { name: cfg.name, lbl: formatPlatformModeLabel(platform, saved, uiLang) }));
     return;
   }
   const cur = await getPlatformPublishMode(env, platform);
@@ -519,37 +503,37 @@ export async function handlePlatformModeCommand(env, chatId, platform, trimmed =
     const active = await getActiveBrand(env);
     const tgCfg = await getTelegramChannelConfig(env, active);
     extraLine = tgCfg?.chat_id
-      ? `\nКанал: ${tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id}`
-      : "\nКанал: не привязан (/set_tg_channel @канал)";
-    connectRows.push([{ text: tgCfg?.chat_id ? "📢 Сменить Telegram-канал" : "📢 Привязать Telegram-канал", callback_data: "sys_open:tg_channel_help" }]);
+      ? t(uiLang, "rep_tg_ch_on", { val: tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id })
+      : t(uiLang, "rep_tg_ch_off");
+    connectRows.push([{ text: tgCfg?.chat_id ? t(uiLang, "rep_btn_tg_change") : t(uiLang, "rep_btn_tg_link"), callback_data: "sys_open:tg_channel_help" }]);
   } else if (platform === "instagram") {
     const active = await getActiveBrand(env);
     const igCfg = await getInstagramConfig(env, active);
     extraLine = igCfg?.access_token
-      ? `\nАккаунт: ${igCfg.username ? `@${igCfg.username}` : "подключён через Secret"}`
-      : "\nАккаунт: не подключён (Secret INSTAGRAM_ACCESS_TOKEN)";
+      ? t(uiLang, "rep_ig_acc_on", { val: igCfg.username ? `@${igCfg.username}` : t(uiLang, "rep_ig_acc_secret") })
+      : t(uiLang, "rep_ig_acc_off");
   } else if (platform === "threads") {
     const active = await getActiveBrand(env);
     const thCfg = await getThreadsConfig(env, active);
     extraLine = thCfg?.access_token
-      ? `\nАккаунт: ${thCfg.username ? `@${thCfg.username}` : "подключён (авто-продление 25д)"}`
-      : "\nАккаунт: не подключён";
+      ? t(uiLang, "rep_th_acc_on", { val: thCfg.username ? `@${thCfg.username}` : t(uiLang, "rep_th_acc_auto") })
+      : t(uiLang, "rep_th_acc_off");
     const thUrl = `${getWorkerBaseUrl(env)}/auth/threads/start?brand=${encodeURIComponent(active)}`;
-    connectRows.push([{ text: thCfg?.access_token ? "🔄 Переподключить Threads OAuth" : "🔗 Подключить Threads OAuth", url: thUrl }]);
+    connectRows.push([{ text: thCfg?.access_token ? t(uiLang, "rep_btn_th_reconn") : t(uiLang, "rep_btn_th_conn"), url: thUrl }]);
   }
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
     chat_id: chatId,
     ...(editMsgId ? { message_id: editMsgId } : {}),
-    text: `${cfg.icon} Режим публикации ${cfg.name}\nСейчас: ${formatPlatformModeLabel(platform, cur)}${extraLine}\n\nВыбери режим:`,
+    text: t(uiLang, "rep_plat_prompt", { icon: cfg.icon, name: cfg.name, lbl: formatPlatformModeLabel(platform, cur, uiLang), extra: extraLine }),
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🚀 Автопостинг", callback_data: `plat_mode_set:${platform}|auto` },
-          { text: "🛑 Вручную", callback_data: `plat_mode_set:${platform}|manual` },
+          { text: t(uiLang, "rep_btn_auto"), callback_data: `plat_mode_set:${platform}|auto` },
+          { text: t(uiLang, "rep_btn_manual"), callback_data: `plat_mode_set:${platform}|manual` },
         ],
         ...connectRows,
-        [{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }],
+        [{ text: t(uiLang, "rep_btn_back_modes"), callback_data: "sys_open:pub_modes" }],
       ],
     },
   });
@@ -559,18 +543,19 @@ export async function handlePlatformModeCallback(env, chatId, cb, arg) {
   const [platform, modeArg] = String(arg || "").split("|");
   const cfg = EXTRA_PLATFORM_MODES[platform];
   if (!cfg) return;
+  const uiLang = await getUiLang(env);
   const saved = await setPlatformPublishMode(env, platform, modeArg);
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: saved === "auto" ? cfg.autoToast : cfg.manualToast,
+    text: t(uiLang, saved === "auto" ? "rep_plat_toast_auto" : "rep_plat_toast_manual", { name: cfg.name }),
   });
-  const text = `✅ Режим ${cfg.name} обновлён: ${formatPlatformModeLabel(platform, saved)}`;
+  const text = t(uiLang, "rep_plat_updated", { name: cfg.name, lbl: formatPlatformModeLabel(platform, saved, uiLang) });
   if (cb?.message?.message_id) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
       chat_id: chatId,
       message_id: cb.message.message_id,
       text,
-      reply_markup: { inline_keyboard: [[{ text: "⬅️ К режимам", callback_data: "sys_open:pub_modes" }]] },
+      reply_markup: { inline_keyboard: [[{ text: t(uiLang, "rep_btn_back_modes"), callback_data: "sys_open:pub_modes" }]] },
     });
   } else {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, text);
@@ -599,15 +584,18 @@ export async function getAllPublishModes(env) {
 }
 
 export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
+  const uiLang = await getUiLang(env);
   const m = await getAllPublishModes(env);
-  const ytTxt = m.youtube === "manual" ? "🛑 вручную" : (m.youtube === "public" ? "🌍 Public" : "🔒 Unlisted");
-  const ttTxt = m.tiktok === "manual" ? "🛑 вручную" : "📥 черновики";
-  const igTxt = m.instagram === "auto" ? "🚀 авто" : "🛑 вручную";
-  const tgTxt = m.telegram === "auto" ? "🚀 авто" : "🛑 вручную";
-  const thTxt = m.threads === "auto" ? "🚀 авто" : "🛑 вручную";
-  const xTxt = m.x === "auto" ? "🚀 авто" : "🛑 вручную";
+  const manS = t(uiLang, "rep_mode_manual_short");
+  const autoS = t(uiLang, "rep_mode_auto_short");
+  const ytTxt = m.youtube === "manual" ? manS : (m.youtube === "public" ? "🌍 Public" : "🔒 Unlisted");
+  const ttTxt = m.tiktok === "manual" ? manS : t(uiLang, "rep_mode_drafts_short");
+  const igTxt = m.instagram === "auto" ? autoS : manS;
+  const tgTxt = m.telegram === "auto" ? autoS : manS;
+  const thTxt = m.threads === "auto" ? autoS : manS;
+  const xTxt = m.x === "auto" ? autoS : manS;
   const text = [
-    "📡 <b>Режим публикаций</b>",
+    t(uiLang, "rep_modes_title"),
     "",
     `• 📺 YouTube: <code>${ytTxt}</code>`,
     `• 🎵 TikTok: <code>${ttTxt}</code>`,
@@ -616,7 +604,7 @@ export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
     `• 🧵 Threads: <code>${thTxt}</code>`,
     `• 𝕏 X: <code>${xTxt}</code>`,
     "",
-    "<i>В режиме «вручную» бот присылает напоминание за 5 мин с чек-листом.</i>",
+    t(uiLang, "rep_modes_hint"),
   ].join("\n");
   const method = editMsgId ? "editMessageText" : "sendMessage";
   await tgApi(env.TELEGRAM_BOT_TOKEN, method, {
@@ -638,15 +626,15 @@ export async function sendPublishModesMenu(env, chatId, editMsgId = null) {
           { text: "📸 Instagram", callback_data: "sys_open:ig_mode" },
           { text: "𝕏 X", callback_data: "sys_open:x_mode" },
         ],
-        [{ text: "⬅️ В Систему", callback_data: "sys_open:back_hub" }],
+        [{ text: t(uiLang, "rep_btn_back_sys"), callback_data: "sys_open:back_hub" }],
       ],
     },
   });
 }
 
-
 export async function checkSystemHealthAlerts(env, activeBrand = "") {
   if (!env?.TELEGRAM_BOT_TOKEN || !env?.TELEGRAM_CHAT_ID) return { sent: false, alerts: [] };
+  const uiLang = await getUiLang(env);
   const brand = activeBrand || (await getActiveBrand(env));
   const today = new Date().toISOString().slice(0, 10);
   const alerts = [];
@@ -669,7 +657,7 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
     const tv = await getTavilyMonthlyUsage(env).catch(() => null);
     if (tv && tv.used >= Math.round(tv.limit * 0.85)) {
       if (await markOnce("alert_tavily_limit")) {
-        alerts.push(`🔍 <b>Tavily Web:</b> использовано ${tv.used}/${tv.limit} бесплатных запросов за ${tv.month} (осталось ${tv.left}).`);
+        alerts.push(t(uiLang, "rep_alert_tavily", { used: tv.used, limit: tv.limit, month: tv.month, left: tv.left }));
       }
     }
   }
@@ -703,8 +691,8 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
       if (await markOnce(tc.key)) {
         alerts.push(
           daysLeft <= 0
-            ? `🔑 <b>${tc.name} токен истёк</b> — переподключи в ⚙️ Система → 📡 Режим публикаций.`
-            : `🔑 <b>${tc.name} токен истекает через ${daysLeft} дн.</b> — обнови заранее, чтобы не прервать автопубликацию.`
+            ? t(uiLang, "rep_alert_tok_exp", { name: tc.name })
+            : t(uiLang, "rep_alert_tok_soon", { name: tc.name, days: daysLeft })
         );
       }
     }
@@ -715,11 +703,11 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
       const plain = String(al).replace(/<[^>]+>/g, "").trim();
       await recordInterruption(env, { brandSlug: brand, ruleNumber: 2, reason: plain });
     }
-    await sendText(
-      env.TELEGRAM_BOT_TOKEN,
-      env.TELEGRAM_CHAT_ID,
-      `⚠️ <b>Системный контроль MediaLoop OS</b>\n\n${alerts.join("\n")}`
-    );
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: String(env.TELEGRAM_CHAT_ID),
+      text: `${t(uiLang, "rep_alert_hdr")}\n\n${alerts.map((a) => `• ${a}`).join("\n")}`,
+      parse_mode: "HTML",
+    });
     return { sent: true, alerts };
   }
   return { sent: false, alerts: [] };

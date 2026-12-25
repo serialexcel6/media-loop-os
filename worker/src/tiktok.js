@@ -8,6 +8,7 @@
 
 import { escapeHtml, tgApi, timingSafeEqualStr } from "./telegram.js";
 import { getActiveBrand } from "./brands.js";
+import { fmtNum, getUiLang, t } from "./i18n.js";
 
 const TIKTOK_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/";
 const TIKTOK_TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/";
@@ -268,14 +269,15 @@ export async function handleTikTokOAuthCallback(request, env) {
     .run();
 
   if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
+    const uiLang = await getUiLang(env);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: String(env.TELEGRAM_CHAT_ID),
       text: [
-        `✅ <b>TikTok подключён для <code>${escapeHtml(brandSlug)}</code>!</b>`,
-        displayName ? `🎵 Профиль: <b>${escapeHtml(displayName)}</b>` : "",
-        `👥 Подписчики: <b>${followerCount.toLocaleString("ru-RU")}</b> | 🎬 Видео: <b>${videoCount}</b>`,
+        t(uiLang, "tt_connected_hdr", { brand: escapeHtml(brandSlug) }),
+        displayName ? t(uiLang, "tt_profile_line", { name: escapeHtml(displayName) }) : "",
+        t(uiLang, "tt_stats_line", { subs: fmtNum(uiLang, followerCount), vids: videoCount }),
         "",
-        "Теперь нажми <b>🔄 Синхр. аналитику</b> в /analytics (или /sync_analytics), чтобы подтянуть все ролики.",
+        t(uiLang, "tt_next_sync"),
       ]
         .filter(Boolean)
         .join("\n"),
@@ -383,6 +385,7 @@ export async function updateTikTokProfileStats(env, brandSlug, profile) {
 }
 
 export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
+  const uiLang = await getUiLang(env);
   const active = await getActiveBrand(env);
   const acc = await getTikTokAccount(env, active);
   const baseUrl = getWorkerBaseUrl(env, requestUrl);
@@ -390,37 +393,41 @@ export async function handleTikTokSetupCommand(env, chatId, requestUrl = "") {
   const hasCreds = Boolean(clientKey && clientSecret);
 
   const statusLine = acc?.access_token
-    ? `✅ Подключён: <b>${escapeHtml(acc.display_name || acc.open_id)}</b> (👥 ${Number(acc.follower_count || 0).toLocaleString("ru-RU")} | 🎬 ${acc.video_count || 0})`
+    ? t(uiLang, "tt_status_ok", {
+        name: escapeHtml(acc.display_name || acc.open_id),
+        subs: fmtNum(uiLang, acc.follower_count || 0),
+        vids: acc.video_count || 0,
+      })
     : hasCreds
-      ? "🟡 Ключи добавлены — нажми кнопку ниже, чтобы авторизовать Personal-аккаунт."
-      : "⚪ Не подключён. Добавь <code>TIKTOK_CLIENT_KEY</code> и <code>TIKTOK_CLIENT_SECRET</code> в Cloudflare Secrets.";
+      ? t(uiLang, "tt_status_keys")
+      : t(uiLang, "tt_status_none");
 
   const lines = [
-    `🎵 <b>TikTok Personal Hybrid Analytics</b> (<code>${escapeHtml(active)}</code>)`,
+    t(uiLang, "tt_setup_hdr", { brand: escapeHtml(active) }),
     "",
     statusLine,
     "",
-    "<b>Готовые ссылки для developers.tiktok.com:</b>",
+    t(uiLang, "tt_links_hdr"),
     `• Privacy Policy: <code>${baseUrl}/privacy</code>`,
     `• Terms of Service: <code>${baseUrl}/terms</code>`,
     `• Redirect URI: <code>${baseUrl}/auth/tiktok/callback</code>`,
     `• Scopes: <code>${TIKTOK_SCOPES}</code>`,
     "",
-    "<b>Как загружать глубинную статистику (удержание, досмотры, сохранения):</b>",
-    "• <b>Аналитика из TikTok Studio:</b> закинь .zip / .csv выгрузки в Google Drive → <code>06-ANALYTICS/inbox/</code> и нажми /sync_analytics.",
-    "• <b>Черновики TikTok:</b> видео отправляются прямо в Inbox TikTok через <code>video.upload</code> (режим настраивается в ⚙️ Система → 📡 Режим публикаций).",
+    t(uiLang, "tt_deep_hdr"),
+    t(uiLang, "tt_deep_studio"),
+    t(uiLang, "tt_deep_drafts"),
   ];
 
   const keyboard = [];
   if (hasCreds) {
     keyboard.push([
       {
-        text: acc?.access_token ? "🔄 Переподключить TikTok" : "🔗 Подключить TikTok",
+        text: acc?.access_token ? t(uiLang, "tt_btn_reconnect") : t(uiLang, "tt_btn_connect"),
         url: `${baseUrl}/auth/tiktok/start?brand=${encodeURIComponent(active)}`,
       },
     ]);
   }
-  keyboard.push([{ text: "🔄 Синхр. аналитику", callback_data: "analytics_sync:all" }]);
+  keyboard.push([{ text: t(uiLang, "tt_btn_sync_an"), callback_data: "analytics_sync:all" }]);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,

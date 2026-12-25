@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.9"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.0"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -149,6 +149,10 @@ function createMockDb(initial = {}) {
           }
           if (/FROM settings WHERE key = 'x_publish_mode'/i.test(q)) {
             const v = state.settings.get("x_publish_mode");
+            return v !== undefined ? { value: v } : null;
+          }
+          if (/FROM settings WHERE key = 'ui_lang'/i.test(q)) {
+            const v = state.settings.get("ui_lang");
             return v !== undefined ? { value: v } : null;
           }
           if (/FROM settings WHERE key = \?/i.test(q)) {
@@ -538,11 +542,14 @@ test("v6.5.1 Phase 1A cron (04:30 UTC) dispatches sync_analytics before Phase 1B
 });
 
 test("v6.5.1 buildLimitsReport clearly separates D1 facts, estimates (~), and reference notes", async () => {
-  const db = createMockDb({ settings: { active_brand: "demo-brand" } });
-  const text = await buildLimitsReport({ DB: db });
-  assert.ok(text.includes("Факт (счётчики D1 и токены)"));
-  assert.ok(text.includes("Оценка (~приблизительно"));
-  assert.ok(text.includes("Справочно (тарифные рамки"));
+  const dbEn = createMockDb({ settings: { active_brand: "demo-brand" } });
+  const textEn = await buildLimitsReport({ DB: dbEn });
+  assert.ok(textEn.includes("Facts (D1 counters & tokens)"));
+  assert.ok(textEn.includes("Estimates (~approximate"));
+  assert.ok(textEn.includes("Reference caps"));
+  const dbRu = createMockDb({ settings: { active_brand: "demo-brand", ui_lang: "ru" } });
+  const textRu = await buildLimitsReport({ DB: dbRu });
+  assert.ok(textRu.includes("Факт (счётчики D1 и токены)"));
 });
 // === v6.5.2 INTERRUPTIONS LOGGING BEHAVIORAL TEST ===
 import { recordInterruption } from "../src/telegram.js";
@@ -699,8 +706,38 @@ test("v6.5.6 tavilySearch does not increment usage on failed HTTP response and b
     assert.equal(usageWrites, 1);
 
     const limText = await buildLimitsReport({ DB: db, INSTAGRAM_ACCESS_TOKEN: "ig_secret_tok" });
-    assert.ok(limText.includes("Secret активен"));
+    assert.ok(limText.includes("Secret active"));
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+import { t as i18nT, langPromptName, getAllLocaleList } from "../src/i18n.js";
+import { getMainReplyKeyboard, getBotMenuCommands } from "../src/telegram.js";
+import { formatSignalCardHtml } from "../src/signals.js";
+
+test("v6.6.0 Worker i18n locales & zero Cyrillic in 12 core Worker modules", () => {
+  const cleanModules = [
+    "uk_purity.js", "tavily.js", "i18n.js", "telegram.js", "x.js",
+    "instagram.js", "threads.js", "tiktok.js", "brands.js",
+    "queue.js", "signals.js", "reports.js",
+  ];
+  for (const fname of cleanModules) {
+    const src = fs.readFileSync(new URL(`../src/${fname}`, import.meta.url), "utf8");
+    const m = src.match(/[\u0400-\u04FF]+/);
+    assert.equal(m, null, `Unexpected Cyrillic in worker/src/${fname}: ${m ? m[0] : ""}`);
+  }
+  assert.equal(langPromptName("en"), "English");
+  assert.equal(langPromptName("uk"), "Ukrainian");
+  assert.equal(langPromptName("ru"), "Russian");
+  assert.ok(i18nT("en", "br_switched", { name: "Demo", slug: "demo" }).includes("Demo (demo)"));
+  assert.notEqual(i18nT("en", "q_week1"), i18nT("uk", "q_week1"));
+  assert.notEqual(i18nT("en", "q_week1"), i18nT("ru", "q_week1"));
+  assert.equal(getMainReplyKeyboard("en").keyboard.length, 2);
+  assert.equal(getBotMenuCommands("uk").length, 8);
+  assert.ok(getAllLocaleList("stop_words").length >= 40);
+  const sigEn = formatSignalCardHtml("j1", "demo", { title: "Hook", hook: "Test" }, 0, 3, "en");
+  const sigUk = formatSignalCardHtml("j1", "demo", { title: "Hook", hook: "Test" }, 0, 3, "uk");
+  assert.ok(sigEn.includes("Signal 1/3"));
+  assert.notEqual(sigEn, sigUk);
 });

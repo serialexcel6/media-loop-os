@@ -8,6 +8,7 @@
 
 import { escapeHtml, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
+import { getAllLocaleList, getDayShort, getUiLang, t } from "./i18n.js";
 
 const DEFAULT_FORMAT_GRID = {
   1: "video",    // Mon
@@ -19,16 +20,7 @@ const DEFAULT_FORMAT_GRID = {
   0: "video",    // Sun
 };
 
-const DAY_SHORT_RU = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-
-const STOP_WORDS = new Set([
-  "як", "що", "це", "та", "і", "в", "у", "на", "до", "з", "із", "від", "про", "для", "не", "ні",
-  "але", "або", "чи", "коли", "чому", "хто", "де", "тут", "там", "вже", "ще", "дуже", "тільки",
-  "как", "что", "это", "и", "в", "на", "к", "с", "из", "от", "о", "об", "для", "не", "ни",
-  "но", "или", "когда", "почему", "кто", "где", "уже", "еще", "очень", "только", "через", "себе", "тебе", "людей",
-  "the", "and", "for", "that", "this", "with", "from", "your", "you", "how", "why", "what", "when", "are", "not",
-  "анатомія", "ефект", "пастка", "секрет", "правило",
-]);
+const STOP_WORDS = new Set(getAllLocaleList("stop_words"));
 
 function safeParseJson(raw, fallback = {}) {
   if (!raw) return fallback;
@@ -61,7 +53,7 @@ export function extractTopicTokens(job) {
   ]
     .join(" ")
     .toLowerCase()
-    .replace(/[^a-zа-яіїєґ0-9]+/gi, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
   const tokens = new Set();
   for (const w of raw.split(/\s+/)) {
@@ -120,6 +112,7 @@ export function toUtcIsoFromLocal(dateStr, timeStr, offsetHours) {
 }
 
 export async function resolveBrandScheduleConfig(env, brandSlug) {
+  const uiLang = await getUiLang(env);
   const slug = String(brandSlug || "").trim() || (await getActiveBrand(env));
   const profile = await getBrandProfile(env, slug);
   const cfg = profile.raw_config || {};
@@ -136,7 +129,7 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
     }
   }
   const tzLabel = String(
-    cfg.timezone_label || (isKyivBrand ? "Киев" : `UTC${tzOffset >= 0 ? "+" : ""}${tzOffset}`)
+    cfg.timezone_label || (isKyivBrand ? t(uiLang, "tz_kyiv") : `UTC${tzOffset >= 0 ? "+" : ""}${tzOffset}`)
   );
 
   // Build format grid (brand config override or default Mon/Wed/Thu/Sat/Sun=video, Tue/Fri=carousel)
@@ -152,7 +145,7 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
 
   // Resolve prime time from analytics audience_profile peak_hours (fallback to brand config / 19:30)
   let primeTime = String(cfg.prime_time || "").trim();
-  let primeSource = primeTime ? "паспорт бренда" : "стандарт";
+  let primeSource = primeTime ? t(uiLang, "q_src_passport") : t(uiLang, "q_src_default");
   let quickSlots = ["19:00", "19:30", "20:00"];
 
   try {
@@ -172,7 +165,7 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
           const leadHour = sortedHours[0];
           if (!primeTime) {
             primeTime = `${pad2(leadHour)}:00`;
-            primeSource = "аналитика";
+            primeSource = t(uiLang, "q_src_analytics");
           }
           const h2 = Math.min(23, leadHour + 1);
           quickSlots = [
@@ -198,6 +191,7 @@ export async function resolveBrandScheduleConfig(env, brandSlug) {
     cardTime: String(cfg.card_time || '20:15'),
     quickSlots,
     formatGrid,
+    uiLang,
   };
 }
 
@@ -276,7 +270,7 @@ export function pickBestSlotForJob(job, scheduledJobs, schedCfg, horizonDays = 1
         timeStr: slotTimeForJob,
         utcIso,
         dow,
-        dayShort: DAY_SHORT_RU[dow],
+        dayShort: getDayShort(schedCfg.uiLang || "en", dow),
         formatMatches,
         hasCollision,
         expectedFormat,
@@ -292,6 +286,7 @@ export async function sendQueueCalendar(env, chatId) {
   const token = env.TELEGRAM_BOT_TOKEN;
   const brandSlug = await getActiveBrand(env);
   const schedCfg = await resolveBrandScheduleConfig(env, brandSlug);
+  const uiLang = schedCfg.uiLang || (await getUiLang(env));
   const scheduled = await getScheduledJobsForBrand(env, brandSlug);
 
   const readyRow = await env.DB.prepare(
@@ -321,16 +316,16 @@ export async function sendQueueCalendar(env, chatId) {
   for (let i = 0; i < 14; i++) {
     const dateStr = addDays(todayLocal, i);
     const dow = getDow(dateStr);
-    const dayLabel = `${DAY_SHORT_RU[dow]} ${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
+    const dayLabel = `${getDayShort(uiLang, dow)} ${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
     const expectedFmt = schedCfg.formatGrid[dow] || "video";
     const fmtMap = {
-      card: ["🖼", "T1 Карточка"],
-      carousel: ["🎠", "T2 Карусель"],
-      short: ["🎬", "T3 Короткое"],
-      video: ["🎞", "T4 Видео"],
-      flagship: ["🔥", "T5 Флагман"],
+      card: ["🖼", t(uiLang, "q_fmt_card")],
+      carousel: ["🎠", t(uiLang, "q_fmt_carousel")],
+      short: ["🎬", t(uiLang, "q_fmt_short")],
+      video: ["🎞", t(uiLang, "q_fmt_video")],
+      flagship: ["🔥", t(uiLang, "q_fmt_flagship")],
     };
-    const [fmtIcon, fmtName] = fmtMap[expectedFmt] || ["🎞", "Видео"];
+    const [fmtIcon, fmtName] = fmtMap[expectedFmt] || ["🎞", t(uiLang, "q_fmt_fallback")];
 
     const items = byDate.get(dateStr) || [];
     let line = "";
@@ -348,40 +343,38 @@ export async function sendQueueCalendar(env, chatId) {
       const warn = clash ? " ⚠️" : "";
       line = `✅ <b>${dayLabel}</b> • ${tStr} — [${escapeHtml(tier)}] ${escapeHtml(title)}${extra}${warn}`;
     } else {
-      line = `▫️ ${dayLabel} • ${fmtIcon} ${fmtName} <i>(свободно)</i>`;
+      line = `▫️ ${dayLabel} • ${fmtIcon} ${fmtName} <i>(${t(uiLang, "q_free_slot")})</i>`;
     }
     if (i < 7) week1.push(line);
     else week2.push(line);
   }
 
   const headerLines = [
-    `📅 <b>Очередь на 14 дней</b> (${escapeHtml(schedCfg.displayName)})`,
-    `• Заполнено: <b>${filledDays} / 14 дн.</b> • В запасе: <b>${readyCount}</b>`,
-    `• Прайм-тайм: <b>${escapeHtml(schedCfg.primeTime)}</b> (${escapeHtml(schedCfg.tzLabel)}, ${escapeHtml(schedCfg.primeSource)})`,
+    t(uiLang, "q_title", { name: escapeHtml(schedCfg.displayName) }),
+    t(uiLang, "q_filled", { filled: filledDays, ready: readyCount }),
+    t(uiLang, "q_prime", { time: escapeHtml(schedCfg.primeTime), tz: escapeHtml(schedCfg.tzLabel), src: escapeHtml(schedCfg.primeSource) }),
   ];
   if (collisions > 0) {
-    headerLines.push(`⚠️ Есть похожие темы в соседние дни (${collisions}) — отмечены знаком ⚠️`);
+    headerLines.push(t(uiLang, "q_collisions", { n: collisions }));
   }
 
   const text = [
     headerLines.join("\n"),
     "",
-    "<b>Неделя 1</b>",
+    t(uiLang, "q_week1"),
     ...week1,
     "",
-    "<b>Неделя 2</b>",
+    t(uiLang, "q_week2"),
     ...week2,
   ].join("\n");
 
   const keyboard = [];
   if (readyCount > 0) {
-    keyboard.push([
-      { text: `✨ Авто-расставить готовые (${readyCount})`, callback_data: "queue_autofill:all" },
-    ]);
+    keyboard.push([{ text: t(uiLang, "q_btn_autofill", { n: readyCount }), callback_data: "queue_autofill:all" }]);
   }
   keyboard.push([
-    { text: `⏰ Карточки очереди (${scheduled.length})`, callback_data: "vault_tab:scheduled" },
-    { text: `📦 Готовые (${readyCount})`, callback_data: "vault_tab:vaulted" },
+    { text: t(uiLang, "q_btn_scheduled", { n: scheduled.length }), callback_data: "vault_tab:scheduled" },
+    { text: t(uiLang, "q_btn_vaulted", { n: readyCount }), callback_data: "vault_tab:vaulted" },
   ]);
 
   await tgApi(token, "sendMessage", {
@@ -397,6 +390,7 @@ export async function handleAutoFillQueue(env, chatId, cb) {
   const token = env.TELEGRAM_BOT_TOKEN;
   const brandSlug = await getActiveBrand(env);
   const schedCfg = await resolveBrandScheduleConfig(env, brandSlug);
+  const uiLang = schedCfg.uiLang || (await getUiLang(env));
 
   const readyRows = await env.DB.prepare(
     `SELECT * FROM jobs WHERE status = 'vaulted' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') ORDER BY updated_at ASC LIMIT 14`
@@ -405,7 +399,7 @@ export async function handleAutoFillQueue(env, chatId, cb) {
     .all();
   const readyList = readyRows?.results || [];
   if (!readyList.length) {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Нет готовых роликов" });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "q_no_ready") });
     return;
   }
 
@@ -433,25 +427,26 @@ export async function handleAutoFillQueue(env, chatId, cb) {
 
   await tgApi(token, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: `✨ Расставлено: ${placed.length}`,
+    text: t(uiLang, "q_toast_placed", { n: placed.length }),
   });
 
   if (placed.length) {
     await sendText(
       token,
       chatId,
-      `✨ Авто-очередь расставила ${placed.length} рол. по прайм-тайму (${schedCfg.primeTime} ${schedCfg.tzLabel}) без повтора тем:\n\n${placed.join("\n")}`
+      t(uiLang, "q_autofill_done", { n: placed.length, time: schedCfg.primeTime, tz: schedCfg.tzLabel, list: placed.join("\n") })
     );
     await sendQueueCalendar(env, chatId);
   } else {
-    await sendText(token, chatId, "📅 Все 14 дней в очереди уже заняты — свободных слотов нет.");
+    await sendText(token, chatId, t(uiLang, "q_all_full"));
   }
 }
 
 export async function handleQueueCallback(env, chatId, cb, action, payload) {
   const token = env.TELEGRAM_BOT_TOKEN;
   if (action === "queue_view") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📅 Календарь 14 дн." });
+    const uiLang = await getUiLang(env);
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "q_toast_cal") });
     await sendQueueCalendar(env, chatId);
     return true;
   }
@@ -511,7 +506,7 @@ export async function getUpcomingCalendarGaps(env, brandSlug, count = 3, horizon
                 ? "Flagship (1x/2wk, asset donor)"
                 : "YouTube Shorts / Reels / TikTok (36-46s)";
       const ddmm = `${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
-      const dayShort = DAY_SHORT_RU[dow] || "";
+      const dayShort = getDayShort(schedCfg.uiLang || "en", dow);
       gaps.push({
         dateStr,
         ddmm,

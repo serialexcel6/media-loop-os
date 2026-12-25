@@ -10,6 +10,7 @@ import { getActiveBrand } from "./brands.js";
 import { getWorkerBaseUrl } from "./tiktok.js";
 import { escapeHtml, sendText } from "./telegram.js";
 import { upsertAnalytics } from "./analytics.js";
+import { fmtNum, getUiLang, t } from "./i18n.js";
 
 const TH_API_BASE = "https://graph.threads.net/v1.0";
 
@@ -154,10 +155,11 @@ export async function refreshThreadsTokenIfNeeded(env, brandSlug) {
           `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
         ).bind(alertKey, today).run().catch(() => {});
+        const uiLang = await getUiLang(env);
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          `⚠️ Не удалось продлить токен Threads (${brandSlug}): ${errMsg}. Переподключи через /auth/threads/start.`
+          t(uiLang, "th_refresh_warn", { brand: brandSlug, err: errMsg })
         ).catch(() => {});
       }
     }
@@ -301,7 +303,7 @@ async function waitForThreadsContainer(containerId, accessToken, { maxAttempts =
 export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl = "", imageUrls = [] } = {}) {
   const cfg = await refreshThreadsTokenIfNeeded(env, brandSlug);
   if (!cfg?.access_token) {
-    return { ok: false, error: "Threads не подключён (/auth/threads/start)" };
+    return { ok: false, error: "Threads is not connected (/auth/threads/start)" };
   }
   const cleanText = clampThreadsText(text, 500);
   const validUrls = (Array.isArray(imageUrls) ? imageUrls : [])
@@ -310,7 +312,7 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
     .slice(0, 10);
   const singleUrl = /^https:\/\//i.test(String(imageUrl || "").trim()) ? String(imageUrl).trim() : "";
   if (!cleanText && !singleUrl && !validUrls.length) {
-    return { ok: false, error: "пустой текст и нет изображений" };
+    return { ok: false, error: "empty text and no images" };
   }
 
   let userId = cfg.user_id;
@@ -527,25 +529,26 @@ export async function handleThreadsOAuthCallback(request, env) {
 
   const sync = await syncThreadsAnalytics(env, active).catch(() => ({ ok: false }));
   const handle = sync?.username ? `@${sync.username}` : active;
-  const subs = Number(sync?.followers || 0).toLocaleString("ru-RU");
+  const uiLang = await getUiLang(env);
+  const subs = fmtNum(uiLang, sync?.followers || 0);
   const posts = Number(sync?.posts_synced || 0);
 
   const html = `<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Threads подключён — MediaLoop OS</title>
+<html lang="${uiLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(t(uiLang, "th_html_title"))}</title>
 <style>
   body{font-family:-apple-system,system-ui,sans-serif;background:#0e0f14;color:#f3f4f6;padding:28px;max-width:480px;margin:0 auto;}
   .card{background:#181b24;border:1px solid #2d3345;border-radius:16px;padding:20px;margin-top:16px;}
   p{color:#cbd5e1;font-size:15px;line-height:1.5;margin:8px 0;}
 </style></head><body>
-<h2>✅ Threads подключён!</h2>
+<h2>${t(uiLang, "th_html_hdr")}</h2>
 <div class="card">
-  <p>🧵 Аккаунт: <b>${escapeHtml(handle)}</b></p>
-  <p>👥 Подписчиков: <b>${subs}</b></p>
-  <p>📝 Считано постов: <b>${posts}</b></p>
-  <p>🔄 Авто-продление токена каждые 25 дней включено.</p>
+  <p>${t(uiLang, "th_html_acc", { handle: escapeHtml(handle) })}</p>
+  <p>${t(uiLang, "th_html_subs", { subs })}</p>
+  <p>${t(uiLang, "th_html_posts", { posts })}</p>
+  <p>${t(uiLang, "th_html_auto")}</p>
 </div>
-<p style="margin-top:18px;font-size:13px;color:#94a3b8;">Можешь закрыть эту вкладку и открыть <b>📈 Моя аналитика → 🧵 TH</b> в боте.</p>
+<p style="margin-top:18px;font-size:13px;color:#94a3b8;">${t(uiLang, "th_html_close")}</p>
 </body></html>`;
   return new Response(html, {
     status: 200,

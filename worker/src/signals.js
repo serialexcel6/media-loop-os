@@ -11,6 +11,7 @@ import { getTodayConveyorHint, getTopInsightsForPrompt } from "./analytics.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 import { getUpcomingCalendarGaps } from "./queue.js";
 import { tavilySearch } from "./tavily.js";
+import { getUiLang, langPromptName, t } from "./i18n.js";
 
 function parseJsonArrayOrObject(rawText) {
   let text = String(rawText || "").trim();
@@ -32,7 +33,7 @@ function makeSignalJobId(baseId, index) {
   return `${baseId}s${index + 1}`;
 }
 
-export function formatSignalCardHtml(jobId, brand, signal, idx, total) {
+export function formatSignalCardHtml(jobId, brand, signal, idx, total, uiLang = "en") {
   const title = String(signal.title || "Untitled").trim();
   const summary = String(signal.pitch_summary || "").trim();
   const value = String(signal.viewer_value || "").trim();
@@ -44,22 +45,22 @@ export function formatSignalCardHtml(jobId, brand, signal, idx, total) {
     ? signal.key_points.map((p) => String(p || "").trim()).filter(Boolean).slice(0, 4)
     : [];
 
-  const parts = [`📡 <b>Сигнал ${idx + 1}/${total}: ${escapeHtml(title)}</b>`];
+  const parts = [t(uiLang, "sig_hdr", { idx: idx + 1, total, title: escapeHtml(title) })];
   if (summary) parts.push(`📌 ${escapeHtml(summary)}`);
-  if (value) parts.push(`💡 <b>Ценность:</b> ${escapeHtml(value)}`);
-  if (research) parts.push(`🔬 <b>Опора:</b> ${escapeHtml(research)}`);
+  if (value) parts.push(t(uiLang, "sig_value", { val: escapeHtml(value) }));
+  if (research) parts.push(t(uiLang, "sig_basis", { val: escapeHtml(research) }));
   if (points.length) {
-    parts.push(`📋 <b>Тезисы:</b>\n${points.map((p) => `• ${escapeHtml(p)}`).join("\n")}`);
+    parts.push(t(uiLang, "sig_points", { lines: points.map((p) => `• ${escapeHtml(p)}`).join("\n") }));
   }
-  if (hook) parts.push(`🎣 <b>Хук:</b> <i>${escapeHtml(hook)}</i>`);
+  if (hook) parts.push(t(uiLang, "sig_hook", { val: escapeHtml(hook) }));
   const targetSlot = signal._target_slot || null;
   if (targetSlot && targetSlot.label) {
     const plat = targetSlot.targetPlatforms ? ` (${escapeHtml(targetSlot.targetPlatforms)})` : "";
-    parts.push(`📅 <b>Окно в календаре:</b> ${escapeHtml(targetSlot.label)}${plat}`);
+    parts.push(t(uiLang, "sig_slot", { label: escapeHtml(targetSlot.label), plat }));
   }
   const recLine = recReason
-    ? `✨ <b>Рекомендую ${escapeHtml(recTier)}:</b> ${escapeHtml(recReason)}`
-    : `✨ <b>Рекомендую формат:</b> ${escapeHtml(recTier)}`;
+    ? t(uiLang, "sig_rec_with", { tier: escapeHtml(recTier), reason: escapeHtml(recReason) })
+    : t(uiLang, "sig_rec_plain", { tier: escapeHtml(recTier) });
   parts.push(`${recLine}\n<code>[${escapeHtml(brand)} • Job: ${escapeHtml(jobId)}]</code>`);
   return parts.join("\n\n");
 }
@@ -244,6 +245,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
     return { signals: [], error: "GEMINI_API_KEY is not configured in Worker" };
   }
 
+  const uiLang = await getUiLang(env);
   const profile = await getBrandProfile(env, brandSlug);
   const clamped = Math.max(1, Math.min(5, Number(count) || 3));
   const lang = profile.language_name;
@@ -291,7 +293,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
           const dt = String(s.scheduled_utc || "").slice(5, 16).replace("T", " ");
           return {
             label: `${dt} UTC`,
-            tzLabel: "Киев",
+            tzLabel: t(uiLang, "tz_kyiv"),
             expectedFormat: fmt,
             recommendedTier: recTier,
             targetPlatforms: `${s.platform}/${fmt}`,
@@ -371,7 +373,7 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
     `      "key_points": ["Short point 1", "Point 2", "Point 3", "Point 4"],`,
     `      "hook": "Opening 2-second tension/paradox hook in ${lang}",`,
     '      "recommended_tier": "t1 | t2 | t3 | t4 | t5",',
-    `      "recommended_reason": "3-6 words in Russian explaining why this format fits",`,
+    `      "recommended_reason": "3-6 words in ${langPromptName(uiLang)} explaining why this format fits",`,
     '      "music_mood": "dark | calm | tension"',
     "    }",
     "  ]",
@@ -477,58 +479,60 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
 }
 
 export async function sendDailySignals(env, chatId, count = 3, targetTier = "") {
+  const uiLang = await getUiLang(env);
   try {
-  const brand = await getActiveBrand(env);
-  await cleanStalePitches(env, brand, { maxAgeHours: 48 });
-  const profile = await getBrandProfile(env, brand);
-  const voice = profile.default_voice || env.DEFAULT_VOICE || "Algenib";
-  const { signals, error } = await discoverDailySignals(env, brand, count, targetTier);
+    const brand = await getActiveBrand(env);
+    await cleanStalePitches(env, brand, { maxAgeHours: 48 });
+    const profile = await getBrandProfile(env, brand);
+    const voice = profile.default_voice || env.DEFAULT_VOICE || "Algenib";
+    const { signals, error } = await discoverDailySignals(env, brand, count, targetTier);
 
-  if (!signals.length) {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: `⚠️ Не удалось подобрать свежие сигналы для ${profile.display_name} (${error}). Попробуй позже: /signals`,
-    });
-    return 0;
-  }
+    if (!signals.length) {
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: t(uiLang, "sig_fail", { name: profile.display_name, err: error }),
+      });
+      return 0;
+    }
 
-  const baseId = makeJobId();
-  for (let i = 0; i < signals.length; i += 1) {
-    const sig = signals[i];
-    const jobId = makeSignalJobId(baseId, i);
-    const topic = String(sig.topic || sig.title || "").trim();
+    const baseId = makeJobId();
+    for (let i = 0; i < signals.length; i += 1) {
+      const sig = signals[i];
+      const jobId = makeSignalJobId(baseId, i);
+      const topic = String(sig.topic || sig.title || "").trim();
 
-    const tgResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-      chat_id: chatId,
-      text: formatSignalCardHtml(jobId, brand, sig, i, signals.length),
-      parse_mode: "HTML",
-      reply_markup: buildPitchKeyboard(jobId),
-    });
-    const msgId = tgResp?.result?.message_id || null;
+      const tgResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        text: formatSignalCardHtml(jobId, brand, sig, i, signals.length, uiLang),
+        parse_mode: "HTML",
+        reply_markup: buildPitchKeyboard(jobId),
+      });
+      const msgId = tgResp?.result?.message_id || null;
 
-    await env.DB.prepare(
-      `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
-       VALUES (?, ?, ?, ?, 'signal_pitch', ?, ?, '{}', datetime('now'))
-       ON CONFLICT(job_id) DO UPDATE SET
-         status = 'signal_pitch',
-         telegram_message_id = excluded.telegram_message_id,
-         script_json = excluded.script_json,
-         updated_at = datetime('now')`
-    )
-      .bind(jobId, brand, topic, voice, msgId, JSON.stringify(sig))
-      .run();
-  }
-  return signals.length;
+      await env.DB.prepare(
+        `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
+         VALUES (?, ?, ?, ?, 'signal_pitch', ?, ?, '{}', datetime('now'))
+         ON CONFLICT(job_id) DO UPDATE SET
+           status = 'signal_pitch',
+           telegram_message_id = excluded.telegram_message_id,
+           script_json = excluded.script_json,
+           updated_at = datetime('now')`
+      )
+        .bind(jobId, brand, topic, voice, msgId, JSON.stringify(sig))
+        .run();
+    }
+    return signals.length;
   } catch (err) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `⚠️ Ошибка подбора тем: ${String(err).slice(0, 180)}`,
+      text: t(uiLang, "sig_err", { err: String(err).slice(0, 180) }),
     }).catch(() => {});
     return 0;
   }
 }
 
 export async function handleSignalsCommand(env, ctx, chatId, trimmed) {
+  const uiLang = await getUiLang(env);
   const arg = trimmed.replace(/^\/signals(@\S+)?\s*/i, "").trim();
   const parsedCount = parseInt(arg, 10);
   const count = !Number.isNaN(parsedCount) && parsedCount >= 1 && parsedCount <= 5 ? parsedCount : 3;
@@ -537,29 +541,37 @@ export async function handleSignalsCommand(env, ctx, chatId, trimmed) {
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `📡 Ищу ${count} свежие темы дня для «${profile.display_name}» (${profile.slug})...\nКарточки придут через ~15–20 секунд.`,
+    text: t(uiLang, "sig_searching_cmd", { count, name: profile.display_name, slug: profile.slug }),
   });
   ctx.waitUntil(sendDailySignals(env, chatId, count));
 }
 
 export async function handleSignalsCallback(env, ctx, chatId, cb, arg) {
+  const uiLang = await getUiLang(env);
   const [rawCnt, rawTier] = String(arg || "3").split("|");
   const parsedCount = parseInt(rawCnt, 10);
   const count = !Number.isNaN(parsedCount) && parsedCount >= 1 && parsedCount <= 5 ? parsedCount : 3;
   const targetTier = ["t1", "t2", "t3", "t4", "t5"].includes(String(rawTier || "").toLowerCase())
     ? String(rawTier).toLowerCase()
     : "";
-  const tierLabel = targetTier === "t1" ? " под карточку (T1)" : targetTier === "t2" ? " под карусель (T2)" : targetTier === "t4" ? " под видео (T4)" : "";
+  const tierLabel =
+    targetTier === "t1"
+      ? t(uiLang, "sig_tier_t1")
+      : targetTier === "t2"
+        ? t(uiLang, "sig_tier_t2")
+        : targetTier === "t4"
+          ? t(uiLang, "sig_tier_t4")
+          : "";
   const active = await getActiveBrand(env);
   const profile = await getBrandProfile(env, active);
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", {
     callback_query_id: cb.id,
-    text: `📡 Ищу ${count} темы${tierLabel}...`,
+    text: t(uiLang, "sig_toast_search", { count, tier: tierLabel }),
   });
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `📡 Ищу ${count} свежие темы${tierLabel} для «${profile.display_name}» с живым исследованием (~10–15 сек)...`,
+    text: t(uiLang, "sig_searching_cb", { count, tier: tierLabel, name: profile.display_name }),
   });
   ctx.waitUntil(sendDailySignals(env, chatId, count, targetTier));
 }

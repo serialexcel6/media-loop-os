@@ -147,7 +147,7 @@ async function resolveInstagramAccount(token) {
     errors.push(`IG Login: ${String(e)}`);
   }
 
-  return { ok: false, error: errors.join(" | ") || "Не удалось определить Instagram-аккаунт по токену" };
+  return { ok: false, error: errors.join(" | ") || "Could not resolve Instagram account from token" };
 }
 
 async function fetchMediaInsights(apiBase, mediaId, token) {
@@ -267,7 +267,7 @@ export async function syncInstagramAnalytics(env, brandSlug) {
 async function _ensureIgReadyConfig(env, brandSlug) {
   let cfg = await getInstagramConfig(env, brandSlug);
   if (!cfg?.access_token) {
-    return { ok: false, error: "Instagram не подключён (добавь INSTAGRAM_ACCESS_TOKEN в Cloudflare Secrets)" };
+    return { ok: false, error: "Instagram is not connected (add INSTAGRAM_ACCESS_TOKEN in Cloudflare Secrets)" };
   }
   if (!cfg.user_id || !cfg.api_mode) {
     const resolved = await resolveInstagramAccount(cfg.access_token);
@@ -336,7 +336,7 @@ export async function publishInstagramMedia(
 
   if (fmt === "carousel") {
     if (validUrls.length < 2) {
-      return { ok: false, error: "для карусели Instagram нужно минимум 2 публичных HTTPS-слайда" };
+      return { ok: false, error: "Instagram carousel requires at least 2 public HTTPS slides" };
     }
     const childIds = [];
     for (const imgU of validUrls) {
@@ -374,7 +374,7 @@ export async function publishInstagramMedia(
   } else {
     const targetUrl = singleUrl || validUrls[0] || "";
     if (!targetUrl) {
-      return { ok: false, error: "нужен прямой публичный HTTPS-файл для IG API" };
+      return { ok: false, error: "Direct public HTTPS media URL required for IG API" };
     }
     const params = new URLSearchParams({ access_token: cfg.access_token });
     if (caption && fmt !== "stories") params.set("caption", caption);

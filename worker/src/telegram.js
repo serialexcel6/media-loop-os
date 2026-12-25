@@ -2,27 +2,14 @@
  * MediaLoop OS — Telegram API, Clean iPhone Menu & GitHub Dispatch Helpers
  */
 
+import { LOCALES } from "./locales/index.js";
+
 export const RENDER_WORKFLOW = "stage1-vertical-slice.yml";
 export const PUBLISH_WORKFLOW = "stage2-publish.yml";
 export const UPDATE_WORKFLOW = "apply-drive-update.yml";
 
-const KEYBOARD_LABELS = {
-  en: [
-    ["📡 Content", "📦 Library"],
-    ["🏛 AI HQ", "⚙️ System"],
-  ],
-  uk: [
-    ["📡 Контент", "📦 Сховище"],
-    ["🏛 Штаб ШІ", "⚙️ Система"],
-  ],
-  ru: [
-    ["📡 Контент", "📦 Хранилище"],
-    ["🏛 Штаб ИИ", "⚙️ Система"],
-  ],
-};
-
 export function getMainReplyKeyboard(lang = "en") {
-  const rows = KEYBOARD_LABELS[lang] || KEYBOARD_LABELS.en;
+  const rows = LOCALES[lang]?.keyboard_rows || LOCALES.en.keyboard_rows;
   return {
     keyboard: rows.map((row) => row.map((text) => ({ text }))),
     resize_keyboard: true,
@@ -32,41 +19,8 @@ export function getMainReplyKeyboard(lang = "en") {
 
 export const MAIN_REPLY_KEYBOARD = getMainReplyKeyboard("en");
 
-const MENU_COMMANDS_BY_LANG = {
-  en: [
-    { command: "menu", description: "🎛 Open control panel" },
-    { command: "new", description: "🎬 Create post: /new <topic>" },
-    { command: "signals", description: "📡 3 fresh viral topics" },
-    { command: "analytics", description: "📈 Channel analytics & top videos" },
-    { command: "competitors", description: "🕵️ Competitor Outlier Intelligence" },
-    { command: "vault", description: "📦 Saved library & drafts" },
-    { command: "system", description: "⚙️ Channels, limits, Drive, lang & OS" },
-    { command: "update_os", description: "⬆️ 1-click OS update from Drive" },
-  ],
-  uk: [
-    { command: "menu", description: "🎛 Відкрити пульт керування" },
-    { command: "new", description: "🎬 Створити ролик: /new <тема>" },
-    { command: "signals", description: "📡 3 свіжі теми дня" },
-    { command: "analytics", description: "📈 Аналітика каналу й топ-ролики" },
-    { command: "competitors", description: "🕵️ Аналітика конкурентів (Outlier)" },
-    { command: "vault", description: "📦 Сховище відкладених роликів" },
-    { command: "system", description: "⚙️ Канали, ліміти, Drive, мова й OS" },
-    { command: "update_os", description: "⬆️ Оновити OS з Google Диска" },
-  ],
-  ru: [
-    { command: "menu", description: "🎛 Открыть пульт управления" },
-    { command: "new", description: "🎬 Создать ролик: /new <тема>" },
-    { command: "signals", description: "📡 3 свежие темы дня" },
-    { command: "analytics", description: "📈 Аналитика канала и топ-ролики" },
-    { command: "competitors", description: "🕵️ Разведка конкурентов (Outlier)" },
-    { command: "vault", description: "📦 Хранилище отложенных роликов" },
-    { command: "system", description: "⚙️ Каналы, лимиты, Drive, язык и OS" },
-    { command: "update_os", description: "⬆️ Обновить OS с Google Диска" },
-  ],
-};
-
 export function getBotMenuCommands(lang = "en") {
-  return MENU_COMMANDS_BY_LANG[lang] || MENU_COMMANDS_BY_LANG.en;
+  return LOCALES[lang]?.menu_commands || LOCALES.en.menu_commands;
 }
 
 export const BOT_MENU_COMMANDS = getBotMenuCommands("en");
@@ -164,12 +118,13 @@ export function kyivLocalToUtcIso(ymd, hhmm) {
   return new Date(guess.getTime() - offsetMin * 60_000).toISOString();
 }
 
-export function formatKyivFromIso(isoStr) {
+export function formatKyivFromIso(isoStr, lang = "en") {
   try {
     const d = new Date(isoStr);
     if (Number.isNaN(d.getTime())) return isoStr || "";
     const p = getKyivDateParts(d);
-    return `${p.ymd} ${p.hhmm} (Киев)`;
+    const tz = LOCALES[lang]?.tz_kyiv || "Kyiv";
+    return `${p.ymd} ${p.hhmm} (${tz})`;
   } catch {
     return isoStr || "";
   }
