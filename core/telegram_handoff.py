@@ -929,6 +929,7 @@ def send_tiktok_publish_kit(
     drive_url_4x5: str = "",
     cover_4x5_url: str = "",
     is_static_card: bool = False,
+    nomusic_url: str = "",
 ) -> None:
     """Sends Drive-link-only Publish Kit with 1-tap copy combined Description + Hashtags."""
     seo_text = (script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
@@ -944,9 +945,15 @@ def send_tiktok_publish_kit(
         links_lines.append(f'• <a href="{html.escape(drive_url_4x5)}">📁 Оригинал 4:5 (IG Пост / Карусель / YT Допис)</a>')
     if cover_4x5_url:
         links_lines.append(f'• <a href="{html.escape(cover_4x5_url)}">🖼 Обложка 4:5 (для X-треда)</a>')
-    if not links_lines and drive_url:
-        lbl = "📁 Папка со слайдами" if is_carousel else "📁 Мастер-файл на Google Drive"
-        links_lines.append(f'• <a href="{html.escape(drive_url)}">{lbl}</a>')
+    if not links_lines:
+        if not is_carousel and not is_static_card and drive_url and nomusic_url and drive_url != nomusic_url:
+            links_lines.append(f'• <a href="{html.escape(drive_url)}">🎬 Видео (с музыкой и озвучкой)</a>')
+            links_lines.append(f'• <a href="{html.escape(nomusic_url)}">🎙 Видео (только озвучка, без музыки)</a>')
+        elif drive_url:
+            lbl = "📁 Папка со слайдами" if is_carousel else "🎬 Видео (с музыкой и озвучкой)"
+            links_lines.append(f'• <a href="{html.escape(drive_url)}">{lbl}</a>')
+        elif nomusic_url:
+            links_lines.append(f'• <a href="{html.escape(nomusic_url)}">🎙 Видео (только озвучка, без музыки)</a>')
     drive_block = ("<b>1. Файлы на Google Drive:</b>\n" + "\n".join(links_lines) + "\n\n") if links_lines else ""
     kit_title = "Static Card Kit (T1/T1.1)" if is_static_card else ("Carousel Kit (T2/T2.1)" if is_carousel else "TikTok / Reels Publish Kit")
     step_desc = "2" if drive_block else "1"

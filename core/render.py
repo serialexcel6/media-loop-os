@@ -627,6 +627,8 @@ def render_vertical_video(
     qa = verify_render_qa(output_mp4, expected_duration=duration)
     qa["subtitle_method"] = align_method
     qa["subtitle_chunks"] = len(chunks)
+    if beat_durs:
+        qa["scene_durations"] = [round(float(d), 3) for d in beat_durs]
     return qa
 
 
@@ -817,8 +819,22 @@ def _pick_best_music_offset(bg_music: Path, target_duration: float) -> float:
         return 0.0
 
 
-def _resolve_cue_ms(at_spec: Any, total_dur: float, scene_count: int) -> int:
-    """Maps semantic cue timing ('hook', 'scene_2', 'climax', 'ending', or seconds) to milliseconds."""
+def _resolve_cue_ms(
+    at_spec: Any,
+    total_dur: float,
+    scene_count: int,
+    scene_durations: list[float] | None = None,
+) -> int:
+    """Maps semantic cue timing ('hook', 'scene_2', 'climax', 'ending', or seconds) to exact cut ms."""
+    cut_starts: list[float] = []
+    if isinstance(scene_durations, list) and scene_durations:
+        acc = 0.0
+        for d in scene_durations:
+            cut_starts.append(acc)
+            try:
+                acc += max(0.2, float(d))
+            except Exception:
+                acc += 2.0
     if isinstance(at_spec, (int, float)):
         sec = max(0.08, min(total_dur - 0.5, float(at_spec)))
         return int(sec * 1000)
@@ -826,15 +842,25 @@ def _resolve_cue_ms(at_spec: Any, total_dur: float, scene_count: int) -> int:
     if key == "hook":
         return 80
     if key == "climax":
-        return int(max(1.0, min(total_dur - 1.5, total_dur * 0.62)) * 1000)
+        target = max(1.0, min(total_dur - 1.5, total_dur * 0.62))
+        if len(cut_starts) >= 3:
+            valid_cuts = [t for t in cut_starts[1:] if 1.0 <= t <= total_dur - 1.2]
+            if valid_cuts:
+                target = min(valid_cuts, key=lambda t: abs(t - target))
+        return int(target * 1000)
     if key == "ending":
+        if len(cut_starts) >= 2 and 1.0 <= cut_starts[-1] <= total_dur - 0.8:
+            return int(cut_starts[-1] * 1000)
         return int(max(1.0, total_dur - 2.2) * 1000)
     m = re.search(r"scene[_\s-]*(\d+)", key)
     if m:
         idx = max(1, int(m.group(1)))
-        sc = max(3, scene_count or 6)
-        sec = ((idx - 1) / float(sc)) * total_dur
-        sec = max(0.08, min(total_dur - 1.0, sec))
+        if cut_starts and idx <= len(cut_starts):
+            sec = cut_starts[idx - 1]
+        else:
+            sc = max(3, scene_count or 6)
+            sec = ((idx - 1) / float(sc)) * total_dur
+        sec = max(0.08, min(total_dur - 0.6, sec))
         return int(sec * 1000)
     try:
         sec = max(0.08, min(total_dur - 0.5, float(key)))
@@ -855,6 +881,7 @@ def mix_background_music(
     scene_count: int = 0,
     sound_design: dict[str, Any] | None = None,
     sfx_files: dict[str, Path] | None = None,
+    scene_durations: list[float] | None = None,
 ) -> Path:
     """Remuxes video (-c:v copy, <1s) with smart music segment selection, AI Sound Design (3rd ambient layer or music replacement + timed SFX cues), loudness normalization & voice ducking."""
     total_dur = max(1.0, duration + (0.0 if music_only else 0.4))
@@ -917,13 +944,18 @@ def mix_background_music(
                 cdur = max(0.4, min(3.0, float(cue.get("duration_sec") or 1.4)))
             except Exception:
                 cdur = 1.4
-            ms = _resolve_cue_ms(cue.get("at"), total_dur, scene_count)
-            fade_st = max(0.1, cdur - 0.25)
-            c_vol = 0.24 if str(cue.get("at") or "").lower() == "hook" else 0.18
+            ms = _resolve_cue_ms(cue.get("at"), total_dur, scene_count, scene_durations=scene_durations)
+            is_riser = any(k in cname.lower() for k in ("riser", "reverse", "build"))
+            if is_riser:
+                ms = max(40, ms - int(round(cdur * 1000)))
+            fade_st = max(0.1, cdur - (0.08 if is_riser else 0.25))
+            fade_out_d = 0.08 if is_riser else 0.25
+            c_vol = 0.26 if str(cue.get("at") or "").lower() == "hook" else (0.22 if is_riser else 0.20)
             extra_inputs.extend(["-i", str(cpath)])
             sfx_chains.append(
                 f"[{next_idx}:a]atrim=0:{cdur:.2f},asetpts=PTS-STARTPTS,"
-                f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_st:.2f}:d=0.25,"
+                f"loudnorm=I=-16:TP=-1.5:LRA=11,"
+                f"afade=t=in:st=0:d=0.04,afade=t=out:st={fade_st:.2f}:d={fade_out_d:.2f},"
                 f"volume={c_vol:.2f},adelay={ms}|{ms}[sfx_ai{ci}]"
             )
             sfx_labels.append(f"[sfx_ai{ci}]")
@@ -938,8 +970,16 @@ def mix_background_music(
                 sfx_labels.append("[sfx_h]")
                 next_idx += 1
             if sfx_whoosh and sfx_whoosh.is_file() and scene_count >= 3 and total_dur >= 12.0:
-                step = total_dur / float(scene_count)
-                cut_ms = [int(step * k * 1000) for k in range(1, min(scene_count, 4)) if 1.5 < step * k < total_dur - 1.5]
+                if isinstance(scene_durations, list) and len(scene_durations) >= 3:
+                    acc_w = 0.0
+                    cut_ms = []
+                    for d_w in scene_durations[:-1]:
+                        acc_w += max(0.2, float(d_w))
+                        if 1.5 < acc_w < total_dur - 1.5:
+                            cut_ms.append(int(acc_w * 1000))
+                else:
+                    step = total_dur / float(scene_count)
+                    cut_ms = [int(step * k * 1000) for k in range(1, min(scene_count, 4)) if 1.5 < step * k < total_dur - 1.5]
                 for wi, ms in enumerate(cut_ms[:3]):
                     extra_inputs.extend(["-i", str(sfx_whoosh)])
                     sfx_chains.append(f"[{next_idx}:a]atrim=0:1.2,asetpts=PTS-STARTPTS,volume=0.16,adelay={ms}|{ms}[sfx_w{wi}]")
@@ -1151,6 +1191,7 @@ def render_hybrid_videos(
                 scene_count=len(scene_images or []),
                 sound_design=effective_sd,
                 sfx_files=sfx_files,
+                scene_durations=qa_clean.get("scene_durations"),
             )
         except Exception as exc:
             print(f"[render] SFX/Sound-Design mix fallback to standard music: {exc}", flush=True)
@@ -1158,6 +1199,8 @@ def render_hybrid_videos(
         qa = verify_render_qa(output_music_mp4, expected_duration=duration)
         qa["subtitle_method"] = qa_clean["subtitle_method"]
         qa["subtitle_chunks"] = qa_clean["subtitle_chunks"]
+        if qa_clean.get("scene_durations"):
+            qa["scene_durations"] = qa_clean["scene_durations"]
         qa["music_track"] = track_name
         qa["music_mood"] = mood
         if effective_sd and sfx_files:

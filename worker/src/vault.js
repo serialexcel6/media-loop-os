@@ -36,6 +36,14 @@ function tierEmoji(tier) {
   return "🎬";
 }
 
+function resolveNoMusicUrl(meta) {
+  if (!meta || typeof meta !== "object") return "";
+  const direct = String(meta.tiktok_drive_url || meta.nomusic_url || "").trim();
+  if (direct) return direct;
+  const tid = String(meta.tiktok_file_id || meta.tiktok_drive_file_id || "").trim();
+  return tid ? `https://drive.google.com/file/d/${tid}/view` : "";
+}
+
 function driveLinkLabel(tier) {
   const t = String(tier || "t4").toLowerCase();
   if (t === "t2" || t === "t2_1") return "Открыть слайды на Google Drive";
@@ -327,9 +335,12 @@ async function sendSingleVaultItem(env, chatId, jobId) {
   const title = String(script.title || j.topic || j.job_id);
   const tier = String(meta.tier || "t4").toUpperCase();
   const icon = tierEmoji(tier);
-  const driveLine = meta.drive_url
-    ? `\n🔗 <a href="${escapeHtml(meta.drive_url)}">${driveLinkLabel(tier)}</a>`
-    : "";
+  const tierLowCard = String(meta.tier || "t4").toLowerCase();
+  const isVideoCard = !["t1", "t1_1", "t2", "t2_1"].includes(tierLowCard) && !meta.is_static_card;
+  const nomusicCardUrl = isVideoCard ? resolveNoMusicUrl(meta) : "";
+  const driveLine = isVideoCard && meta.drive_url && nomusicCardUrl && meta.drive_url !== nomusicCardUrl
+    ? `\n🎬 <a href="${escapeHtml(meta.drive_url)}">Видео (с музыкой и озвучкой)</a>\n🎙 <a href="${escapeHtml(nomusicCardUrl)}">Видео (только озвучка, без музыки)</a>`
+    : (meta.drive_url ? `\n🔗 <a href="${escapeHtml(meta.drive_url)}">${driveLinkLabel(tier)}</a>` : "");
   const crossLine = await getJobCrossPostLine(env, j.job_id);
   const captionHtml =
     `${icon} <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>` +
@@ -461,7 +472,13 @@ async function sendManualPublishReminder(env, j, meta, manualTargets) {
     `🎬 <b>[${escapeHtml(tier)}] ${escapeHtml(title)}</b>`,
     `📌 <b>Куда выложить вручную:</b> ${escapeHtml(manualTargets.join(", "))}`,
   ];
-  if (driveUrl) {
+  const nomusicRemUrl = resolveNoMusicUrl(meta);
+  if (driveUrl && nomusicRemUrl && driveUrl !== nomusicRemUrl) {
+    lines.push(
+      `🎬 <a href="${escapeHtml(driveUrl)}">Видео (с музыкой и озвучкой)</a>`,
+      `🎙 <a href="${escapeHtml(nomusicRemUrl)}">Видео (только озвучка, без музыки)</a>`
+    );
+  } else if (driveUrl) {
     lines.push(`📂 <b>Видео на Google Диске:</b> <a href="${escapeHtml(driveUrl)}">Открыть файл</a>`);
   }
   if (manualTargets.some((x) => x.includes("YouTube"))) {
@@ -1144,9 +1161,10 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     const track = String(music.track || "Спокойный инструментальный фон");
     const vol = String(music.volume_pct || "10%");
     const linkLabel = isCarousel ? "📁 Папка со слайдами:" : "📥 Готовое видео (с музыкой 10%):";
-    const linkLine = driveUrl
-      ? `<b>1. ${linkLabel}</b>\n<a href="${escapeHtml(driveUrl)}">Открыть файл на Google Диске</a>\n\n`
-      : "";
+    const nomusicKitUrl = !isCarousel ? resolveNoMusicUrl(meta) : "";
+    const linkLine = !isCarousel && driveUrl && nomusicKitUrl && driveUrl !== nomusicKitUrl
+      ? `<b>1. Файлы на Google Drive:</b>\n• 🎬 <a href="${escapeHtml(driveUrl)}">Видео (с музыкой и озвучкой)</a>\n• 🎙 <a href="${escapeHtml(nomusicKitUrl)}">Видео (только озвучка, без музыки)</a>\n\n`
+      : (driveUrl ? `<b>1. ${linkLabel}</b>\n<a href="${escapeHtml(driveUrl)}">Открыть файл на Google Диске</a>\n\n` : "");
     const stepCap = driveUrl ? "2" : "1";
     const stepMus = driveUrl ? "3" : "2";
     const musicLine = isCarousel

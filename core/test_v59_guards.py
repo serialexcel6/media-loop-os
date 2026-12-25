@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.4" in line for line in lines))
+        self.assertTrue(any("v6.5.5" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -499,6 +499,41 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             rep_apply = dc.run_drive_cleanup("tok", payload, cooldown_days=7, keep_archive_zips=3, dry_run=False, now_utc=now)
             self.assertEqual(rep_apply["trashed_count"], 3)
             self.assertEqual(trashed_ids, ["s_elig", "f_elig", "z1"])
+
+    def test_v655_audio_director_dual_links_and_cleanup(self):
+        from core.brain import _build_sfx_prompt_block
+        from core.render import _resolve_cue_ms
+        from core.gdrive import ensure_project_tree
+        from unittest import mock
+
+        # 1. Full SFX catalog (>30 files) is grouped and never truncated at 30
+        catalog = [f"ambient_{i:02d}.mp3" for i in range(35)] + ["whoosh_cinematic_01.mp3", "riser_suspense_01.mp3", "impact_deep_boom.mp3"]
+        sec, _ = _build_sfx_prompt_block(catalog)
+        self.assertIn("whoosh_cinematic_01.mp3", sec)
+        self.assertIn("riser_suspense_01.mp3", sec)
+        self.assertIn("impact_deep_boom.mp3", sec)
+
+        # 2. Exact scene_durations cue resolution
+        durs = [2.0, 2.5, 4.0, 5.5, 6.0]
+        self.assertEqual(_resolve_cue_ms("scene_2", 20.0, 5, scene_durations=durs), 2000)
+        self.assertEqual(_resolve_cue_ms("scene_3", 20.0, 5, scene_durations=durs), 4500)
+        self.assertEqual(_resolve_cue_ms("ending", 20.0, 5, scene_durations=durs), 14000)
+
+        # 3. ensure_project_tree does NOT create 04-MUSIC/t5
+        created_folders = []
+        with mock.patch("core.gdrive.ensure_folder", side_effect=lambda tok, name, parent_id=None: created_folders.append(name) or f"id_{name}"):
+            tree = ensure_project_tree("tok", "channel-01-uk")
+        self.assertNotIn("t5", created_folders)
+        self.assertNotIn("music_t5", tree)
+
+        # 4. send_tiktok_publish_kit renders both Master and NoMusic video links
+        import core.telegram_handoff as th
+        sent_msgs = []
+        with mock.patch.object(th, "send_alert", side_effect=lambda tok, cid, msg, **kw: sent_msgs.append(msg)):
+            th.send_tiktok_publish_kit("t", "c", {"title": "T"}, "j1", drive_url="https://d/master", nomusic_url="https://d/nomusic")
+        self.assertEqual(len(sent_msgs), 1)
+        self.assertIn("https://d/master", sent_msgs[0])
+        self.assertIn("https://d/nomusic", sent_msgs[0])
 
 if __name__ == "__main__":
     unittest.main()

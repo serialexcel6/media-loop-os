@@ -393,6 +393,11 @@ def main() -> int:
         drive_file_id = video_meta.get("drive_file_id", "")
         drive_url = video_meta.get("drive_url", "")
         tiktok_drive_url = drive_url or video_meta.get("tiktok_drive_url") or ""
+        nomusic_drive_url = str(video_meta.get("tiktok_drive_url") or "").strip() or (
+            f"https://drive.google.com/file/d/{video_meta['tiktok_file_id']}/view"
+            if video_meta.get("tiktok_file_id")
+            else ""
+        )
         readable_name = video_meta.get("readable_filename") or f"{make_readable_basename(script.get('title', ''), job_id)}.mp4"
 
         need_media_download = (
@@ -472,6 +477,7 @@ def main() -> int:
                             job_id=job_id,
                             drive_url=tiktok_drive_url,
                             is_carousel=False,
+                            nomusic_url=nomusic_drive_url,
                         )
                         manual_notes.append("📎 TikTok (вручную): ссылка на Drive + описание/хэштеги отправлены в чат")
                     except Exception as exc:
@@ -519,6 +525,7 @@ def main() -> int:
                             job_id=job_id,
                             drive_url=tiktok_drive_url,
                             is_carousel=False,
+                            nomusic_url=nomusic_drive_url,
                         )
                         manual_notes.append("📎 TikTok резерв: ссылка на Drive + SEO отправлена в чат")
                     except Exception as exc:

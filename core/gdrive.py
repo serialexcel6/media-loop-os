@@ -179,7 +179,6 @@ def ensure_project_tree(access_token: str, brand_slug: str) -> dict[str, str]:
 
     music_root = top_ids["04-MUSIC"]
     top_ids["music_root"] = music_root
-    top_ids["music_t5"] = ensure_folder(access_token, "t5", parent_id=music_root)
     for mood_name in ("dark", "calm", "tension"):
         top_ids[f"music_{mood_name}"] = ensure_folder(access_token, mood_name, parent_id=music_root)
     top_ids["flow_inbox"] = top_ids["05-FLOW-INBOX"]
@@ -287,7 +286,7 @@ def upload_job_bundle(
     masters_proj_id = ensure_folder(access_token, proj_folder, parent_id=tree["masters_month"])
     sources_proj_id = ensure_folder(access_token, proj_folder, parent_id=tree["sources_month"])
 
-    master_info = upload_file_to_folder(
+    master_info = upsert_file_in_folder(
         access_token,
         master_mp4,
         folder_id=masters_proj_id,
@@ -304,7 +303,7 @@ def upload_job_bundle(
     for path_obj, remote_name, mime in optional_sources:
         if path_obj and path_obj.is_file():
             try:
-                up_src = upload_file_to_folder(access_token, path_obj, sources_proj_id, remote_name, mime)
+                up_src = upsert_file_in_folder(access_token, path_obj, sources_proj_id, remote_name, mime)
                 if path_obj == audio_wav:
                     master_info["audio_file_id"] = up_src["id"]
                 elif path_obj == subtitles_ass:
@@ -327,17 +326,20 @@ def upload_job_bundle(
 
     if tiktok_clean_mp4 and tiktok_clean_mp4.is_file():
         try:
-            # Keep clean voice-only stem inside 03-SOURCES for instant 10s music/volume remixing
-            tt_info = upload_file_to_folder(
+            # v6.5.5: Save voice-only [NoMusic].mp4 directly alongside master in 02-MASTERS (upsert in place)
+            tt_info = upsert_file_in_folder(
                 access_token,
                 tiktok_clean_mp4,
-                folder_id=sources_proj_id,
-                remote_name="stem_nomusic.mp4",
+                folder_id=masters_proj_id,
+                remote_name=f"{base} [NoMusic].mp4",
                 mime_type="video/mp4",
             )
             master_info["tiktok_id"] = tt_info["id"]
+            master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
+            master_info["nomusic_file_id"] = tt_info["id"]
+            master_info["nomusic_url"] = tt_info["webViewLink"]
         except Exception as exc:
-            print(f"[gdrive] Clean remix stem upload warning: {exc}", flush=True)
+            print(f"[gdrive] Clean NoMusic master upload warning: {exc}", flush=True)
 
     return master_info
 
@@ -639,17 +641,14 @@ def pick_and_download_drive_music(
     if clean_mood not in ("dark", "calm", "tension"):
         clean_mood = "dark"
 
-    search_order = []
-    if prefer_t5 and tree.get("music_t5"):
-        search_order.append(tree["music_t5"])
-    search_order.extend([
+    search_order = [
         tree[f"music_{clean_mood}"],
         tree["music_root"],
         tree["music_dark"],
         tree["music_calm"],
         tree["music_tension"],
         tree["system_shared_music"],
-    ])
+    ]
     seen_ids: set[str] = set()
     candidates: list[dict[str, str]] = []
     pref_low = preferred_name.strip().lower()
@@ -711,7 +710,7 @@ def upload_single_master(
     base = make_readable_basename(title, job_id)
     proj_folder = make_project_folder_name(title, job_id)
     masters_proj_id = ensure_folder(access_token, proj_folder, parent_id=tree["masters_month"])
-    return upload_file_to_folder(
+    return upsert_file_in_folder(
         access_token,
         master_mp4,
         folder_id=masters_proj_id,
@@ -938,6 +937,26 @@ def move_file_to_folder(access_token: str, file_id: str, src_folder_id: str, dst
     )
     raw = _urlopen_read_with_retry(req, timeout=30)
     return json.loads(raw.decode("utf-8"))
+
+
+def copy_file_to_folder(
+    access_token: str,
+    file_id: str,
+    dst_folder_id: str,
+    new_name: str,
+) -> dict[str, Any]:
+    """Copies a Drive file into dst_folder_id under new_name (used to preserve legacy stem_nomusic.mp4)."""
+    res = _drive_json(
+        access_token,
+        f"https://www.googleapis.com/drive/v3/files/{file_id}/copy?fields=id,name,webViewLink",
+        payload={"name": new_name, "parents": [dst_folder_id]},
+    )
+    fid = str(res.get("id") or "")
+    return {
+        "id": fid,
+        "name": str(res.get("name") or new_name),
+        "webViewLink": str(res.get("webViewLink") or (f"https://drive.google.com/file/d/{fid}/view" if fid else "")),
+    }
 
 
 def list_drive_sfx_catalog(

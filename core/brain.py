@@ -109,25 +109,49 @@ def _parse_json_response(raw_text: str) -> dict[str, Any]:
 
 
 def _build_sfx_prompt_block(sfx_catalog: list[str] | None) -> tuple[str, str]:
-    """Returns (prompt_section, json_schema_snippet) for brand-agnostic AI Sound Design from 04-MUSIC/sfx/."""
-    names = [str(n).strip() for n in (sfx_catalog or []) if str(n).strip()]
+    """Returns (prompt_section, json_schema_snippet) for full grouped AI Sound Design from 04-MUSIC/sfx/."""
+    names = sorted({str(n).strip() for n in (sfx_catalog or []) if str(n).strip()})
     if not names:
         return "", ""
-    listed = ", ".join(f'"{n}"' for n in names[:30])
+    groups: dict[str, list[str]] = {
+        "Impacts/Hits": [],
+        "Whooshes/Transitions": [],
+        "Risers/Tension": [],
+        "Heartbeats/Clicks": [],
+        "Ambience/Other": [],
+    }
+    for nm in names[:120]:
+        low = nm.lower()
+        if any(k in low for k in ("riser", "suspense", "build")):
+            groups["Risers/Tension"].append(nm)
+        elif any(k in low for k in ("impact", "boom", "hit", "thud", "crash", "drop")):
+            groups["Impacts/Hits"].append(nm)
+        elif any(k in low for k in ("whoosh", "swoosh", "swish", "swipe", "rewind", "breath", "pulse")):
+            groups["Whooshes/Transitions"].append(nm)
+        elif any(k in low for k in ("heartbeat", "click", "shutter", "snap", "clock", "tick", "flick")):
+            groups["Heartbeats/Clicks"].append(nm)
+        else:
+            groups["Ambience/Other"].append(nm)
+    group_lines = [
+        f"  - {cat}: [" + ", ".join(f'"{x}"' for x in items) + "]"
+        for cat, items in groups.items()
+        if items
+    ]
+    listed_block = "\n".join(group_lines)
     section = (
-        f"\nAVAILABLE SOUND & AMBIENCE LIBRARY (`04-MUSIC/sfx/`): [{listed}]\n"
+        f"\nAVAILABLE SOUND & AMBIENCE LIBRARY (`04-MUSIC/sfx/`, {len(names)} files):\n{listed_block}\n"
         "AI SOUND DESIGN RULES (OPTIONAL — USE ONLY WHEN IT GENUINELY SERVES THE STORY/SCENE):\n"
         "- Pick filenames STRICTLY VERBATIM from the library above (NEVER invent filenames).\n"
-        "- `ambient_bed`: Pick an atmospheric track (e.g., storm, rain, wind, static) ONLY if the story setting or mood truly benefits from it. Leave empty string if clean music fits better.\n"
+        "- `ambient_bed`: Pick an atmospheric track (e.g., rain, wind, thunder, dark tunnel, static) ONLY if the story setting or mood truly benefits from it. Leave empty string if clean music fits better.\n"
         "- `ambient_mode`: Use `layer` to blend it softly as a 3rd atmospheric layer under voice + music, OR `replace_music` to replace background music completely with raw atmosphere when weather/ambience hits harder.\n"
-        "- `sfx_cues`: 0 to 3 sharp, motivated sound cues timed to `hook`, `scene_2`, `scene_3`, `climax`, or `ending` (e.g., a lighter/finger flick on a turn, radio static on a glitch, thunderclap on a dark reveal). Never spam unrelated sounds.\n"
+        "- `sfx_cues`: 0 to 3 sharp, motivated sound cues timed to `hook`, `scene_2`..`scene_N`, `climax`, or `ending` (exact cut timestamps are synced automatically; `riser_*` swells INTO the target cut and lands right on the beat). Never spam unrelated sounds.\n"
     )
     schema = (
         '  "sound_design": {\n'
         '    "ambient_bed": "Exact filename from library or empty string",\n'
         '    "ambient_mode": "layer | replace_music",\n'
         '    "ambient_volume_pct": 12,\n'
-        '    "sfx_cues": [{"file": "Exact filename from library", "at": "hook | scene_2 | climax | ending", "duration_sec": 1.2}]\n'
+        '    "sfx_cues": [{"file": "Exact filename from library", "at": "hook | scene_2 | climax | ending", "duration_sec": 1.4}]\n'
         '  },\n'
     )
     return section, schema

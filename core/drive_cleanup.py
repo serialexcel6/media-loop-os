@@ -23,9 +23,12 @@ from core.gdrive import (
     PROJECTS_FOLDER,
     SYSTEM_FOLDER,
     _urlopen_read_with_retry,
+    copy_file_to_folder,
     ensure_folder,
     list_files_in_folder,
     list_subfolders_in_folder,
+    move_file_to_folder,
+    revoke_anyone_permissions,
 )
 
 ELIGIBLE_JOB_STATUSES = frozenset({"published", "archived", "deleted"})
@@ -113,6 +116,7 @@ def select_cleanup_eligible_jobs(
                 latest_slot_ts[jid] = ts
 
     eligible_jobs: list[dict[str, Any]] = []
+    published_archive_jobs: list[dict[str, Any]] = []
     skipped_open_slots: list[str] = []
     skipped_cooldown: list[dict[str, Any]] = []
     protected_active_count = 0
@@ -163,6 +167,17 @@ def select_cleanup_eligible_jobs(
             _mark_protected(jid, sid, meta)
             continue
 
+        if status == "published":
+            published_archive_jobs.append(
+                {
+                    "job_id": jid,
+                    "brand_slug": str(jb.get("brand_slug") or "channel-01-uk").strip(),
+                    "short_id": sid,
+                    "title": title,
+                    "video_meta": meta,
+                }
+            )
+
         ts_candidates = [
             _parse_iso_utc(jb.get("updated_at")),
             _parse_iso_utc(jb.get("created_at")),
@@ -190,6 +205,7 @@ def select_cleanup_eligible_jobs(
 
     return {
         "eligible_jobs": eligible_jobs,
+        "published_archive_jobs": published_archive_jobs,
         "skipped_open_slots": skipped_open_slots,
         "skipped_cooldown": skipped_cooldown,
         "protected_active_count": protected_active_count,
@@ -225,6 +241,9 @@ def run_drive_cleanup(
     sources_candidates: list[dict[str, str]] = []
     flow_candidates: list[dict[str, str]] = []
     archive_zip_candidates: list[dict[str, str]] = []
+    published_archive_candidates: list[dict[str, Any]] = []
+    archived_masters_count = 0
+    preserved_nomusic_count = 0
     seen_ids: set[str] = set()
 
     root_id = ensure_folder(access_token, PROJECT_ROOT_FOLDER)
@@ -285,7 +304,14 @@ def run_drive_cleanup(
                         if matched:
                             seen_ids.add(sub_id)
                             sources_candidates.append(
-                                {"id": sub_id, "name": f"03-SOURCES/{mf_name}/{sub_name}", "kind": "folder"}
+                                {
+                                    "id": sub_id,
+                                    "name": f"03-SOURCES/{mf_name}/{sub_name}",
+                                    "kind": "folder",
+                                    "brand_folder_id": brand_folder_id,
+                                    "month_name": mf_name,
+                                    "folder_name": sub_name,
+                                }
                             )
                     for fl in list_files_in_folder(access_token, mf_id):
                         fl_id = str(fl.get("id") or "")
@@ -333,12 +359,94 @@ def run_drive_cleanup(
                     seen_ids.add(zid)
                     archive_zip_candidates.append({"id": zid, "name": f"_SYSTEM/archive/{zname}", "kind": "zip"})
 
+    # Scope 4 (v6.5.5): Archive fully published folders into 02-MASTERS/<YYYY-MM>/_PUBLISHED/ & revoke 4:5 PNG public links
+    pub_jobs = sel.get("published_archive_jobs") or []
+    pub_by_brand: dict[str, list[dict[str, Any]]] = {}
+    for pj in pub_jobs:
+        pub_by_brand.setdefault(pj["brand_slug"], []).append(pj)
+    if projects_id and pub_by_brand:
+        for brand_slug, p_jobs in pub_by_brand.items():
+            brand_folder_id = _find_child_folder_id(access_token, projects_id, brand_slug)
+            if not brand_folder_id:
+                continue
+            masters_root = _find_child_folder_id(access_token, brand_folder_id, "02-MASTERS")
+            if not masters_root:
+                continue
+            pub_short_map: dict[str, dict[str, Any]] = {}
+            pub_folder_map: dict[str, dict[str, Any]] = {}
+            for pj in p_jobs:
+                if pj.get("short_id"):
+                    pub_short_map[pj["short_id"]] = pj
+                vm_p = pj.get("video_meta") or {}
+                for fk in ("masters_folder_id", "carousel_folder_id"):
+                    fval = str(vm_p.get(fk) or "").strip()
+                    if fval:
+                        pub_folder_map[fval] = pj
+            for mf in list_subfolders_in_folder(access_token, masters_root):
+                mf_id = str(mf.get("id") or "")
+                mf_name = str(mf.get("name") or "")
+                if not mf_id or mf_name.startswith("_"):
+                    continue
+                for sub in list_subfolders_in_folder(access_token, mf_id):
+                    sub_id = str(sub.get("id") or "")
+                    sub_name = str(sub.get("name") or "").strip()
+                    if not sub_id or sub_name == "_PUBLISHED" or sub_name.startswith("_"):
+                        continue
+                    m_tag = re.search(r"\[([0-9a-zA-Z]{4,8})\](?:\s*\[Carousel\])?$", sub_name)
+                    matched_pj = pub_folder_map.get(sub_id) or (pub_short_map.get(m_tag.group(1)) if m_tag else None)
+                    if matched_pj:
+                        published_archive_candidates.append(
+                            {
+                                "id": sub_id,
+                                "parent_id": mf_id,
+                                "name": f"02-MASTERS/{mf_name}/{sub_name}",
+                                "video_meta": matched_pj.get("video_meta") or {},
+                            }
+                        )
+
     all_candidates = sources_candidates + flow_candidates + archive_zip_candidates
     trashed_count = 0
     errors: list[str] = []
     if not dry_run:
+        # Archive published masters to _PUBLISHED & revoke public 4:5 PNG links
+        pub_dir_cache: dict[str, str] = {}
+        for pitem in published_archive_candidates[:MAX_TRASH_PER_RUN]:
+            try:
+                pid_m = pitem["parent_id"]
+                if pid_m not in pub_dir_cache:
+                    pub_dir_cache[pid_m] = ensure_folder(access_token, "_PUBLISHED", parent_id=pid_m)
+                move_file_to_folder(access_token, pitem["id"], pid_m, pub_dir_cache[pid_m])
+                archived_masters_count += 1
+                vm_a = pitem.get("video_meta") or {}
+                for rfid in ([vm_a.get("file_id_4x5")] + list(vm_a.get("carousel_file_ids") or [])):
+                    if rfid:
+                        revoke_anyone_permissions(access_token, str(rfid))
+            except Exception as exc:
+                errors.append(f"archive {pitem['name']}: {exc}")
+
+        # Preserve legacy stem_nomusic.mp4 in 02-MASTERS before trashing 03-SOURCES folder
         for item in all_candidates[:MAX_TRASH_PER_RUN]:
             try:
+                if item.get("kind") == "folder" and item.get("brand_folder_id") and item.get("month_name"):
+                    src_files = list_files_in_folder(access_token, item["id"])
+                    stem_f = next((sf for sf in src_files if str(sf.get("name") or "").lower() == "stem_nomusic.mp4"), None)
+                    if stem_f and stem_f.get("id"):
+                        m_root = _find_child_folder_id(access_token, item["brand_folder_id"], "02-MASTERS")
+                        m_month = _find_child_folder_id(access_token, m_root, item["month_name"]) if m_root else ""
+                        target_m_id = ""
+                        if m_month:
+                            target_m_id = _find_child_folder_id(access_token, m_month, item["folder_name"])
+                            if not target_m_id:
+                                pub_sub = _find_child_folder_id(access_token, m_month, "_PUBLISHED")
+                                if pub_sub:
+                                    target_m_id = _find_child_folder_id(access_token, pub_sub, item["folder_name"])
+                        if target_m_id:
+                            m_files = list_files_in_folder(access_token, target_m_id)
+                            has_nomusic = any("[nomusic]" in str(mf.get("name") or "").lower() for mf in m_files)
+                            if not has_nomusic:
+                                clean_base = re.sub(r"\s*\[[0-9a-zA-Z]{4,8}\]$", "", str(item["folder_name"])).strip() or "video"
+                                copy_file_to_folder(access_token, str(stem_f["id"]), target_m_id, f"{clean_base} [NoMusic].mp4")
+                                preserved_nomusic_count += 1
                 if trash_drive_item(access_token, item["id"]):
                     trashed_count += 1
             except Exception as exc:
@@ -355,6 +463,9 @@ def run_drive_cleanup(
         "sources_candidates": sources_candidates,
         "flow_candidates": flow_candidates,
         "archive_zip_candidates": archive_zip_candidates,
+        "published_archive_candidates": [{"id": x["id"], "name": x["name"]} for x in published_archive_candidates],
+        "archived_masters_count": archived_masters_count,
+        "preserved_nomusic_count": preserved_nomusic_count,
         "total_candidates": len(all_candidates),
         "trashed_count": trashed_count,
         "errors": errors,
@@ -391,7 +502,12 @@ def format_cleanup_report_html(report: dict[str, Any]) -> str:
             f"с открытыми слотами <b>{report.get('skipped_open_slots_count', 0)}</b> · "
             f"на остывании (&lt;{cd_days} дн.) <b>{report.get('skipped_cooldown_count', 0)}</b>"
         ),
-        "📌 <code>02-MASTERS/</code> (готовые видео/карусели) не затрагивается.",
+        (
+            f"📦 Архив <code>_PUBLISHED</code>: <b>{len(report.get('published_archive_candidates') or [])}</b>"
+            if is_dry
+            else f"📦 Перенесено в <code>_PUBLISHED</code>: <b>{int(report.get('archived_masters_count') or 0)}</b>"
+            + (f" · сохранено [NoMusic]: <b>{int(report.get('preserved_nomusic_count') or 0)}</b>" if report.get("preserved_nomusic_count") else "")
+        ),
     ]
     sample = (
         list(report.get("sources_candidates") or [])

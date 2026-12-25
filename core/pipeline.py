@@ -337,6 +337,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
         scene_count=int(video_meta.get("scene_count") or 0),
         sound_design=script.get("sound_design") if isinstance(script.get("sound_design"), dict) else None,
         sfx_files=sfx_files,
+        scene_durations=video_meta.get("scene_durations"),
     )
     qa_info = verify_render_qa(music_mp4, expected_duration=duration)
     video_meta.update(qa_info)
@@ -915,6 +916,10 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["drive_url"] = drive_info["webViewLink"]
     if drive_info.get("tiktok_id"):
         qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
+    if drive_info.get("tiktok_webViewLink"):
+        qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+    if drive_info.get("project_folder_id"):
+        qa_info["masters_folder_id"] = drive_info["project_folder_id"]
     if drive_info.get("subtitles_file_id"):
         qa_info["subtitles_file_id"] = drive_info["subtitles_file_id"]
     thumb_b64 = _extract_preview_thumb_b64(output_mp4, out_dir)
@@ -1600,18 +1605,12 @@ def main() -> int:
                         job_id=job_id,
                         dest_dir=out_dir / "bg_music",
                     )
-                    if drive_music_path:
-                        try:
-                            archive_t5_audio_to_library(g_token, brand.slug, drive_music_path, drive_music_path.name)
-                        except Exception as exc:
-                            print(f"[pipeline] T5 audio archive warning: {exc}", flush=True)
                 if not drive_music_path:
                     drive_music_path, _ = pick_and_download_drive_music(
                         access_token=g_token,
                         brand_slug=brand.slug,
                         mood=mood,
                         dest_dir=out_dir / "bg_music",
-                        prefer_t5=(tier == "t5"),
                     )
         except Exception as exc:
             print(f"[pipeline] Drive music lookup warning (continuing): {exc}", flush=True)
@@ -1701,6 +1700,8 @@ def main() -> int:
                     qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
                 if drive_info.get("tiktok_webViewLink"):
                     qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+                if drive_info.get("project_folder_id"):
+                    qa_info["masters_folder_id"] = drive_info["project_folder_id"]
                 if drive_info.get("audio_file_id"):
                     qa_info["audio_file_id"] = drive_info["audio_file_id"]
                 if drive_info.get("subtitles_file_id"):

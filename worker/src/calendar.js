@@ -2511,8 +2511,26 @@ export async function runCalendarReminders(env) {
       : { url: String(s.drive_url || ""), label: s.format === "carousel" ? "Папка со слайдами" : "Файл на Google Диске" };
     const effDriveUrl = assetInfo.url || String(s.drive_url || "");
 
+    const isVideoReminderSlot =
+      (s.format === "video" || s.format === "reels" || s.format === "shorts" || s.format === "long") &&
+      !isStaticTier(linkedJobMeta.tier) &&
+      !isCarouselTier(linkedJobMeta.tier) &&
+      !linkedJobMeta.is_static_card;
+    const masterVidUrl = String(linkedJobMeta.drive_url || effDriveUrl || "").trim();
+    const nomusicVidUrl = String(
+      linkedJobMeta.tiktok_drive_url ||
+      (linkedJobMeta.tiktok_file_id ? `https://drive.google.com/file/d/${linkedJobMeta.tiktok_file_id}/view` : "")
+    ).trim();
     let step = 1;
-    if (effDriveUrl) {
+    if (isVideoReminderSlot && masterVidUrl && nomusicVidUrl && masterVidUrl !== nomusicVidUrl) {
+      lines.push(
+        "",
+        `<b>${step}. 📁 Видео на Google Drive:</b>`,
+        `• 🎬 <a href="${escapeHtml(masterVidUrl)}">Видео (с музыкой и озвучкой)</a>`,
+        `• 🎙 <a href="${escapeHtml(nomusicVidUrl)}">Видео (только озвучка, без музыки)</a>`
+      );
+      step += 1;
+    } else if (effDriveUrl) {
       lines.push("", `<b>${step}. 📁 Файл (Google Drive):</b> <a href="${escapeHtml(effDriveUrl)}">${escapeHtml(assetInfo.label)}</a>`);
       step += 1;
     }

@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.4"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.5"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -623,6 +623,46 @@ test("v6.5.4 formatSlotTag keeps format with tier and runCalendarReminders dispa
     assert.equal(db._state.slots.get("syt").status, "dispatched");
     assert.ok(dispatches.some((d) => d.inputs?.job_id === "jtt" && d.inputs?.only === "tiktok"));
     assert.ok(dispatches.some((d) => d.inputs?.job_id === "jyt" && d.inputs?.only === "youtube"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+
+test("v6.5.5 calendar manual video reminder includes both Master and NoMusic links (including legacy tiktok_file_id)", async () => {
+  const origFetch = globalThis.fetch;
+  const tgMsgs = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/sendMessage")) {
+      tgMsgs.push(JSON.parse(String(init?.body || "{}")));
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+  };
+  try {
+    const db = createMockDb({
+      settings: { tiktok_publish_mode: "manual", youtube_privacy: "manual" },
+      jobs: {
+        jv: {
+          job_id: "jv", status: "scheduled",
+          video_meta_json: JSON.stringify({ tier: "t3", drive_url: "https://drive/master", tiktok_file_id: "LEGACY_CLEAN_ID" }),
+          script_json: JSON.stringify({ title: "Dual Link Video" }),
+        },
+      },
+      slots: {
+        sv: {
+          slot_id: "sv", brand_slug: "b1", platform: "tiktok", format: "video", target_tier: "t3",
+          status: "ready", reminder_sent: 0, job_id: "jv", title: "Dual Link Video", body_text: "Cap",
+          scheduled_utc: new Date(Date.now() + 2 * 60_000).toISOString(),
+        },
+      },
+    });
+    const env = { DB: db, TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42" };
+    await runCalendarReminders(env);
+    assert.ok(tgMsgs.length >= 1);
+    const txt = String(tgMsgs[0].text || "");
+    assert.ok(txt.includes("https://drive/master"));
+    assert.ok(txt.includes("https://drive.google.com/file/d/LEGACY_CLEAN_ID/view"));
+    assert.ok(txt.includes("только озвучка, без музыки"));
   } finally {
     globalThis.fetch = origFetch;
   }
