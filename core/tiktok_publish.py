@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import t
 
 TIKTOK_INBOX_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TIKTOK_STATUS_URL = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
@@ -26,7 +27,7 @@ def _worker_get_tiktok_token(brand_slug: str) -> tuple[str | None, str]:
     worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
     worker_secret = os.environ.get("WORKER_API_SECRET", "").strip()
     if not (worker_url and worker_secret):
-        return None, "Отсутствует WORKER_URL или WORKER_API_SECRET"
+        return None, t("tt_err_missing_worker")
     url = f"{worker_url}/api/tiktok/token?brand={urllib.parse.quote(brand_slug)}"
     req = urllib.request.Request(
         url,
@@ -36,9 +37,9 @@ def _worker_get_tiktok_token(brand_slug: str) -> tuple[str | None, str]:
     with urlopen_with_retry(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data.get("connected"):
-        return None, "TikTok не подключён (выполни /tiktok)"
+        return None, t("tt_err_not_connected")
     if not data.get("ok") or not data.get("access_token"):
-        return None, str(data.get("error") or "Токен TikTok недоступен")
+        return None, str(data.get("error") or t("tt_err_token_unavail"))
     return str(data["access_token"]), ""
 
 
@@ -65,7 +66,7 @@ def _tiktok_json_post(access_token: str, url: str, payload: dict[str, Any]) -> d
             code = str(err.get("code") or exc.code)
             msg = str(err.get("message") or err_body[:240])
             if "scope" in code.lower() or "scope" in msg.lower():
-                raise RuntimeError("Нет права video.upload — нажми /tiktok один раз, чтобы обновить разрешение") from exc
+                raise RuntimeError(t("tt_err_no_upload_scope")) from exc
             raise RuntimeError(f"TikTok API ({code}): {msg}") from exc
         except RuntimeError:
             raise
@@ -117,7 +118,7 @@ def upload_video_to_tiktok_inbox(
         code = str(init_err.get("code"))
         msg = str(init_err.get("message") or code)
         if "scope" in code.lower() or "scope" in msg.lower():
-            raise RuntimeError("Нет права video.upload — нажми /tiktok один раз, чтобы выдать разрешение")
+            raise RuntimeError(t("tt_err_no_upload_scope"))
         raise RuntimeError(f"TikTok init ({code}): {msg}")
 
     data = init_resp.get("data") or {}
@@ -177,7 +178,7 @@ def upload_video_to_tiktok_inbox(
             break
 
     if final_status == "FAILED":
-        raise RuntimeError(f"TikTok отклонил черновик: {fail_reason or 'FAILED'}")
+        raise RuntimeError(t("tt_err_rejected", reason=fail_reason or "FAILED"))
 
     confirmed = final_status in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE")
     print(f"[tiktok:publish] Draft status={final_status} confirmed={confirmed} publish_id={publish_id}", flush=True)

@@ -58,7 +58,7 @@ def _normalize_whisper_lang(language: str) -> str | None:
 
 
 def _norm_token(text: str) -> str:
-    return re.sub(r"[^a-zA-Zа-яА-ЯіїєґІЇЄҐ0-9]", "", text.lower())
+    return re.sub(r"[^\w]|_", "", text.lower(), flags=re.UNICODE)
 
 
 def _split_narration_words(narration_text: str) -> list[str]:
@@ -66,7 +66,7 @@ def _split_narration_words(narration_text: str) -> list[str]:
 
 
 def _merge_subword_tokens(raw_words: list[WordTiming]) -> list[WordTiming]:
-    """Re-joins hyphenated/apostrophe sub-words (e.g. 'Будь' + '-яка', 'зобов' + \"'язань.\")."""
+    """Re-joins hyphenated/apostrophe sub-words (e.g. 'well' + '-known', "don" + "'t.")."""
     merged: list[WordTiming] = []
     for w in raw_words:
         tok = w.text.strip()
@@ -89,8 +89,7 @@ def _merge_subword_tokens(raw_words: list[WordTiming]) -> list[WordTiming]:
 
 _WHISPER_HALLUCINATION_NORMS = {
     "yeah", "yep", "yes", "okay", "ok", "thanks", "thank", "watching", "subscribe",
-    "subtitle", "subtitles", "amara", "org", "субтитри", "субтитры", "продолжение",
-    "підписуйтесь", "подписывайтесь", "дякую", "спасибо",
+    "subtitle", "subtitles", "amara", "org",
 }
 
 
@@ -101,17 +100,19 @@ def _strip_whisper_hallucination_tokens(
     """Drops stray Whisper tail/edge hallucination words (e.g. English "Yeah.") absent from ground-truth narration."""
     if not words:
         return words
+    from core.i18n import get_all_locale_list
+    halluc_set = _WHISPER_HALLUCINATION_NORMS | {w.lower() for w in get_all_locale_list("whisper_hallucinations")}
     ref_set = {_norm_token(w) for w in _split_narration_words(narration_text)}
     out = list(words)
     while out:
         tail_n = _norm_token(out[-1].text)
-        if tail_n and tail_n in _WHISPER_HALLUCINATION_NORMS and tail_n not in ref_set:
+        if tail_n and tail_n in halluc_set and tail_n not in ref_set:
             out.pop()
             continue
         break
     while out:
         head_n = _norm_token(out[0].text)
-        if head_n and head_n in _WHISPER_HALLUCINATION_NORMS and head_n not in ref_set:
+        if head_n and head_n in halluc_set and head_n not in ref_set:
             out.pop(0)
             continue
         break

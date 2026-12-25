@@ -48,27 +48,27 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.8" in line for line in lines))
+        self.assertTrue(any("v6.5.9" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
         from PIL import Image
         from core.cards import render_t1_dual, render_t2_dual
         sample_script = {
-            "title": "4 фрази проти тихого тиску",
-            "pitch_summary": "Коли співрозмовник маскує докір під жарт.",
-            "hook": "Тобі здалося, я просто пожартував — як відповісти спокійно?",
+            "title": "4 phrases against quiet pressure",
+            "pitch_summary": "When someone disguises a jab as a joke.",
+            "hook": "I was just joking — how to respond calmly?",
             "key_points": [
-                "Поверни **сенс фрази** без виправдань і крику.",
-                "Витримай **коротку паузу** перед відповіддю.",
-                "Зафіксуй **особисту межу** одним реченням.",
+                "Reflect the **exact phrase** without excuses or shouting.",
+                "Hold a **brief pause** before answering.",
+                "State your **personal boundary** in one sentence.",
             ],
-            "t1_closing": "А яка фраза **найчастіше вибиває** тебе з рівноваги?",
-            "research_basis": "Дослідження деескалації у міжособистісних конфліктах.",
+            "t1_closing": "Which phrase **throws you off balance** most often?",
+            "research_basis": "Research on de-escalation in interpersonal conflicts.",
             "carousel_slides": [
-                {"headline": "Я просто пожартував", "body": "Запитай спокійно: **у чому саме жарт?** Тиск зникає миттєво."},
-                {"headline": "Ти занадто чутливий", "body": "Відповідь: **я чітко бачу різницю** між гумором і неповагою."},
-                {"headline": "Я ж як краще", "body": "Відповідь: **дякую, але це рішення** я ухвалю самостійно."},
+                {"headline": "I was just joking", "body": "Ask calmly: **what is the joke?** The pressure drops instantly."},
+                {"headline": "You are too sensitive", "body": "Reply: **I see the difference** between humor and disrespect."},
+                {"headline": "I only meant well", "body": "Reply: **thanks, but I will make** this decision myself."},
             ],
         }
         with tempfile.TemporaryDirectory() as td:
@@ -104,7 +104,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertTrue(len(_extract_preview_thumb_b64(t1_1["9x16"], td_p)) > 100)
             th_src = (Path(__file__).resolve().parent / "telegram_handoff.py").read_text(encoding="utf-8")
             self.assertIn("<blockquote expandable>", th_src)
-            self.assertIn("🏛 Разбор ИИ", th_src)
+            self.assertIn("th_btn_ai_review", th_src)
 
     def test_v620_t3_cinema_and_t4_dialogue_engine(self) -> None:
         import math
@@ -121,13 +121,13 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         from core.render import _compute_scene_durations, build_interactive_ass
 
         raw_w = [
-            WordTiming("Тиша", 0.1, 0.4),
-            WordTiming("ламає", 0.4, 0.8),
-            WordTiming("тиск.", 0.8, 1.2),
+            WordTiming("Silence", 0.1, 0.4),
+            WordTiming("breaks", 0.4, 0.8),
+            WordTiming("pressure.", 0.8, 1.2),
             WordTiming("Yeah.", 1.5, 1.8),
         ]
-        cleaned = _strip_whisper_hallucination_tokens(raw_w, "Тиша ламає тиск.")
-        self.assertEqual([w.text for w in cleaned], ["Тиша", "ламає", "тиск."])
+        cleaned = _strip_whisper_hallucination_tokens(raw_w, "Silence breaks pressure.")
+        self.assertEqual([w.text for w in cleaned], ["Silence", "breaks", "pressure."])
 
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
@@ -146,8 +146,8 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             stitched = td_p / "dialogue.wav"
             total_d, segs = stitch_dialogue_wavs(
                 [
-                    {"beat_idx": 0, "speaker": "A", "voice_name": "Algenib", "narration": "Ти знову перекручуєш мої слова.", "wav_path": w1},
-                    {"beat_idx": 1, "speaker": "B", "voice_name": "Kore", "narration": "Це все, що ти хотів сказати?", "wav_path": w2, "pause_before_ms": 420},
+                    {"beat_idx": 0, "speaker": "A", "voice_name": "Algenib", "narration": "You are twisting my words again.", "wav_path": w1},
+                    {"beat_idx": 1, "speaker": "B", "voice_name": "Kore", "narration": "Is that all you wanted to say?", "wav_path": w2, "pause_before_ms": 420},
                 ],
                 stitched,
             )
@@ -188,25 +188,25 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertIn("from behind", sanitize_flux_prompt("A man looking straight at camera").lower())
             from core.subtitles import join_beats_narration
             joined, b_ends = join_beats_narration([
-                {"narration": "Мовчання створює невизначеність"},
-                {"narration": "Що ти відчуваєш у цю мить?"},
+                {"narration": "Silence creates uncertainty"},
+                {"narration": "What do you feel right now?"},
             ])
-            self.assertIn("невизначеність. Що", joined)
+            self.assertIn("uncertainty. What", joined)
             self.assertIn(2, b_ends)
             w_pair = [
-                WordTiming("Мовчання", 0.0, 0.4),
-                WordTiming("створює", 0.4, 0.8),
-                WordTiming("невизначеність.", 0.8, 1.2),
-                WordTiming("Що", 1.2, 1.5),
+                WordTiming("Silence", 0.0, 0.4),
+                WordTiming("creates", 0.4, 0.8),
+                WordTiming("uncertainty.", 0.8, 1.2),
+                WordTiming("What", 1.2, 1.5),
             ]
             ch_pair = group_word_chunks(w_pair, max_words=3, max_chars=40, break_after_indices=b_ends)
-            self.assertEqual([w.text for w in ch_pair[0]], ["Мовчання", "створює", "невизначеність."])
-            self.assertEqual([w.text for w in ch_pair[1]], ["Що"])
+            self.assertEqual([w.text for w in ch_pair[0]], ["Silence", "creates", "uncertainty."])
+            self.assertEqual([w.text for w in ch_pair[1]], ["What"])
             q_joined, _ = join_beats_narration([
-                {"narration": "Запитай спокійно: «Що тебе виснажує?»"},
-                {"narration": "І витримай паузу."},
+                {"narration": "Ask calmly: \"What drains you?\""},
+                {"narration": "And hold the pause."},
             ])
-            self.assertIn("виснажує?» І", q_joined)
+            self.assertIn("drains you?\" And", q_joined)
             self.assertNotIn("?».", q_joined)
             from core.visuals import enforce_scene_prompt_diversity
             div = enforce_scene_prompt_diversity([
@@ -223,23 +223,23 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertIn("&H00110F0E", ass_txt)
             from core.critic import _format_script_for_editorial_read, _merge_refined_editorial_fields
             orig_t3 = {
-                "title": "Стара назва",
-                "hook": "Коли кажуть «усе гаразд».",
+                "title": "Old title",
+                "hook": "When they say it is fine.",
                 "beats": [
-                    {"narration": "Коли кажуть «усе гаразд».", "on_screen_text": "Усе гаразд", "visual_prompt": "Rainy cafe", "camera_move": "Slow dolly push-in", "cut_type": "hard_cut", "shot_type": "Wide", "subtitle_layout": "center_hero"},
-                    {"narration": "Тиша з трьох слів.", "on_screen_text": "Тиша", "visual_prompt": "Bridge", "camera_move": "Slow pull-back", "cut_type": "fade_black", "shot_type": "Detail", "subtitle_layout": "lower_safe"},
+                    {"narration": "When they say it is fine.", "on_screen_text": "It is fine", "visual_prompt": "Rainy cafe", "camera_move": "Slow dolly push-in", "cut_type": "hard_cut", "shot_type": "Wide", "subtitle_layout": "center_hero"},
+                    {"narration": "Silence in three words.", "on_screen_text": "Silence", "visual_prompt": "Bridge", "camera_move": "Slow pull-back", "cut_type": "fade_black", "shot_type": "Detail", "subtitle_layout": "lower_safe"},
                 ],
             }
             read_view = _format_script_for_editorial_read(orig_t3, "t3")
-            self.assertIn("Beat 1: Коли кажуть", read_view)
+            self.assertIn("Beat 1: When they say", read_view)
             self.assertNotIn("Rainy cafe", read_view)
             merged_t3 = _merge_refined_editorial_fields(
                 orig_t3,
-                {"title": "Нова назва", "beats": [{"narration": "Коли кажуть «усе гаразд».", "on_screen_text": "Усе гаразд"}, {"narration": "Тиша з двох слів.", "on_screen_text": "Тиша"}]},
+                {"title": "New title", "beats": [{"narration": "When they say it is fine.", "on_screen_text": "It is fine"}, {"narration": "Silence in two words.", "on_screen_text": "Silence"}]},
                 "t3",
             )
             self.assertIsNotNone(merged_t3)
-            self.assertEqual(merged_t3["beats"][1]["narration"], "Тиша з двох слів.")
+            self.assertEqual(merged_t3["beats"][1]["narration"], "Silence in two words.")
             self.assertEqual(merged_t3["beats"][0]["camera_move"], "Slow dolly push-in")
             self.assertEqual(merged_t3["beats"][1]["cut_type"], "fade_black")
             self.assertEqual(merged_t3["beats"][0]["visual_prompt"], "Rainy cafe")
@@ -562,7 +562,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             "demo-brand",
             "2026-12-25",
             {"channel_title": "DEMO.BRAND", "subscribers": 22},
-            [{"platform": "tiktok", "title": "Тест", "views": 100, "likes": 10}],
+            [{"platform": "tiktok", "title": "Test", "views": 100, "likes": 10}],
             tt_profile={"display_name": "DEMO.BRAND", "follower_count": 284, "video_count": 71},
         )
         self.assertIn("DEMO.BRAND", md)
@@ -575,11 +575,11 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
 
         # 1. Deterministic YT title sanitizer removes pipe subtitles and #Shorts
         self.assertEqual(
-            _sanitize_youtube_title("Як не вбирати чужий гнів | Психологія емоційного розмежування #shorts"),
-            "Як не вбирати чужий гнів",
+            _sanitize_youtube_title("How not to absorb anger | Psychology of emotional boundaries #shorts"),
+            "How not to absorb anger",
         )
-        self.assertNotIn("|", _sanitize_youtube_title("5 фраз маніпуляторів | Розбір #Shorts"))
-        self.assertLessEqual(len(_sanitize_youtube_title("А" * 100)), 72)
+        self.assertNotIn("|", _sanitize_youtube_title("5 manipulator phrases | Breakdown #Shorts"))
+        self.assertLessEqual(len(_sanitize_youtube_title("A" * 100)), 72)
 
         # 2. Strategist locks T1.1/T1.2 as static PNG and forbids banning T5 across all rounds
         strat_src = (Path(__file__).resolve().parent / "strategist.py").read_text(encoding="utf-8")
@@ -589,7 +589,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
 
         # 3. Brain prompt includes YouTube Shorts 1-second hook gate
         bk = SimpleNamespace(slug="test", display_name="Test", language="uk", default_voice="Algenib", config={}, as_prompt_context=lambda: "TEST BRAND")
-        prompt = build_script_prompt(bk, "Межі", "")
+        prompt = build_script_prompt(bk, "Boundaries", "")
         self.assertIn("YOUTUBE SHORTS 1-SECOND HOOK GATE", prompt)
         self.assertIn("WITHOUT vertical pipe", prompt)
 
@@ -614,6 +614,33 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         blk = ukrainian_purity_prompt_block("en", rules=rules)
         self.assertIn("utilize -> use", blk)
         self.assertEqual(len(audit_ukrainian_text("Please utilize this tool.", rules=rules)), 1)
+
+    def test_v659_core_python_zero_cyrillic_and_i18n(self):
+        import re as _re
+        from core.i18n import get_all_locale_list, get_all_locale_map, lang_label, t
+
+        repo_root = Path(__file__).resolve().parent.parent
+        for py_file in sorted((repo_root / "core").glob("*.py")):
+            if py_file.name.startswith("_build_"):
+                continue
+            src = py_file.read_text(encoding="utf-8")
+            m = _re.search(r"[\u0400-\u04FF]+", src)
+            self.assertIsNone(m, f"Found Cyrillic in {py_file.name}: {m.group(0) if m else ''}")
+
+        for tf in sorted((repo_root / "brands" / "_template").glob("*")):
+            if tf.is_file():
+                src = tf.read_text(encoding="utf-8")
+                m = _re.search(r"[\u0400-\u04FF]+", src)
+                self.assertIsNone(m, f"Found Cyrillic in brands/_template/{tf.name}")
+
+        self.assertEqual(lang_label("en"), "English")
+        self.assertEqual(lang_label("uk"), "Ukrainian")
+        self.assertEqual(lang_label("ru"), "Russian")
+        self.assertIn("Publish", t("th_btn_approve", lang="en"))
+        self.assertNotEqual(t("th_btn_approve", lang="en"), t("th_btn_approve", lang="uk"))
+        self.assertNotEqual(t("th_btn_approve", lang="en"), t("th_btn_approve", lang="ru"))
+        self.assertGreaterEqual(len(get_all_locale_map("voice_aliases")), 6)
+        self.assertGreaterEqual(len(get_all_locale_list("csv_cols", "views")), 4)
 
 if __name__ == "__main__":
     unittest.main()

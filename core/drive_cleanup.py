@@ -18,6 +18,7 @@ import re
 import urllib.request
 from typing import Any
 
+from core.i18n import t
 from core.gdrive import (
     PROJECT_ROOT_FOLDER,
     PROJECTS_FOLDER,
@@ -472,42 +473,40 @@ def run_drive_cleanup(
     }
 
 
-def format_cleanup_report_html(report: dict[str, Any]) -> str:
-    """Formats a compact Telegram HTML summary of the Drive cleanup run."""
+def format_cleanup_report_html(report: dict[str, Any], lang: str | None = None) -> str:
+    """Formats a compact localized Telegram HTML summary of the Drive cleanup run."""
     is_dry = bool(report.get("dry_run"))
-    header = (
-        "🧹 <b>Авто-уборка Google Drive (DRY RUN — ничего не удалено)</b>"
-        if is_dry
-        else "🧹 <b>Авто-уборка Google Drive выполнена</b>"
-    )
+    header = t("clean_hdr_dry", lang=lang) if is_dry else t("clean_hdr_apply", lang=lang)
     src_n = len(report.get("sources_candidates") or [])
     flow_n = len(report.get("flow_candidates") or [])
     zip_n = len(report.get("archive_zip_candidates") or [])
     total = int(report.get("total_candidates") or 0)
     trashed = int(report.get("trashed_count") or 0)
     cd_days = int(report.get("cooldown_days") or 7)
-
+    pub_n = len(report.get("published_archive_candidates") or [])
+    arch_n = int(report.get("archived_masters_count") or 0)
+    pres_n = int(report.get("preserved_nomusic_count") or 0)
+    pub_line = (
+        t("clean_pub_dry", lang=lang, n=pub_n)
+        if is_dry
+        else t("clean_pub_apply", lang=lang, n=arch_n)
+        + (t("clean_preserved_nomusic", lang=lang, n=pres_n) if pres_n else "")
+    )
     lines = [
         header,
-        f"• 03-SOURCES (исходники): <b>{src_n}</b>",
-        f"• 05-FLOW-INBOX (сырые Flow): <b>{flow_n}</b>",
-        f"• _SYSTEM/archive (старые zip): <b>{zip_n}</b>",
-        (
-            f"• Итого кандидатов в корзину: <b>{total}</b>"
-            if is_dry
-            else f"• Перемещено в корзину: <b>{trashed}</b> / {total}"
+        t("clean_sources", lang=lang, n=src_n),
+        t("clean_flow", lang=lang, n=flow_n),
+        t("clean_zips", lang=lang, n=zip_n),
+        t("clean_total_dry", lang=lang, total=total) if is_dry else t("clean_total_apply", lang=lang, trashed=trashed, total=total),
+        t(
+            "clean_protected",
+            lang=lang,
+            active=report.get("protected_active_count", 0),
+            open_slots=report.get("skipped_open_slots_count", 0),
+            days=cd_days,
+            cooldown=report.get("skipped_cooldown_count", 0),
         ),
-        (
-            f"🛡 Защищено: активных <b>{report.get('protected_active_count', 0)}</b> · "
-            f"с открытыми слотами <b>{report.get('skipped_open_slots_count', 0)}</b> · "
-            f"на остывании (&lt;{cd_days} дн.) <b>{report.get('skipped_cooldown_count', 0)}</b>"
-        ),
-        (
-            f"📦 Архив <code>_PUBLISHED</code>: <b>{len(report.get('published_archive_candidates') or [])}</b>"
-            if is_dry
-            else f"📦 Перенесено в <code>_PUBLISHED</code>: <b>{int(report.get('archived_masters_count') or 0)}</b>"
-            + (f" · сохранено [NoMusic]: <b>{int(report.get('preserved_nomusic_count') or 0)}</b>" if report.get("preserved_nomusic_count") else "")
-        ),
+        pub_line,
     ]
     sample = (
         list(report.get("sources_candidates") or [])
@@ -516,11 +515,11 @@ def format_cleanup_report_html(report: dict[str, Any]) -> str:
     )[:10]
     if sample:
         lines.append("")
-        lines.append("<b>Список кандидатов:</b>" if is_dry else "<b>Отправлено в корзину:</b>")
+        lines.append(t("clean_list_dry", lang=lang) if is_dry else t("clean_list_apply", lang=lang))
         for it in sample:
             lines.append(f"• <code>{html.escape(str(it.get('name') or ''))}</code>")
         if total > len(sample):
-            lines.append(f"<i>…и ещё {total - len(sample)} шт.</i>")
+            lines.append(t("clean_more", lang=lang, n=total - len(sample)))
     if report.get("errors"):
-        lines.append(f"\n⚠️ Ошибок при переносе: {len(report['errors'])}")
+        lines.append(t("clean_errors", lang=lang, n=len(report["errors"])))
     return "\n".join(lines)

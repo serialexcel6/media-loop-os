@@ -29,6 +29,7 @@ import urllib.parse
 import urllib.request
 
 from core.analytics import _fix_mojibake
+from core.i18n import lang_label, t
 from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
 
@@ -321,7 +322,7 @@ def hunt_micro_channel_breakouts(
             continue
         hashtag_count = sum(1 for t in tokens if t.startswith("#"))
         clean_title = re.sub(r"#\S+", "", title)
-        clean_words = re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ0-9]{2,}", clean_title)
+        clean_words = re.findall(r"[^\W_]{2,}", clean_title)
         if hashtag_count / max(len(tokens), 1) >= 0.5 or len(clean_words) < 3 or len(" ".join(clean_words)) < 14:
             continue
         vid = str(v.get("id", ""))
@@ -394,33 +395,25 @@ def run_breakout_hunter(brand_slug: str) -> int:
 
     if tg_token and tg_chat:
         if not breakouts:
-            send_alert(
-                tg_token,
-                tg_chat,
-                f"🚀 Малые прорывы ({brand_slug}): за последние 90 дней не нашлось свежих прорывных роликов на малых каналах.",
-            )
+            send_alert(tg_token, tg_chat, t("st_brk_empty", brand=brand_slug))
             return 0
 
-        lines = [
-            f"🚀 <b>Малые каналы-прорывы ({_esc(brand_slug)})</b>",
-            "<i>Малые каналы, у которых выстрелила именно ИДЕЯ и ХУК:</i>",
-            "",
-        ]
+        lines = [t("st_brk_title", brand=_esc(brand_slug)), t("st_brk_sub"), ""]
         for i, b in enumerate(breakouts[:6], 1):
             lines.append(
                 f"{i}. <a href=\"{_esc(b['url'])}\">{_esc(b['title'][:75])}</a>\n"
-                f"   🔥 <b>{_fmt_num(b['views'])}</b> просм. при <b>{_fmt_num(b['subs'])}</b> подп. (<b>{b['breakout_ratio']}×</b>) • {_esc(b['handle'])}"
+                + t("st_brk_item", views=_fmt_num(b["views"]), subs=_fmt_num(b["subs"]), ratio=b["breakout_ratio"], handle=_esc(b["handle"]))
             )
-        lines.extend(["", "<i>Нажми кнопку ниже, чтобы Совет разобрал конкретный прорыв или сразу превратил его в питч:</i>"])
+        lines.extend(["", t("st_brk_hint")])
         kb: list[list[dict[str, str]]] = []
         for idx in range(1, min(len(breakouts), 6) + 1):
             kb.append([
-                {"text": f"🏛 Разобрать #{idx} Советом", "callback_data": f"breakout_council:{idx}"},
-                {"text": f"⚡ В питч #{idx}", "callback_data": f"breakout_pitch:{idx}"},
+                {"text": t("st_btn_brk_council", idx=idx), "callback_data": f"breakout_council:{idx}"},
+                {"text": t("st_btn_brk_pitch", idx=idx), "callback_data": f"breakout_pitch:{idx}"},
             ])
         kb.append([
-            {"text": "🏛 Общий Совет ИИ", "callback_data": "strategy_run:now"},
-            {"text": "📡 Подобрать темы", "callback_data": "discover_signals:3"},
+            {"text": t("st_btn_council_all"), "callback_data": "strategy_run:now"},
+            {"text": t("st_btn_signals"), "callback_data": "discover_signals:3"},
         ])
         _send_tg_html(
             tg_token,
@@ -485,11 +478,11 @@ def _run_funnel_audit_tool(recent_jobs: list[dict[str, Any]], videos: list[dict[
     dup_flags = []
     for j in recent_jobs:
         t = str(j.get("topic") or "").lower()
-        words = {w for w in re.findall(r"[\wа-яіїєґ]{5,}", t)}
+        words = {w for w in re.findall(r"\w{5,}", t)}
         if not words:
             continue
         for pt in pub_titles[:30]:
-            pwords = {w for w in re.findall(r"[\wа-яіїєґ]{5,}", pt)}
+            pwords = {w for w in re.findall(r"\w{5,}", pt)}
             overlap = words & pwords
             if len(overlap) >= 2 and str(j.get("status")) != "published":
                 dup_flags.append(f"Job {j.get('job_id')} overlaps published '{pt[:45]}' on {sorted(list(overlap))[:3]}")
@@ -505,7 +498,7 @@ def _run_funnel_audit_tool(recent_jobs: list[dict[str, Any]], videos: list[dict[
 
 
 def _fetch_recent_yt_comments(yt_token: str | None, videos: list[dict[str, Any]], max_videos: int = 4) -> list[dict[str, str]]:
-    """Reads real YouTube comments on recent/top videos for Viewer (Витя) & Council emotion checks."""
+    """Reads real YouTube comments on recent/top videos for Viewer & Council emotion checks."""
     if not yt_token or not videos:
         return []
     yt_vids = [v for v in videos if str(v.get("platform") or "").lower() == "youtube" and v.get("video_id")]
@@ -538,11 +531,11 @@ def _get_agent_names(brand: dict[str, Any] | None) -> dict[str, str]:
     cfg = (brand or {}).get("council_agents") if isinstance(brand, dict) else None
     cfg = cfg if isinstance(cfg, dict) else {}
     return {
-        "strategist": str(cfg.get("strategist") or "Стратег").strip(),
-        "auditor": str(cfg.get("auditor") or "Коля").strip(),
-        "critic": str(cfg.get("critic") or "Изюм").strip(),
-        "viewer": str(cfg.get("viewer") or "Витя").strip(),
-        "producer": str(cfg.get("producer") or "Дима").strip(),
+        "strategist": str(cfg.get("strategist") or t("agent_strategist")).strip(),
+        "auditor": str(cfg.get("auditor") or t("agent_auditor")).strip(),
+        "critic": str(cfg.get("critic") or t("agent_critic")).strip(),
+        "viewer": str(cfg.get("viewer") or t("agent_viewer")).strip(),
+        "producer": str(cfg.get("producer") or t("agent_producer")).strip(),
     }
 
 
@@ -658,7 +651,7 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
 
 
 def run_council_debate(brand_slug: str, silent: bool = False) -> int:
-    """5-Agent Multi-Agent Council Debate (Стратег <-> Коля <-> Изюм <-> Витя <-> Дима) -> Consensus."""
+    """5-Agent Multi-Agent Council Debate -> Consensus."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     bundle = _load_council_bundle(brand_slug, fetch_breakouts=True)
@@ -669,6 +662,7 @@ def run_council_debate(brand_slug: str, silent: bool = False) -> int:
     breakouts = bundle["breakouts"]
     g_token = bundle["g_token"]
 
+    report_lang = lang_label()
     st_name = names["strategist"]
     au_name = names["auditor"]
     cr_name = names["critic"]
@@ -691,10 +685,10 @@ HARD RULES:
 - NEVER ban, cancel, or drop T5 (50-90s flagship) or any other tier from the canonical T0-T5 matrix in proposed_directives.
 - YOUTUBE SHORTS GROWTH FOCUS: When YouTube Shorts underperform TikTok, recommend concrete 1-second hook fixes (concrete numbers, verbatim everyday phrases, zero academic jargon or pipe-separated titles) rather than deleting video tiers.
 
-Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's language):
+Return ONLY valid JSON (in {report_lang}, keeping brand topic titles in the brand's language):
 {{
   "thesis": "2-sentence core growth thesis grounded in numbers",
-  "proposed_experiments": [{{"segment": "Женская / Мужская / Универсальная", "format": "Reels/Shorts/Carousel", "hypothesis": "..."}}],
+  "proposed_experiments": [{{"segment": "Female / Male / Universal", "format": "Reels/Shorts/Carousel", "hypothesis": "..."}}],
   "proposed_breakouts": [{{"source_title": "...", "our_angle": "..."}}],
   "proposed_directives": ["directive 1", "directive 2", "directive 3", "directive 4"]
 }}""",
@@ -702,7 +696,7 @@ Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's la
         allow_search=False,
     )
 
-    # --- ROUND 1B: 4 SPECIALISTS CHALLENGE STRATEGIST (Коля + Изюм + Витя + Дима) ---
+    # --- ROUND 1B: 4 SPECIALISTS CHALLENGE STRATEGIST ---
     print(f"[council] Round 1B: {au_name}, {cr_name}, {vw_name}, {pr_name} reviewing...", flush=True)
     challenge = _call_gemini_role(
         f"""You are FOUR independent specialists in a 5-agent MediaLoop OS Council challenging {st_name}'s draft:
@@ -723,7 +717,7 @@ STRATEGIST DRAFT TO CHALLENGE:
 DIAGNOSTICS & AUDIENCE COMMENTS:
 {json.dumps({"brand": data_snapshot["brand"], "retention_tools": data_snapshot["retention_diagnostics"], "funnel_tools": data_snapshot["funnel_diagnostics"], "youtube_comments": data_snapshot["youtube_comments"]}, ensure_ascii=False)}
 
-Return ONLY valid JSON (in Russian):
+Return ONLY valid JSON (in {report_lang}):
 {{
   "loop_health_score": 8,
   "auditor_verdict": "1-2 crisp sentences from {au_name} on execution & funnel health",
@@ -754,14 +748,14 @@ HARD CONSENSUS RULES (NON-NEGOTIABLE):
 - NEVER ban or exclude T5 (50-90s biweekly flagship) or override the canonical T0-T5 format matrix in `next_week_directives`.
 - Keep `next_week_directives` strictly focused on hooks, lived-in phrasing, anti-academic YouTube Shorts titles, topic freshness, and visual/audio polish.
 
-Return ONLY valid JSON (in Russian, topic examples in brand's target language):
+Return ONLY valid JSON (in {report_lang}, topic examples in brand's target language):
 {{
   "loop_health_score": {int(challenge.get("loop_health_score") or 8)},
   "executive_summary": "2 crisp sentences summarizing the agreed 48h course balancing data + human emotion + packaging",
   "debate_highlights": [
-    "О чём спорили и к чему пришли (1)",
-    "О чём спорили и к чему пришли (2)",
-    "О чём спорили и к чему пришли (3)"
+    "Debate point & resolution (1)",
+    "Debate point & resolution (2)",
+    "Debate point & resolution (3)"
   ],
   "auditor_verdict": "1-2 sentences from {au_name}",
   "viewer_reaction": "1-2 sentences from {vw_name}",
@@ -769,7 +763,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
   "winning_patterns": ["pattern 1", "pattern 2", "pattern 3"],
   "avoid_patterns": ["avoid 1", "avoid 2"],
   "audience_experiments": [
-    {{"segment": "Женская / Мужская / Универсальная", "format": "T1/T2/T3/T4/T5", "hypothesis": "...", "success_metric": "..."}}
+    {{"segment": "Female / Male / Universal", "format": "T1/T2/T3/T4/T5", "hypothesis": "...", "success_metric": "..."}}
   ],
   "breakout_opportunities": [
     {{"source_title": "...", "why_it_exploded": "...", "our_angle": "..."}}
@@ -848,14 +842,14 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
     if tg_token and tg_chat and not silent:
         health = consensus.get("loop_health_score", "—")
         blocks = [
-            f"🏛 <b>Совет ИИ ({_esc(brand_slug)}) • Петля: {health}/10</b>",
+            t("st_council_title", brand=_esc(brand_slug), health=health),
             f"<i>🧠 {_esc(st_name)} ↔ 🔎 {_esc(au_name)} ↔ ✂️ {_esc(cr_name)} ↔ 👁️ {_esc(vw_name)} ↔ 🎬 {_esc(pr_name)}</i>",
             "",
             _esc(consensus.get("executive_summary", "")),
         ]
         debates = consensus.get("debate_highlights") or []
         if debates:
-            blocks.append("\n<b>💬 О чём спорили и к чему пришли:</b>\n" + "\n".join(f"• {_esc(d)}" for d in debates[:3]))
+            blocks.append(t("st_council_debates") + "\n".join(f"• {_esc(d)}" for d in debates[:3]))
         if consensus.get("auditor_verdict"):
             blocks.append(f"\n<b>🔎 {_esc(au_name)}:</b> {_esc(consensus.get('auditor_verdict'))}")
         top_critic = challenge.get("critic_objections") or []
@@ -869,7 +863,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         exps = [e for e in (consensus.get("audience_experiments") or []) if isinstance(e, dict)]
         if exps:
             blocks.append(
-                "\n<b>🧪 A/B-тесты (48ч):</b>\n"
+                t("st_council_ab")
                 + "\n".join(
                     f"• <b>{_esc(e.get('segment', ''))}</b> ({_esc(e.get('format', ''))}): {_esc(e.get('hypothesis', ''))}"
                     for e in exps[:3]
@@ -878,7 +872,7 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
         opps = [o for o in (consensus.get("breakout_opportunities") or []) if isinstance(o, dict)]
         if opps:
             blocks.append(
-                "\n<b>🚀 Идеи из малых прорывов:</b>\n"
+                t("st_council_brks")
                 + "\n".join(
                     f"• <b>{_esc(o.get('source_title', '')[:60])}</b> — {_esc(o.get('our_angle', ''))}"
                     for o in opps[:3]
@@ -887,21 +881,21 @@ Return ONLY valid JSON (in Russian, topic examples in brand's target language):
             )
         dirs = consensus.get("next_week_directives") or []
         if dirs:
-            blocks.append("\n<b>🎯 Согласовано для /signals:</b>\n" + "\n".join(f"• {_esc(d)}" for d in dirs[:4]))
+            blocks.append(t("st_council_dirs") + "\n".join(f"• {_esc(d)}" for d in dirs[:4]))
 
         _send_tg_html(
             tg_token,
             tg_chat,
             "\n".join(blocks),
             keyboard=[
-                [{"text": "📡 Подобрать 3 темы по консенсусу", "callback_data": "discover_signals:3"}],
+                [{"text": t("st_btn_signals_cons"), "callback_data": "discover_signals:3"}],
                 [
-                    {"text": "🧹 Очистить черновики", "callback_data": "sys_open:clean_pitches"},
-                    {"text": "📅 Календарь", "callback_data": "cal_view:week"},
+                    {"text": t("st_btn_clean_pitches"), "callback_data": "sys_open:clean_pitches"},
+                    {"text": t("st_btn_calendar"), "callback_data": "cal_view:week"},
                 ],
                 [
-                    {"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"},
-                    {"text": "🏛 Хаб Совета ИИ", "callback_data": "council_hub:open"},
+                    {"text": t("st_btn_breakouts"), "callback_data": "comp_breakouts:run"},
+                    {"text": t("st_btn_council_hub"), "callback_data": "council_hub:open"},
                 ],
             ],
         )
@@ -921,73 +915,74 @@ def run_single_agent(brand_slug: str, agent_key: str) -> int:
     names = bundle["names"]
     snap = bundle["data_snapshot"]
     name = names[key]
+    report_lang = lang_label()
 
     meta = {
         "strategist": {
             "icon": "🧠",
-            "title": f"{name} • Стратегия и рост",
+            "title": t("st_role_strategist", name=name),
             "prefer_pro": True,
             "search": True,
             "role": f"You are {name}, Chief Growth Strategist. Analyze retention/engagement metrics, competitor outliers, micro-breakouts, and live Google Search. Give 3 concrete data-backed growth moves for the next 48 hours.",
             "buttons": [
-                [{"text": "📡 Подобрать 3 темы по стратегии", "callback_data": "discover_signals:3"}],
+                [{"text": t("st_btn_strat_signals"), "callback_data": "discover_signals:3"}],
                 [
-                    {"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"},
-                    {"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"},
+                    {"text": t("st_btn_breakouts"), "callback_data": "comp_breakouts:run"},
+                    {"text": t("st_btn_council_all"), "callback_data": "council_run:all"},
                 ],
             ],
         },
         "auditor": {
             "icon": "🔎",
-            "title": f"{name} • Аудит воронки и дисциплины",
+            "title": t("st_role_auditor", name=name),
             "prefer_pro": False,
             "search": False,
             "role": f"You are {name}, Loop Auditor. Inspect `funnel_diagnostics` (conversion rate, status counts, auto_duplicate_flags) and recent D1 jobs vs previous directives. Give an honest score 1-10, list exact bottlenecks/duplicates, and state what to clean or release next.",
             "buttons": [
                 [
-                    {"text": "🧹 Очистить черновики", "callback_data": "sys_open:clean_pitches"},
-                    {"text": "📅 Календарь", "callback_data": "cal_view:week"},
+                    {"text": t("st_btn_clean_pitches"), "callback_data": "sys_open:clean_pitches"},
+                    {"text": t("st_btn_calendar"), "callback_data": "cal_view:week"},
                 ],
-                [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
+                [{"text": t("st_btn_council_all"), "callback_data": "council_run:all"}],
             ],
         },
         "critic": {
             "icon": "✂️",
-            "title": f"{name} • Жёсткий разбор хуков и качества",
+            "title": t("st_role_critic", name=name),
             "prefer_pro": False,
             "search": False,
             "role": f"You are {name}, ruthless Retention & Editorial Critic. Dissect the brand's recent video titles/hooks and weak performers using retention mechanics (0-2s pattern interrupt, save/share triggers, cliché detection). Point out what is weak and propose 2-3 razor-sharp hook upgrades in the brand's language.",
             "buttons": [
-                [{"text": "📡 Свежие темы без клише", "callback_data": "discover_signals:3"}],
-                [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
+                [{"text": t("st_btn_critic_signals"), "callback_data": "discover_signals:3"}],
+                [{"text": t("st_btn_council_all"), "callback_data": "council_run:all"}],
             ],
         },
         "viewer": {
             "icon": "👁️",
-            "title": f"{name} • Глазами живого зрителя",
+            "title": t("st_role_viewer", name=name),
             "prefer_pro": False,
             "search": False,
             "role": f"You are {name}, an ordinary tired evening scroller (Cold Viewer). React with raw human honesty to the brand's recent titles/topics AND real `youtube_comments`. Say what feels alive and relatable vs what feels cold/academic/boring, and suggest 2-3 human angles people would actually send to a friend.",
             "buttons": [
-                [{"text": "📡 Темы по живым болям", "callback_data": "discover_signals:3"}],
+                [{"text": t("st_btn_viewer_signals"), "callback_data": "discover_signals:3"}],
                 [
-                    {"text": "🔄 Синхр. аналитику", "callback_data": "analytics_sync:all"},
-                    {"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"},
+                    {"text": t("st_btn_sync_an"), "callback_data": "analytics_sync:all"},
+                    {"text": t("st_btn_council_all"), "callback_data": "council_run:all"},
                 ],
             ],
         },
         "producer": {
             "icon": "🎬",
-            "title": f"{name} • Упаковка, визуал и платформы",
+            "title": t("st_role_producer", name=name),
             "prefer_pro": False,
             "search": False,
             "role": f"You are {name}, Packaging & Visual Producer. Look at duration buckets (`avg_views_by_duration_bucket`), retention metrics, and brand tone. Give concrete packaging upgrades: 0-2s visual stop-frame, pacing/cut rhythm, audio/pause style, and which formats (T2 Carousel vs T4/T5 Video vs X thread vs 16:9) to prioritize this week.",
             "buttons": [
                 [
-                    {"text": "📅 Календарь", "callback_data": "cal_view:week"},
-                    {"text": "📡 Подобрать темы", "callback_data": "discover_signals:3"},
+                    {"text": t("st_btn_calendar"), "callback_data": "cal_view:week"},
+                    {"text": t("st_btn_signals"), "callback_data": "discover_signals:3"},
                 ],
-                [{"text": "🏛 Общий Совет (все 5)", "callback_data": "council_run:all"}],
+                [{"text": t("st_btn_council_all"), "callback_data": "council_run:all"}],
             ],
         },
     }[key]
@@ -999,7 +994,7 @@ def run_single_agent(brand_slug: str, agent_key: str) -> int:
 LIVE DATA:
 {json.dumps({"brand": snap["brand"], "top_videos": snap["top_videos"][:8], "low_videos": snap["low_videos"][:4], "retention_diagnostics": snap["retention_diagnostics"], "funnel_diagnostics": snap["funnel_diagnostics"], "youtube_comments": snap["youtube_comments"][:12], "competitor_outliers": snap["competitor_outliers"][:4], "micro_breakouts": snap["micro_breakouts"][:4], "previous_directives": bundle["prev_strategy"].get("next_week_directives", [])}, ensure_ascii=False)}
 
-Return ONLY valid JSON (in Russian, topic/hook examples in the brand's language):
+Return ONLY valid JSON (in {report_lang}, topic/hook examples in the brand's language):
 {{
   "headline": "1 crisp punchy verdict sentence in this agent's authentic voice",
   "key_findings": ["finding 1 with concrete facts/examples", "finding 2", "finding 3"],
@@ -1017,10 +1012,10 @@ Return ONLY valid JSON (in Russian, topic/hook examples in the brand's language)
         ]
         findings = res.get("key_findings") or []
         if findings:
-            lines.append("\n<b>📌 Что увидел:</b>\n" + "\n".join(f"• {_esc(x)}" for x in findings[:4]))
+            lines.append(t("st_agent_found") + "\n".join(f"• {_esc(x)}" for x in findings[:4]))
         actions = res.get("concrete_actions") or []
         if actions:
-            lines.append("\n<b>⚡ Что делаем прямо сейчас:</b>\n" + "\n".join(f"• {_esc(x)}" for x in actions[:4]))
+            lines.append(t("st_agent_actions") + "\n".join(f"• {_esc(x)}" for x in actions[:4]))
         _send_tg_html(tg_token, tg_chat, "\n".join(lines), keyboard=meta["buttons"])
 
     return 0
@@ -1046,7 +1041,7 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
 
     if not breakouts or idx > len(breakouts):
         if tg_token and tg_chat:
-            send_alert(tg_token, tg_chat, f"⚠️ Прорыв #{idx} не найден в базе. Нажми «🚀 Малые прорывы» ещё раз.")
+            send_alert(tg_token, tg_chat, t("st_brk_not_found", idx=idx))
         return 1
 
     target = dict(breakouts[idx - 1])
@@ -1080,41 +1075,42 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
         except Exception as exc:
             print(f"[breakout_council] Comments fetch warning: {exc}", flush=True)
 
+    report_lang = lang_label()
     comments_block = (
-        "\nРЕАЛЬНЫЕ ТОП-КОММЕНТАРИИ ЗРИТЕЛЕЙ ПОД ЭТИМ РОЛИКОМ:\n" + "\n".join(f"- {c}" for c in top_comments[:8])
+        "\nREAL TOP VIEWER COMMENTS UNDER THIS VIDEO:\n" + "\n".join(f"- {c}" for c in top_comments[:8])
         if top_comments
         else ""
     )
 
-    prompt = f"""Ты модерируешь сфокусированный Совет из 5 агентов бренда {brand_name} (язык контента: {brand_lang}).
-Агенты разбирают КОНКРЕТНО ОДИН прорывной ролик с малого канала (если к запросу прикреплено само YouTube-видео — опирайтесь на то, что РЕАЛЬНО видно и слышно в видео: первые 2 секунды, визуал, монтаж, речь и ритм, а не додумывайте!).
+    prompt = f"""You are moderating a focused 5-agent AI Council for brand {brand_name} (content language: {brand_lang}).
+The agents analyze ONE breakout video from a small channel (if the YouTube video is attached, rely strictly on what is actually visible and audible: first 2s, visuals, pacing, narration — never hallucinate).
 
-ПРОРЫВНОЙ РОЛИК:
-- Название: {target.get('title', '')}
-- Канал: {target.get('handle', '')} ({target.get('subs', 0)} подп.)
-- Просмотры: {target.get('views', 0)} ({target.get('breakout_ratio', 0)}x от подписчиков!)
+BREAKOUT VIDEO:
+- Title: {target.get('title', '')}
+- Channel: {target.get('handle', '')} ({target.get('subs', 0)} subs)
+- Views: {target.get('views', 0)} ({target.get('breakout_ratio', 0)}x vs subscribers!)
 - URL: {video_url}{comments_block}
 
-КОНТЕКСТ БРЕНДА:
-- Ниша: {profile.get('niche', '')}
-- Столпы: {json.dumps(profile.get('content_pillars') or [], ensure_ascii=False)}
-- Форматы: T1.1 (чистая статичная PNG-карточка 9:16/4:5), T1.2 (карточка + нуар-фото), T2.1 (карусель 5 слайдов), T2.2 (карусель 5 слайдов + нуар-фото), T3 (20–25с соло мини-фильм), T4 (30–40с двухголосый диалог), T5 (50–90с флагман 1×/2 нед).
+BRAND CONTEXT:
+- Niche: {profile.get('niche', '')}
+- Pillars: {json.dumps(profile.get('content_pillars') or [], ensure_ascii=False)}
+- Formats: T1.1 (pure static PNG 9:16/4:5), T1.2 (static PNG + noir photo), T2.1 (5-slide pure carousel), T2.2 (5-slide carousel + noir photo), T3 (20-25s solo mini-film), T4 (30-40s 2-voice dialogue), T5 (50-90s biweekly flagship).
 
-ПРАВИЛА ОТВЕТА:
-- Все комментарии агентов — СТРОГО на чистом русском языке (БЕЗ английских слов вроде 'sabotages' и БЕЗ повтора имени агента в начале строки).
-- Дима предлагает ТОЛЬКО реальные приёмы нашего движка (сильные кадры — без крупных AI-лиц для T3/T4 и с кастом для T5, ритм сцен, музыка, стартовый SFX-акцент).
-- Поля `adapted_topic` и `hook_idea` — СТРОГО на чистом литературном {brand_lang}.
+RESPONSE RULES:
+- Write all agent remarks STRICTLY in clean {report_lang} (do NOT prefix lines with the agent name).
+- Producer suggests ONLY real engine capabilities (no uncanny frontal AI faces on T3/T4, cast allowed on T5, cut rhythm, music, timed SFX).
+- Write `adapted_topic` and `hook_idea` STRICTLY in literary {brand_lang}.
 
-Верни ТОЛЬКО валидный JSON:
+Return ONLY valid JSON:
 {{
-  "why_it_exploded": "1–2 конкретных предложения на русском: что именно в этом видео и/или комментариях пробило 10x+",
-  "strategist": "1 предложение без имени в начале: какой сегмент аудитории и какой формат T1–T5 выбрать",
-  "critic": "1 предложение без имени в начале: как убрать клише и сделать мысль глубже",
-  "viewer": "1 живое предложение без имени в начале: на чём зритель реально залипнет",
-  "producer": "1 предложение без имени в начале: конкретный визуальный/ритмовый ход для первых 2 секунд",
+  "why_it_exploded": "1-2 concrete sentences in {report_lang}: what exact hook/angle/comment dynamic drove 10x+",
+  "strategist": "1 sentence in {report_lang} (no name prefix): target audience segment and T1-T5 format",
+  "critic": "1 sentence in {report_lang} (no name prefix): how to remove cliches and sharpen the angle",
+  "viewer": "1 blunt sentence in {report_lang} (no name prefix): what actually stops the scroll",
+  "producer": "1 concrete sentence in {report_lang} (no name prefix): visual/pacing move for the first 2 seconds",
   "recommended_tier": "T1 | T2 | T3 | T4 | T5",
-  "adapted_topic": "Готовая тема для питча на литературном {brand_lang} (до 85 символов)",
-  "hook_idea": "Острый 2-секундный хук на литературном {brand_lang}"
+  "adapted_topic": "Ready pitch topic in literary {brand_lang} (<=85 chars)",
+  "hook_idea": "Sharp 2-second hook in literary {brand_lang}"
 }}"""
 
     video_watched = False
@@ -1143,7 +1139,7 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
     hook_idea = str(res.get("hook_idea") or "").strip()
     rec_tier = str(res.get("recommended_tier") or "T4").strip().upper()
 
-    # Save the Council's adapted angle onto this breakout in D1 so "⚡ В питч" uses it verbatim!
+    # Save the Council's adapted angle onto this breakout in D1 so the Pitch button uses it verbatim!
     target["council_angle"] = adapted_topic
     target["council_hook"] = hook_idea
     target["council_tier"] = rec_tier
@@ -1154,32 +1150,35 @@ def run_breakout_council(brand_slug: str, breakout_idx_str: str = "1") -> int:
         print(f"[breakout_council] D1 save warning: {exc}", flush=True)
 
     if tg_token and tg_chat:
-        scope_badge = "👁️ Видео просмотрено" if video_watched else "📝 По метаданным"
+        scope_badge = t("st_brk_watched") if video_watched else t("st_brk_meta")
         if top_comments:
-            scope_badge += f" + {len(top_comments)} комм."
+            scope_badge += t("st_brk_comms", n=len(top_comments))
         lines = [
-            f"🏛 <b>Разбор прорыва #{idx} Советом ИИ ({_esc(brand_slug)})</b>",
+            t("st_brk_council_title", idx=idx, brand=_esc(brand_slug)),
             f"<i>{scope_badge}</i>",
             f"🔥 <a href=\"{_esc(video_url)}\">{_esc(str(target.get('title', ''))[:75])}</a> (<b>{target.get('breakout_ratio', '')}×</b>)",
             "",
-            f"💡 <b>Почему выстрелил:</b> {_esc(res.get('why_it_exploded', ''))}",
+            t("st_brk_why", text=_esc(res.get("why_it_exploded", ""))),
             f"🧠 <b>{_esc(st_name)}:</b> {_esc(_clean_agent_line(res.get('strategist', ''), st_name))}",
             f"✂️ <b>{_esc(cr_name)}:</b> {_esc(_clean_agent_line(res.get('critic', ''), cr_name))}",
             f"👁️ <b>{_esc(vw_name)}:</b> {_esc(_clean_agent_line(res.get('viewer', ''), vw_name))}",
             f"🎬 <b>{_esc(pr_name)}:</b> {_esc(_clean_agent_line(res.get('producer', ''), pr_name))}",
             "",
-            f"🎯 <b>Наш угол ({_esc(rec_tier)}):</b> {_esc(adapted_topic)}",
+            t("st_brk_angle", tier=_esc(rec_tier), text=_esc(adapted_topic)),
         ]
         if hook_idea:
-            lines.append(f"🎣 <b>Хук:</b> <i>{_esc(hook_idea)}</i>")
+            lines.append(t("st_brk_hook", text=_esc(hook_idea)))
 
         _send_tg_html(
             tg_token,
             tg_chat,
             "\n".join(lines),
             keyboard=[
-                [{"text": f"⚡ Сделать питч по прорыву #{idx}", "callback_data": f"breakout_pitch:{idx}"}],
-                [{"text": "🚀 Малые прорывы", "callback_data": "comp_breakouts:run"}],
+                [{"text": t("st_btn_make_pitch", idx=idx), "callback_data": f"breakout_pitch:{idx}"}],
+                [
+                    {"text": t("st_btn_breakouts"), "callback_data": "comp_breakouts:run"},
+                    {"text": t("st_btn_council_hub"), "callback_data": "council_hub:open"},
+                ],
             ],
         )
     return 0

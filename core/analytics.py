@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import t
 
 from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
@@ -456,18 +457,19 @@ def _format_audience_lines(aud: dict[str, Any]) -> list[str]:
     f_pct = float(g.get("Female") or g.get("female") or 0)
     m_pct = float(g.get("Male") or g.get("male") or 0)
     if f_pct > 0 or m_pct > 0:
-        lines.append(f"• Пол: {f_pct:.0f}% Ж / {m_pct:.0f}% М")
+        lines.append(t("aud_gender", f=f_pct, m=m_pct))
     terr = aud.get("top_territories") or []
-    real_terr = [t for t in terr if str(t.get("code", "")).lower() != "others"] or terr
+    real_terr = [item for item in terr if str(item.get("code", "")).lower() != "others"] or terr
     if real_terr:
-        lines.append("• Страны: " + ", ".join(f"{t['code']} {t['pct']:.0f}%" for t in real_terr[:3]))
+        lines.append(t("aud_countries", list=", ".join(f"{item['code']} {item['pct']:.0f}%" for item in real_terr[:3])))
     peaks = aud.get("peak_hours") or []
     if peaks:
         top_h = sorted(int(p["hour"]) for p in peaks[:3])
         if len(top_h) >= 2 and top_h[-1] - top_h[0] == len(top_h) - 1:
-            lines.append(f"• Пик: {top_h[0]:02d}:00 – {top_h[-1]:02d}:00")
+            hours_s = f"{top_h[0]:02d}:00 – {top_h[-1]:02d}:00"
         else:
-            lines.append("• Пик: " + ", ".join(f"{h:02d}:00" for h in top_h))
+            hours_s = ", ".join(f"{h:02d}:00" for h in top_h)
+        lines.append(t("aud_peak", hours=hours_s))
     return lines
 
 
@@ -510,7 +512,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
             if exc.code == 403 and ("insufficient" in body.lower() or "scope" in body.lower()):
-                yt_warning = "⚠️ YouTube API 403 (нужен scope youtube.readonly)."
+                yt_warning = t("an_yt_403")
             else:
                 yt_warning = f"⚠️ YouTube API HTTP {exc.code}."
             print(f"[analytics] YouTube warning: {yt_warning} {body[:250]}", flush=True)
@@ -577,30 +579,22 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             f"🔥 {s['title'][:58]}\n   {_fmt_num(s['old_views'])} → {_fmt_num(s['new_views'])} (+{_fmt_num(s['delta'])} / +{s['pct']}%)"
             for s in spikes[:5]
         )
-        send_alert(
-            tg_token,
-            tg_chat,
-            f"🚨 Всплеск просмотров в TikTok ({brand_slug})!\n\n"
-            f"{spike_lines}\n\n"
-            f"При желании закинь свежую выгрузку из TikTok Studio (.zip / .csv) в 06-ANALYTICS/inbox/ и нажми /sync_analytics.",
-        )
+        send_alert(tg_token, tg_chat, t("an_spike_title", brand=brand_slug, lines=spike_lines))
 
     # 6. Clean iPhone-native summary message on manual /sync_analytics
     if tg_token and tg_chat and not silent:
-        blocks: list[str] = [f"✅ Аналитика обновлена ({brand_slug})"]
+        blocks: list[str] = [t("an_updated_title", brand=brand_slug)]
 
         if yt_videos:
             yt_lines = [
                 "▶️ YouTube",
-                f"• {len(yt_videos)} видео • {_fmt_num(sum(v['views'] for v in yt_videos))} просм.",
-                f"• Подписчики: {_fmt_num(ch_summary.get('subscribers', 0))}",
+                t("an_videos_views", cnt=len(yt_videos), views=_fmt_num(sum(v["views"] for v in yt_videos))),
+                t("an_subs", subs=_fmt_num(ch_summary.get("subscribers", 0))),
             ]
             if yt_deep.get("ok") and yt_deep.get("enriched_count", 0) > 0:
-                yt_lines.append(
-                    f"• Ср. досмотр: {yt_deep['avg_view_pct']:.0f}% ({yt_deep['avg_view_sec']:.0f}с)"
-                )
+                yt_lines.append(t("an_avg_watch", pct=yt_deep["avg_view_pct"], sec=yt_deep["avg_view_sec"]))
             elif yt_deep.get("needs_scope"):
-                yt_lines.append("• Глубинка: нужен scope yt-analytics.readonly")
+                yt_lines.append(t("an_needs_scope"))
             blocks.append("\n".join(yt_lines))
         elif yt_warning:
             blocks.append(yt_warning)
@@ -612,8 +606,8 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
                 "\n".join(
                     [
                         "🎵 TikTok",
-                        f"• {len(tt_vids)} видео • {_fmt_num(sum(v['views'] for v in tt_vids))} просм.",
-                        f"• Подписчики: {_fmt_num(tt_subs)}",
+                        t("an_videos_views", cnt=len(tt_vids), views=_fmt_num(sum(v["views"] for v in tt_vids))),
+                        t("an_subs", subs=_fmt_num(tt_subs)),
                     ]
                 )
             )
@@ -621,20 +615,18 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             blocks.append(f"⚠️ TikTok API: {tt_res['error']}")
 
         if inbox_res["processed_files"] > 0:
-            rem_note = f" (ещё {inbox_res['remaining_files']})" if inbox_res["remaining_files"] > 0 else ""
-            blocks.append(
-                f"📥 Drive Inbox: {inbox_res['processed_files']} файл(ов) → обновлено {inbox_res['upserted_videos']} роликов{rem_note}"
-            )
+            rem_note = t("an_inbox_rem", n=inbox_res["remaining_files"]) if inbox_res["remaining_files"] > 0 else ""
+            blocks.append(t("an_inbox", files=inbox_res["processed_files"], vids=inbox_res["upserted_videos"], rem=rem_note))
 
         aud_lines = _format_audience_lines(inbox_res.get("audience_profile") or {})
         if aud_lines:
-            blocks.append("👥 Аудитория (TikTok)\n" + "\n".join(aud_lines))
+            blocks.append(t("an_aud_tt", lines="\n".join(aud_lines)))
 
         yt_aud_lines = _format_audience_lines(yt_deep.get("yt_audience") or {})
         if yt_aud_lines:
-            blocks.append("👥 Аудитория (YouTube)\n" + "\n".join(yt_aud_lines))
+            blocks.append(t("an_aud_yt", lines="\n".join(yt_aud_lines)))
 
-        blocks.append("Открой /analytics для сводки или /signals для новых тем.")
+        blocks.append(t("an_footer"))
         send_alert(tg_token, tg_chat, "\n\n".join(blocks))
 
     return 0

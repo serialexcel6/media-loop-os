@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import t
 
 from core.gdrive import (
     download_file,
@@ -234,7 +235,7 @@ def main() -> int:
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
-                manual_notes.append("📎 Telegram-канал (вручную): автопостинг отключён в настройках")
+                manual_notes.append(t("pub_tg_manual"))
             elif tg_channel and g_token and fid_4x5:
                 try:
                     photo_4x5 = download_file(g_token, fid_4x5, out_dir / f"{job_id}_4x5.png")
@@ -244,13 +245,13 @@ def main() -> int:
                         if tg_mid:
                             external_ids["telegram_message_id"] = tg_mid
                         slot_outcomes["telegram"] = {"status": "published", "external_id": tg_mid}
-                        published_targets.append(f"✅ Telegram-канал ({tg_channel}): фото 4:5")
+                        published_targets.append(t("pub_tg_photo_ok", ch=tg_channel))
                     else:
-                        errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+                        errors.append(("tg", f"Telegram: {pub_resp.get('description', 'error')}"))
                 except Exception as exc:
-                    errors.append(("tg", f"Telegram-канал: {exc}"))
+                    errors.append(("tg", f"Telegram: {exc}"))
             else:
-                errors.append(("tg", "Telegram-канал: нет TG_CHANNEL_ID или PNG 4:5 на Drive"))
+                errors.append(("tg", t("pub_tg_no_media")))
 
         if only == "all":
             if th_mode == "auto" and pub_url_4x5:
@@ -265,15 +266,15 @@ def main() -> int:
                         if th_pid:
                             external_ids["threads_post_id"] = th_pid
                         slot_outcomes["threads"] = {"status": "published", "external_id": th_pid}
-                        published_targets.append("✅ Threads: автопост фото 4:5")
+                        published_targets.append(t("pub_th_photo_ok"))
                     else:
                         errors.append(("th", f"Threads: {th_res.get('error', 'error')}"))
                 except Exception as exc:
                     errors.append(("th", f"Threads: {exc}"))
-            manual_notes.append("⏭ YouTube Shorts: пропущен (статика T1/T1.1 — для YT Дописів)")
+            manual_notes.append(t("pub_yt_skip_t1"))
 
         if only == "instagram":
-            manual_notes.append("📎 Instagram (T1.1/T1.2 — вручную): сделай 8с Reels из 9:16 PNG со звуком")
+            manual_notes.append(t("pub_ig_t1_manual"))
             slot_outcomes["instagram"] = {"status": "manual_required"}
         if only in ("all", "tiktok"):
             try:
@@ -286,7 +287,7 @@ def main() -> int:
                     drive_url_4x5=url_4x5,
                     is_static_card=True,
                 )
-                manual_notes.append("📎 Publish Kit отправлен (ссылки 9:16 + 4:5 + описание/хэштеги)")
+                manual_notes.append(t("pub_kit_sent_t1"))
             except Exception as exc:
                 errors.append(("tt", f"Publish Kit: {exc}"))
 
@@ -302,7 +303,7 @@ def main() -> int:
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
-                manual_notes.append("📎 Telegram-канал (вручную): автопостинг отключён в настройках")
+                manual_notes.append(t("pub_tg_manual"))
             elif tg_channel and g_token and carousel_file_ids:
                 try:
                     slide_paths: list[Path] = []
@@ -315,13 +316,13 @@ def main() -> int:
                         if tg_mid:
                             external_ids["telegram_message_id"] = tg_mid
                         slot_outcomes["telegram"] = {"status": "published", "external_id": tg_mid}
-                        published_targets.append(f"✅ Telegram-канал ({tg_channel}): альбом 4:5 ({len(slide_paths)} сл.)")
+                        published_targets.append(t("pub_tg_album_ok", ch=tg_channel, n=len(slide_paths)))
                     else:
-                        errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+                        errors.append(("tg", f"Telegram: {pub_resp.get('description', 'error')}"))
                 except Exception as exc:
-                    errors.append(("tg", f"Telegram-канал: {exc}"))
+                    errors.append(("tg", f"Telegram: {exc}"))
             else:
-                errors.append(("tg", "Telegram-канал: нет TG_CHANNEL_ID или слайдов на Drive"))
+                errors.append(("tg", t("pub_tg_no_media")))
 
         if only == "all":
             if th_mode == "auto" and len(pub_urls_4x5) >= 2:
@@ -336,12 +337,12 @@ def main() -> int:
                         if th_pid:
                             external_ids["threads_post_id"] = th_pid
                         slot_outcomes["threads"] = {"status": "published", "external_id": th_pid}
-                        published_targets.append(f"✅ Threads: автопост карусели 4:5 ({len(pub_urls_4x5)} сл.)")
+                        published_targets.append(t("pub_th_car_ok", n=len(pub_urls_4x5)))
                     else:
                         errors.append(("th", f"Threads: {th_res.get('error', 'error')}"))
                 except Exception as exc:
                     errors.append(("th", f"Threads: {exc}"))
-            manual_notes.append("⏭ YouTube Shorts: пропущен (карусель T2/T2.1 — YT Дописи 1×/2 нед)")
+            manual_notes.append(t("pub_yt_skip_t2"))
 
         if only == "instagram" or (only == "all" and ig_mode == "auto"):
             if len(pub_urls_4x5) >= 2:
@@ -363,15 +364,15 @@ def main() -> int:
                             st_res = _publish_instagram_via_worker(brand_slug_pub, "stories", media_url=pub_urls_4x5[0])
                             st_ok = bool(st_res.get("ok"))
                         except Exception as st_exc:
-                            manual_notes.append(f"⚠️ IG Stories репост (некритично): {st_exc}")
-                        st_tag = " + Stories ✅" if st_ok else " (без Stories)"
-                        published_targets.append(f"✅ Instagram: карусель 4:5 ({len(pub_urls_4x5)} сл.){st_tag}")
+                            manual_notes.append(t("pub_ig_stories_warn", err=st_exc))
+                        st_tag = t("pub_ig_stories_ok") if st_ok else t("pub_ig_no_stories")
+                        published_targets.append(t("pub_ig_car_ok", n=len(pub_urls_4x5), tag=st_tag))
                     else:
-                        errors.append(("ig", f"Instagram карусель: {ig_res.get('error', 'error')}"))
+                        errors.append(("ig", f"Instagram carousel: {ig_res.get('error', 'error')}"))
                 except Exception as exc:
-                    errors.append(("ig", f"Instagram карусель: {exc}"))
+                    errors.append(("ig", f"Instagram carousel: {exc}"))
             elif only == "instagram":
-                errors.append(("ig", "Instagram карусель: нет публичных URL слайдов 4:5"))
+                errors.append(("ig", t("pub_ig_car_no_urls")))
         if only in ("all", "tiktok"):
             try:
                 send_tiktok_publish_kit(
@@ -385,7 +386,7 @@ def main() -> int:
                     cover_4x5_url=cover_4x5_url,
                     is_carousel=True,
                 )
-                manual_notes.append("📎 Carousel Kit отправлен (папки 9:16 + 4:5 + обложка X)")
+                manual_notes.append(t("pub_kit_sent_t2"))
             except Exception as exc:
                 errors.append(("tt", f"Carousel Kit: {exc}"))
     else:
@@ -411,7 +412,7 @@ def main() -> int:
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
-                manual_notes.append("📎 Telegram-канал (вручную): автопостинг отключён в настройках")
+                manual_notes.append(t("pub_tg_manual"))
             elif tg_channel and master_mp4:
                 try:
                     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
@@ -422,19 +423,19 @@ def main() -> int:
                         if tg_mid:
                             external_ids["telegram_message_id"] = tg_mid
                         slot_outcomes["telegram"] = {"status": "published", "external_id": tg_mid}
-                        published_targets.append(f"✅ Telegram-канал ({tg_channel})")
+                        published_targets.append(t("pub_tg_vid_ok", ch=tg_channel))
                     else:
-                        errors.append(("tg", f"Telegram-канал: {pub_resp.get('description', 'error')}"))
+                        errors.append(("tg", f"Telegram: {pub_resp.get('description', 'error')}"))
                 except Exception as exc:
-                    errors.append(("tg", f"Telegram-канал: {exc}"))
+                    errors.append(("tg", f"Telegram: {exc}"))
             elif not tg_channel:
-                errors.append(("tg", "Telegram-канал: не задан секрет TG_CHANNEL_ID"))
+                errors.append(("tg", t("pub_tg_no_channel")))
             else:
-                errors.append(("tg", "Telegram-канал: не найден видеофайл на Google Drive"))
+                errors.append(("tg", t("pub_tg_no_video")))
 
         if only in ("all", "youtube"):
             if yt_privacy in ("manual", "off"):
-                manual_notes.append("📎 YouTube Shorts (вручную): автопостинг отключён — выложи с телефона из Google Диска")
+                manual_notes.append(t("pub_yt_manual"))
             elif yt_token and master_mp4:
                 try:
                     yt_title = script.get("youtube_title") or script.get("title") or "Video"
@@ -462,12 +463,12 @@ def main() -> int:
                 except Exception as exc:
                     errors.append(("yt", f"YouTube Shorts: {exc}"))
             else:
-                errors.append(("yt", "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive"))
+                errors.append(("yt", t("pub_yt_no_token")))
 
         if only in ("all", "tiktok"):
             if only == "all" and tt_mode in ("manual", "off"):
                 if video_meta.get("tiktok_kit_sent"):
-                    manual_notes.append("📎 TikTok (вручную): Publish Kit уже отправлен в чат")
+                    manual_notes.append(t("pub_tt_kit_already"))
                 else:
                     try:
                         send_tiktok_publish_kit(
@@ -479,7 +480,7 @@ def main() -> int:
                             is_carousel=False,
                             nomusic_url=nomusic_drive_url,
                         )
-                        manual_notes.append("📎 TikTok (вручную): ссылка на Drive + описание/хэштеги отправлены в чат")
+                        manual_notes.append(t("pub_tt_kit_sent"))
                     except Exception as exc:
                         errors.append(("tt", f"TikTok Kit: {exc}"))
             else:
@@ -497,11 +498,11 @@ def main() -> int:
                                 external_ids["tiktok_publish_id"] = tt_pid
                             slot_outcomes["tiktok"] = {"status": "published", "external_id": tt_pid, "mode": "inbox"}
                             manual_notes.append(
-                                f"📥 TikTok Черновик (Inbox, ждёт выхода в приложении): загружено ({tt_info['size_mb']} MB, {tt_st})"
+                                t("pub_tt_inbox_ok", mb=tt_info["size_mb"], st=tt_st)
                             )
                         else:
                             errors.append(
-                                ("tt", f"TikTok Черновики: загрузка не подтверждена ({tt_st}, publish_id={tt_info.get('publish_id', '')})")
+                                ("tt", t("pub_tt_inbox_fail", st=tt_st, pid=tt_info.get("publish_id", "")))
                             )
                         # Send copy-ready caption + hashtags for 1-tap paste in TikTok
                         seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
@@ -511,11 +512,11 @@ def main() -> int:
                             send_alert(
                                 tg_token,
                                 tg_chat,
-                                f"🎵 <b>Подпись для черновика TikTok</b> <i>(нажми на блок, чтобы скопировать)</i>:\n\n<pre>{html.escape(copy_text)}</pre>",
+                                t("pub_tt_caption_hdr", text=html.escape(copy_text)),
                                 parse_mode="HTML",
                             )
                     except Exception as exc:
-                        errors.append(("tt", f"TikTok Черновики: {exc}"))
+                        errors.append(("tt", f"TikTok Drafts: {exc}"))
                 if not tt_uploaded and not (only == "all" and video_meta.get("tiktok_kit_sent")):
                     try:
                         send_tiktok_publish_kit(
@@ -527,7 +528,7 @@ def main() -> int:
                             is_carousel=False,
                             nomusic_url=nomusic_drive_url,
                         )
-                        manual_notes.append("📎 TikTok резерв: ссылка на Drive + SEO отправлена в чат")
+                        manual_notes.append(t("pub_tt_fallback_kit"))
                     except Exception as exc:
                         errors.append(("tt", f"TikTok Kit: {exc}"))
         if only == "instagram" or (only == "all" and ig_mode == "auto"):
@@ -559,9 +560,9 @@ def main() -> int:
                             if st_ok and (st_res.get("media_id") or st_res.get("id")):
                                 external_ids["instagram_story_id"] = str(st_res.get("media_id") or st_res.get("id"))
                         except Exception as st_exc:
-                            manual_notes.append(f"⚠️ IG Stories репост (Reels уже вышел, не повторяй): {st_exc}")
-                        st_tag = " + Stories ✅" if st_ok else " (без Stories)"
-                        published_targets.append(f"✅ Instagram Reels{st_tag}")
+                            manual_notes.append(t("pub_ig_stories_reels_warn", err=st_exc))
+                        st_tag = t("pub_ig_stories_ok") if st_ok else t("pub_ig_no_stories")
+                        published_targets.append(t("pub_ig_reels_ok", tag=st_tag))
                     else:
                         errors.append(("ig", f"Instagram Reels: {ig_res.get('error', 'error')}"))
                 except Exception as exc:
@@ -569,22 +570,22 @@ def main() -> int:
                 finally:
                     revoke_file_permission(g_token, drive_file_id, perm_id)
             elif only == "instagram":
-                errors.append(("ig", "Instagram Reels: отсутствует Google OAuth токен или Master MP4 на Drive"))
+                errors.append(("ig", t("pub_ig_reels_no_media")))
 
-    report_lines = [f"📊 Отчёт публикации (Job: {job_id})"]
+    report_lines = [t("pub_report_title", job_id=job_id)]
     if published_targets:
         report_lines.append("\n".join(published_targets))
     if manual_notes:
         report_lines.append("\n".join(manual_notes))
     if errors:
-        report_lines.append("⚠️ Ошибки:\n" + "\n".join(f"• {msg}" for _, msg in errors))
+        report_lines.append(t("pub_errors_hdr") + "\n".join(f"• {msg}" for _, msg in errors))
 
     retry_buttons = []
     label_map = {
-        "yt": "🔁 Повторить только YouTube",
-        "tg": "🔁 Повторить только Telegram",
-        "tt": "🔁 Повторить только TikTok",
-        "ig": "🔁 Повторить только Instagram",
+        "yt": t("pub_btn_retry_yt"),
+        "tg": t("pub_btn_retry_tg"),
+        "tt": t("pub_btn_retry_tt"),
+        "ig": t("pub_btn_retry_ig"),
     }
     for plat_key, _ in errors:
         if plat_key in label_map:

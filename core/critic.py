@@ -21,6 +21,7 @@ from typing import Any
 import urllib.request
 
 from core.http_retry import urlopen_with_retry
+from core.i18n import lang_label, t
 from core.uk_purity import audit_script_ukrainian, is_ukrainian_lang, ukrainian_purity_prompt_block
 
 
@@ -194,7 +195,7 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
 
     brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "brand")
     agents_cfg = getattr(brand, "council_agents", None) or {}
-    critic_name = str(agents_cfg.get("critic") or "Изюм").strip() if isinstance(agents_cfg, dict) else "Изюм"
+    critic_name = str(agents_cfg.get("critic") or t("agent_critic")).strip() if isinstance(agents_cfg, dict) else t("agent_critic")
     lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "same language as script")
     tone = getattr(brand, "tone", "sharp, grounded, zero clickbait")
     forbidden = getattr(brand, "forbidden_phrases", "")
@@ -203,7 +204,7 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
         criteria = (
             f"FORMAT: {tier_l.upper()} Editorial Save-Card (pure static PNG 9:16 + 4:5).\n"
             "Score 1-10 on:\n"
-            "1. Sharp, complete editorial headline & lead (no truncation, no textbook jargon, consistent direct «ти»).\n"
+            "1. Sharp, complete editorial headline & lead (no truncation, no textbook jargon, consistent direct 2nd-person singular address).\n"
             "2. 3 rich, self-contained insight paragraphs (`key_points`) preserving `**bold gold**` highlight markers.\n"
             "3. Logical coherence: numbers/promises in headline match the points and `t1_closing` literally.\n"
             "4. Memorable `t1_closing` question/punchline + zero forbidden phrases or Russianisms."
@@ -215,14 +216,14 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
             "1. Cover slide scroll-stop tension & crisp everyday title (zero academic jargon).\n"
             "2. Cohesive progression across slides with concrete value and preserved `**bold gold**` markers.\n"
             "3. Logical coherence: any count, phrase, or promise on the cover matches the slides and ending literally.\n"
-            "4. Strong closing slide + consistent «ти» and zero fluff/Russianisms."
+            "4. Strong closing slide + consistent 2nd-person singular address and zero fluff/Russianisms."
         )
     elif tier_l == "t4":
         criteria = (
             "FORMAT: T4 Two-Voice Domestic Dialogue (30-40s, 70-95 words, alternating speakers A <-> B).\n"
             "Score 1-10 on:\n"
             "1. In-medias-res opening line (Beat 1 feels like a real live conflict, zero narration intro).\n"
-            "2. Natural spoken dialogue (short real human turns, zero essay/textbook lectures, consistent «ти»).\n"
+            "2. Natural spoken dialogue (short real human turns, zero essay/textbook lectures, consistent 2nd-person singular address).\n"
             "3. Logical & factual coherence: opening quotes, numbers, and ending callback match literally with zero contradictions.\n"
             "4. Sharp turning point & memorable closing line."
         )
@@ -236,9 +237,9 @@ def critique_and_refine_script(api_key: str, script: dict[str, Any], brand: Any,
             f"FORMAT: {tier_l.upper()} Director-grade vertical short video. {pace_hint}\n"
             "Score 1-10 on:\n"
             "1. First 2 seconds hook tension (immediate lived-in contrast, zero greetings or textbook abstractions).\n"
-            "2. Live spoken rhythm & pacing (zero dry essay phrases like 'мета полягає в тому' / 'саморегуляція' / 'окреслення меж').\n"
+            "2. Live spoken rhythm & pacing (zero dry textbook or abstract essay phrasing).\n"
             "3. STRICT LOGICAL & NUMERICAL COHERENCE (CAP SCORE <= 6 IF BROKEN): read Beats 1..last as one monologue — verify every number, word-count reference (e.g. a 2-word quote must NEVER be called 'three words'), and promised phrase/tool matches literally from start to finish.\n"
-            "4. Brand voice fidelity, consistent «ти», & lingering closing punchline."
+            "4. Brand voice fidelity, consistent 2nd-person singular address, & lingering closing punchline."
         )
 
     brand_lang_rules = getattr(brand, "language_rules", None) or []
@@ -312,7 +313,7 @@ EDITABLE TEXT JSON:
 RULES FOR REFINEMENT:
 - Resolve every objection while keeping the EXACT same JSON keys and exact same list lengths (beats / carousel_slides / key_points).
 - CRITICAL COHERENCE SYNC: if you shorten or change any quoted phrase, number, or promise in one beat/slide, check the ENTIRE script (title, hook, every beat/slide, ending) and synchronize every dependent reference so start and finish match 100%.
-- Keep pure natural literary {lang_name} on consistent «ти» and preserve `**bold**` markers where present.
+- Keep pure natural literary {lang_name} on consistent 2nd-person singular address and preserve `**bold**` markers where present.
 
 Return ONLY the refined JSON object with the exact same keys."""
 
@@ -506,7 +507,7 @@ def _audit_ass_subtitles(
             events.append((s, e))
 
     if not events:
-        return "⚠️ ОБЪЕКТИВНЫЙ АУДИТ .ASS: 0 событий субтитров!", ["Субтитры полностью отсутствуют (0 событий)"]
+        return "OBJECTIVE .ASS AUDIT: 0 subtitle events!", [t("cr_ass_zero")]
 
     narration_words = [
         w.strip()
@@ -537,20 +538,20 @@ def _audit_ass_subtitles(
 
     issues: list[str] = []
     if max_gap > 2.5:
-        issues.append(f"дыра без субтитров {max_gap:.1f}с (с {max_gap_at:.1f}с)")
+        issues.append(t("cr_ass_gap", gap=max_gap, at=max_gap_at))
     if max_short_run >= 4 or (actual_n >= 10 and (short_cnt / actual_n) > 0.14):
-        issues.append(f"нечитаемое мелькание субтитров ({short_cnt}/{actual_n} слов <=0.08с, подряд {max_short_run})")
+        issues.append(t("cr_ass_flash", short=short_cnt, total=actual_n, run=max_short_run))
     if expected_n >= 10 and actual_n < int(expected_n * 0.85):
-        issues.append(f"потеряна часть текста в субтитрах ({actual_n} из {expected_n} слов)")
+        issues.append(t("cr_ass_lost", actual=actual_n, expected=expected_n))
     if duration > 5.0 and events[-1][1] < duration - max(3.5, duration * 0.10):
-        issues.append(f"субтитры обрываются на {events[-1][1]:.1f}с из {duration:.1f}с")
+        issues.append(t("cr_ass_cutoff", end=events[-1][1], dur=duration))
 
     if issues:
-        telemetry = f"⚠️ ОБЪЕКТИВНЫЙ ТЕХНИЧЕСКИЙ БРАК СУБТИТРОВ (.ASS): {'; '.join(issues)}."
+        telemetry = f"OBJECTIVE SUBTITLE DEFECT (.ASS): {'; '.join(issues)}."
     else:
         telemetry = (
-            f"Объективный аудит .ASS: OK ({actual_n}/{expected_n or actual_n} слов, "
-            f"{events[0][0]:.1f}с..{events[-1][1]:.1f}с, макс. пауза {max_gap:.1f}с)."
+            f"Objective .ASS audit: OK ({actual_n}/{expected_n or actual_n} words, "
+            f"{events[0][0]:.1f}s..{events[-1][1]:.1f}s, max gap {max_gap:.1f}s)."
         )
     return telemetry, issues
 
@@ -566,25 +567,25 @@ def review_rendered_preview(
     subtitle_method: str = "",
     ass_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Runs 3 TRULY INDEPENDENT parallel Gemini API calls (Дима, Витя, Изюм) on the uploaded video/slides."""
+    """Runs 3 independent parallel Gemini API calls (Producer, Viewer, Critic) on the rendered media."""
     if not api_key or not media_paths:
         return {}
     uploaded_file_name = ""
     try:
         brand_name = getattr(brand, "display_name", "") or getattr(brand, "slug", "Brand")
-        lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "Ukrainian")
+        lang_name = getattr(brand, "language_name", "") or getattr(brand, "language", "English")
+        report_lang = lang_label()
         uk_media_findings = audit_script_ukrainian(script, lang_name, rules=getattr(brand, "language_rules", None) or [])
         uk_izyum_extra = ""
         if is_ukrainian_lang(lang_name):
             uk_izyum_extra = (
-                "\nЖЁСТКИЙ КОНТРОЛЬ УКРАИНСКОГО ЯЗЫКА: штрафуй (−1.5 балла и обязательно предложи замену) за любые русизмы и кальки "
-                "(«тупик» -> «глухий кут/безвихідь», «самообман» -> «самоомана», «точка окупності» -> «точка беззбитковості», "
-                "«приймати участь/рішення» -> «брати участь/ухвалювати рішення», «на протязі» -> «протягом», «являється» -> «є», «слідуючий» -> «наступний»)."
+                "\nSTRICT LITERARY UKRAINIAN QUALITY CHECK: penalize (-1.5 and suggest clean replacement) "
+                "for any Russianisms, surzhyk, syntactic calques, or unnatural phrasing."
             )
-            if uk_media_findings:
-                uk_izyum_extra += "\nАВТО-ДЕТЕКТОР НАШЁЛ РУСИЗМЫ/КАЛЬКИ (ОБЯЗАТЕЛЬНО ОТМЕТЬ И ИСПРАВЬ): " + "; ".join(
-                    f"{f['field']}: «{f['found']}» -> «{f['suggestion']}»" for f in uk_media_findings[:6]
-                )
+        if uk_media_findings:
+            uk_izyum_extra += "\nAUTO-DETECTOR FLAGGED LANGUAGE VIOLATIONS (MUST REPORT AND FIX): " + "; ".join(
+                f"{f['field']}: {f['found']} -> {f['suggestion']}" for f in uk_media_findings[:6]
+            )
         media_parts: list[dict[str, Any]] = []
         full_media_reviewed = False
 
@@ -612,266 +613,255 @@ def review_rendered_preview(
                 full_media_reviewed = len(valid_slides) > 0
                 print(f"[critic] Attached {len(valid_slides)} slides -> 3 independent parallel reviewers", flush=True)
 
-            if not media_parts:
-                return {}
+        if not media_parts:
+            return {}
 
-            tier_label = (tier or ("T4" if is_video else "T2")).upper()
-            dur_note = f"{duration:.1f} сек" if duration > 0 else "неизвестно"
-            sub_note = subtitle_method or "неизвестно"
+        tier_label = (tier or ("T4" if is_video else "T2")).upper()
+        dur_note = f"{duration:.1f}s" if duration > 0 else "unknown"
+        sub_note = subtitle_method or "unknown"
 
-            is_t1 = (tier_label in ("T1", "T1_1"))
-            ass_issues: list[str] = []
-            if is_t1:
-                pts_dump = "\n".join(f"{i}. {p}" for i, p in enumerate(script.get("key_points") or [], start=1))
-                t1_close = str(script.get("t1_closing") or script.get("viewer_value") or "")
-                dima_prompt = f"""Ты — Дима, арт-директор и верстальщик для {brand_name}. Перед тобой 9-секундная СТАТИЧНАЯ журнальная карточка T1 с музыкой (БЕЗ озвучки и БЕЗ смены сцен — 9 секунд это НОРМА для формата T1!).
-Проверь: чистый матовый фон, шрифт Montserrat, логотип, отступы safe zones (справа/снизу), отсутствие обрезанных фраз внизу и инструментальность фоновой музыки (если есть вокал/рэп → −1.5 балла и remix_music=true).
+        is_t1 = tier_label in ("T1", "T1_1")
+        ass_issues: list[str] = []
+        if is_t1:
+            pts_dump = "\n".join(f"{i}. {p}" for i, p in enumerate(script.get("key_points") or [], start=1))
+            t1_close = str(script.get("t1_closing") or script.get("viewer_value") or "")
+            dima_prompt = f"""You are the Art Director & Layout Producer for {brand_name}. You are reviewing a PURE STATIC editorial PNG card ({tier_label}, 9:16 + 4:5 — NO rendered video and NO embedded music; creator adds native sound manually on phone).
+Check: matte obsidian canvas, typography hierarchy, brand signature, safe zones (right/bottom), zero text clipping, and organic noir photo blending if present.
 
-Пиши comment и fix_summary СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+Write `comment` and `fix_summary` STRICTLY in {report_lang}. Return ONLY valid JSON:
 {{
   "score": 8.0,
-  "comment": "1–2 конкретных предложения на русском про вёрстку, шрифт, обрезки текста, safe zones и музыку",
-  "fix_summary": "Краткий план правки в 1 строку на русском (пустая строка если всё чисто)",
+  "comment": "1-2 concrete sentences in {report_lang} about typography, layout, clipping, and safe zones",
+  "fix_summary": "1-line fix plan in {report_lang} (empty string if clean)",
   "fix_plan": {{"scene_fixes": [], "music_volume_delta": 0, "remix_music": false}}
 }}"""
-                vitya_prompt = """Ты — Витя, обычный зритель в TikTok/Reels. Перед тобой 9-секундный текстовый пост-карточка (формат «прочитал и сохранил»). Ты НЕ видишь черновики и мнения других агентов.
-Честно: захотелось ли поставить на паузу, дочитать 3 пункта и сохранить себе, или пролистал бы мимо и почему?
+            vitya_prompt = f"""You are an ordinary cold scroller in TikTok/Reels/Shorts seeing a static editorial save-card (format: pause, read, save). You do NOT see drafts or other agents.
+Be brutally honest: would you stop scrolling, read the 3 points, and save it, or swipe past and why?
 
-Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
-{
+Write STRICTLY in {report_lang}. Return ONLY valid JSON:
+{{
   "score": 7.5,
-  "comment": "1–2 живых честных предложения на русском от первого лица"
-}"""
-                izyum_prompt = f"""Ты — Изюм, строгий шеф-редактор {brand_name} (язык контента: {lang_name}). Перед тобой 9-секундная журнальная карточка T1 (НЕ видео-сценарий — НЕ сверяй её с beats!).
-Проверь ТОЛЬКО текст карточки: силу заголовка, глубину 3 пунктов (есть ли реальный смысл, а не вода), финальный вопрос, отсутствие обрывов и чистоту {lang_name} языка (падежи, тире, пробелы).{uk_izyum_extra}
+  "comment": "1-2 blunt first-person sentences in {report_lang}"
+}}"""
+            izyum_prompt = f"""You are the Senior Editorial Critic for {brand_name} (content language: {lang_name}). You are reviewing a static T1 editorial card (NOT a video script — do not check beats).
+Audit ONLY the card copy: headline tension, depth of the 3 points (real substance vs fluff), closing question, zero truncation, and spotless {lang_name} grammar/idiom.{uk_izyum_extra}
 
-ЗАГОЛОВОК: {script.get("title", "")}
-ПУНКТЫ:
+TITLE: {script.get("title", "")}
+POINTS:
 {pts_dump}
-ФИНАЛ: {t1_close}
+CLOSING: {t1_close}
 
-Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+Write STRICTLY in {report_lang}. Return ONLY valid JSON:
 {{
   "score": 7.8,
-  "comment": "1–2 конкретных предложения на русском про глубину пунктов, смысл, финал и чистоту языка"
+  "comment": "1-2 concrete sentences in {report_lang} about substance, closing line, and language purity"
 }}"""
-            elif is_video:
-                beats = list(script.get("beats") or [])
-                beats_summary = "\n".join(
-                    f"Сцена {i}: {str(b.get('visual_prompt') or '')[:110]} | Текст: {str(b.get('narration') or '')[:80]}"
-                    for i, b in enumerate(beats, start=1)
-                )
-                is_t5 = (tier_label == "T5")
-                ass_telemetry, ass_issues = _audit_ass_subtitles(ass_path, script, duration)
-                ass_line = f"\n- {ass_telemetry}" if ass_telemetry else ""
-                face_rule = (
-                    "- Это T5 (ручной Google Flow каст): крупные и средние планы лиц героев РАЗРЕШЕНЫ! НЕ штрафуй за лица — штрафуй (−1.0..1.5) ТОЛЬКО за явные AI-артефакты, перекрытие глаз/лица субтитрами, или скачки внешности/одежды. В T5 НЕ заполняй scene_fixes (оставь []), т.к. кадры снимаются вручную в Flow — просто назови номера слабых сцен в comment."
-                    if is_t5
-                    else "- Крупные/фронтальные AI-лица в T3/T4 → −1.5 балла + обязательно внеси номера сцен в fix_plan.scene_fixes (до 4 сцен)."
-                )
-                dur_rule = (
-                    "- Формат T5 (12 сцен, мини-фильм): норма хронометража 50–78 сек! НЕ штрафуй T5 за длину 55–75 сек. Штрафуй (−1.0) только если короче 40 сек или длиннее 82 сек."
-                    if is_t5
-                    else "- T3/T4 длиннее 52 сек → −1.0 балл."
-                )
-                cap_rule = (
-                    "- ЖЁСТКИЙ ПОТОЛОК: при рассинхроне субтитров с голосом (>1.5с), дыре >2.5с без субтитров во время речи, пропавшем финале субтитров или зацикленной сцене (>12с с jump-cut) → штраф −3.5, оценка НЕ ВЫШЕ 4.5! Оценка 9.0+ только без единого брака."
-                )
-                scene_fix_example = (
-                    '[]'
-                    if is_t5
-                    else '[{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural space, no visible face, 35mm film grain, vertical 9:16"}]'
-                )
-                dima_prompt = f"""Ты — Дима, строгий технический продюсер визуала, монтажа и звука для {brand_name}. Ты оцениваешь видео НЕЗАВИСИМО от других агентов. Никакой лести и мягкости!
+        elif is_video:
+            beats = list(script.get("beats") or [])
+            beats_summary = "\n".join(
+                f"Scene {i}: {str(b.get('visual_prompt') or '')[:110]} | Line: {str(b.get('narration') or '')[:80]}"
+                for i, b in enumerate(beats, start=1)
+            )
+            is_t5 = tier_label == "T5"
+            ass_telemetry, ass_issues = _audit_ass_subtitles(ass_path, script, duration)
+            ass_line = f"\n- {ass_telemetry}" if ass_telemetry else ""
+            face_rule = (
+                "- This is T5 (manual Google Flow cast): close-up/medium human faces ARE ALLOWED. Only penalize (-1.0..-1.5) for AI artifacts, subtitles covering eyes/face, or wardrobe/appearance jumps. Leave scene_fixes as [] for T5."
+                if is_t5
+                else "- Uncanny close-up/frontal AI faces in T3/T4 -> -1.5 and list scene numbers in fix_plan.scene_fixes (up to 4 scenes)."
+            )
+            dur_rule = (
+                "- T5 flagship (10-13 scenes): normal length 50-82s. Only penalize (-1.0) if under 40s or over 85s."
+                if is_t5
+                else "- T3/T4 longer than 52s -> -1.0."
+            )
+            cap_rule = (
+                "- HARD CAP: subtitle desync (>1.5s), >2.5s subtitle gap during speech, dropped ending captions, or looped jump-cut scene (>12s) -> -3.5, score MUST NOT EXCEED 4.5. Only award 9.0+ with zero technical defects."
+            )
+            scene_fix_example = (
+                "[]"
+                if is_t5
+                else '[{"scene_idx": 1, "visual_prompt": "Wide atmospheric backlit silhouette seen from behind in dark architectural space, no visible face, 35mm film grain, vertical 9:16"}]'
+            )
+            dima_prompt = f"""You are a strict Technical Producer auditing visuals, pacing, subtitles, and audio for {brand_name}. Evaluate independently with zero flattery.
 
-ТЕХНИЧЕСКИЕ ДАННЫЕ:
-- Формат: {tier_label}, Хронометраж: {dur_note}, Субтитры: {sub_note}{ass_line}
-- СЦЕНЫ ({len(beats)}):
+TECHNICAL DATA:
+- Format: {tier_label}, Duration: {dur_note}, Subtitles: {sub_note}{ass_line}
+- SCENES ({len(beats)}):
 {beats_summary}
 
-ОБЯЗАТЕЛЬНЫЙ ТЕХНИЧЕСКИЙ ЧЕК (СВЕРЬ ПО САМОМУ ВИДЕО И ЗВУКУ):
-1. Синхрон субтитров и голоса в 3 точках: начало (00:03–00:08), середина (00:20–00:35) и финал (последние 10 сек) — совпадает ли текст на экране с тем, что реально произносит голос прямо сейчас? Нет ли дыр >2.5 сек без субтитров, нечитаемого мелькания или пропавших финальных фраз?
-2. Монтажный ритм сцен: нет ли зацикленных клипов (одна сцена тянется 12–18 сек с видимым рывком-петлёй) или скомканного финала (5 сцен пролетают за 5 секунд)?
-3. Безопасные зоны и лица: не перекрывают ли субтитры глаза/лицо героя или нижнюю зону TikTok/IG (нижние 420px / правые 170px)?
-4. Звук: нет ли вокала в фоне, не глушит ли музыка голос?
+MANDATORY CHECKS ON THE ACTUAL VIDEO & AUDIO:
+1. Subtitle/voice sync at start, middle, and ending: do on-screen words match spoken audio with zero >2.5s gaps, flashes, or dropped final lines?
+2. Cut rhythm: any visibly looped clip or rushed ending?
+3. Safe zones: do captions overlap faces/eyes or platform bottom 420px / right 170px?
+4. Audio: any vocals/rap in background music, or music drowning voice?
 
-ЖЁСТКИЕ ШТРАФЫ:
+HARD PENALTIES:
 {face_rule}
 {dur_rule}
-- Рассинхрон субтитров с голосом / дыры / пропавший финал / зацикленная сцена → −3.5 балла!
-- Вокал/рэп в музыке или музыка глушит голос → −1.5 балла (remix_music=true или music_volume_delta=-2).
-- Субтитры закрывают глаза/лицо или залезают в нижние 420px / правые 170px → −1.5 балла.
+- Subtitle desync / dead gap / dropped ending / looped clip -> -3.5.
+- Vocals in music or loud music -> -1.5 (remix_music=true or music_volume_delta=-2).
+- Safe-zone overlap -> -1.5.
 {cap_rule}
 
-Пиши comment и fix_summary СТРОГО НА РУССКОМ ЯЗЫКЕ В ИНФИНИТИВНОМ/БУДУЩЕМ ВРЕМЕНИ (например: «Пересинхронизировать...», НИКОГДА «Выполнено...»!).
-Верни ТОЛЬКО валидный JSON:
+Write `comment` and `fix_summary` STRICTLY in {report_lang} using imperative/future tense (planned edits, never past tense). Return ONLY valid JSON:
 {{
   "score": 6.8,
-  "comment": "1–2 жёстких конкретных предложения на русском: синхрон субтитров, ритм сцен, номера слабых сцен, звук, safe zones",
-  "fix_summary": "Краткий план будущих правок в 1 строку на русском (пустая строка только если правок нет)",
+  "comment": "1-2 sharp sentences in {report_lang}: sync, pacing, weak scene numbers, audio, safe zones",
+  "fix_summary": "1-line planned fix summary in {report_lang} (empty string if clean)",
   "fix_plan": {{
     "scene_fixes": {scene_fix_example},
     "music_volume_delta": 0,
     "remix_music": false
   }}
 }}"""
+            vitya_prompt = f"""You are a cold ordinary scroller on TikTok/Reels/Shorts. You ONLY see the finished video + audio (no script or other opinions).
+Be brutally honest: did the first 2 seconds hook you, do subtitles match what you hear without disappearing or blocking faces, and does pacing stay gripping?
+If subtitles lag, disappear, or editing feels broken -> score 3.0-5.0. Only give 9.0+ if you would genuinely share it with a friend.
 
-                vitya_prompt = """Ты — Витя, обычный живой холодный зритель, который листает ленту TikTok/Reels. Ты НЕ видишь сценарий, промпты и мнения других экспертов — только само видео со звуком.
-Будь максимально честным и резким: зацепило ли за первые 2 секунды, не скучно ли, совпадают ли субтитры с тем, что слышишь ушами, не пропадают ли они, не мелькают ли нечитаемо, не закрывают ли лицо и не зависает/дёргается ли одна и та же картинка?
-Если субтитры отстают от голоса, пропадают, закрывают лицо или видео выглядит криво смонтированным — живой зритель мгновенно свайпает (ставь 3.0–5.0!).
-9.0+ ставь только если реально хочется переслать другу. Затянутый или скучный ролик — 5.0–7.0.
-
-Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
-{
+Write STRICTLY in {report_lang}. Return ONLY valid JSON:
+{{
   "score": 7.0,
-  "comment": "1–2 живых честных предложения на русском от первого лица (досмотрю/свайпну и почему)"
-}"""
+  "comment": "1-2 blunt first-person sentences in {report_lang} (watch/swipe and why)"
+}}"""
+            izyum_prompt = f"""You are a demanding Chief Editor & Copywriter for {brand_name} (content language: {lang_name}). Evaluate independently.
+Check BOTH the actual video AND copy:
+1. Hook tension, numerical consistency between title and script, zero fluff/cliches, spoken pacing ({dur_note}), and spotless {lang_name} purity.{uk_izyum_extra}
+2. On-screen captions: do they match spoken words all the way to the last phrase? Desync/missing ending -> -2.5 (cap 6.0).{ass_line}
 
-                izyum_prompt = f"""Ты — Изюм, въедливый шеф-редактор и копирайтер бренда {brand_name} (язык контента: {lang_name}). Ты оцениваешь ролик НЕЗАВИСИМО от других агентов.
-Проверь ПО САМОМУ ВИДЕО И ТЕКСТУ:
-1. Остроту хука, соответствие цифр в заголовке и тексте, отсутствие воды и банальностей, темп монолога ({dur_note}) и безупречную чистоту {lang_name} языка (лови любые русизмы, кальки, опечатки, суржик).{uk_izyum_extra}
-2. Экранные субтитры в самом видео: совпадают ли слова на экране с речью и доходит ли текст субтитров до самой последней фразы? Если субтитры отстают от речи, имеют провалы или финал текста вообще пропал с экрана → штраф −2.5 балла (оценка не выше 6.0)!{ass_line}
-
-ЗАГОЛОВОК: {script.get("title", "")}
-ХУК: {script.get("hook", "")}
-ТЕКСТ СЦЕН:
+TITLE: {script.get("title", "")}
+HOOK: {script.get("hook", "")}
+SCRIPT BEATS:
 {beats_summary}
 
-Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+Write STRICTLY in {report_lang}. Return ONLY valid JSON:
 {{
   "score": 7.5,
-  "comment": "1–2 конкретных предложения на русском про хук, глубину, соответствие субтитров голосу, хронометраж и чистоту языка"
+  "comment": "1-2 concrete sentences in {report_lang} on hook, substance, subtitle fidelity, pacing, and language purity"
 }}"""
-            else:
-                raw_slides = list(script.get("carousel_slides") or [])
-                total_s = len(media_paths)
-                slides_dump = json.dumps(
-                    {
-                        "slide_1_cover": {"title": script.get("title", ""), "hook": script.get("hook", "")},
-                        "middle_slides": [
-                            {"slide_no": i + 2, "headline": s.get("headline", ""), "body": s.get("body", "")}
-                            for i, s in enumerate(raw_slides)
-                        ],
-                        f"slide_{total_s}_final": {
-                            "viewer_value": script.get("viewer_value", ""),
-                            "research_basis": script.get("research_basis", ""),
-                        },
+        else:
+            raw_slides = list(script.get("carousel_slides") or [])
+            total_s = len(media_paths)
+            slides_dump = json.dumps(
+                {
+                    "slide_1_cover": {"title": script.get("title", ""), "hook": script.get("hook", "")},
+                    "middle_slides": [
+                        {"slide_no": i + 2, "headline": s.get("headline", ""), "body": s.get("body", "")}
+                        for i, s in enumerate(raw_slides)
+                    ],
+                    f"slide_{total_s}_final": {
+                        "viewer_value": script.get("viewer_value", ""),
+                        "research_basis": script.get("research_basis", ""),
                     },
-                    ensure_ascii=False,
-                )
-                dima_prompt = f"""Ты — Дима, строгий арт-директор и верстальщик для {brand_name}. Перед тобой все {total_s} слайдов карусели T2. Ты оцениваешь их НЕЗАВИСИМО от других агентов.
-Проверь каждый слайд (1..{total_s}): баланс вёрстки, читаемость логотипа, шрифт, обрезки текста, висячие переносы, контраст и safe zones Instagram/TikTok.
+                },
+                ensure_ascii=False,
+            )
+            dima_prompt = f"""You are a strict Art Director reviewing all {total_s} slides of a T2 carousel for {brand_name}. Evaluate independently.
+Check every slide (1..{total_s}): layout balance, brand mark legibility, typography, text clipping, orphan line breaks, contrast, and IG/TikTok safe zones.
 
-Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+Write STRICTLY in {report_lang}. Return ONLY valid JSON:
 {{
   "score": 7.5,
-  "comment": "1–2 конкретных предложения на русском с точными номерами слайдов, если есть косяки вёрстки/safe zones"
+  "comment": "1-2 concrete sentences in {report_lang} citing exact slide numbers for any layout/safe-zone issues"
 }}"""
+            vitya_prompt = f"""You are a cold ordinary viewer on Instagram/TikTok seeing all {total_s} slides. You do NOT see drafts or other agents.
+Be honest: would you stop on slide 1, swipe all {total_s} slides, and tap Save, or scroll past and why?
 
-                vitya_prompt = f"""Ты — Витя, обычный живой зритель в Instagram/TikTok. Перед тобой {total_s} слайдов карусели. Ты НЕ видишь черновики и мнения других агентов.
-Честно: остановишь ли скролл на обложке, пролистаешь ли все {total_s} слайдов до конца и нажмёшь ли «Сохранить», или пролистаешь мимо и почему?
-
-Пиши СТРОГО НА РУССКОМ ЯЗЫКЕ. Верни ТОЛЬКО валидный JSON:
+Write STRICTLY in {report_lang}. Return ONLY valid JSON:
 {{
   "score": 7.2,
-  "comment": "1–2 честных предложения на русском от первого лица про желание листать и сохранить"
+  "comment": "1-2 honest first-person sentences in {report_lang}"
 }}"""
+            izyum_prompt = f"""You are a ruthless Chief Editor for {brand_name} (content language: {lang_name}). Audit all {total_s} slides independently.
+Check every slide for fluff, cliches, typos, language purity violations, punctuation, and insight density.{uk_izyum_extra}
 
-                izyum_prompt = f"""Ты — Изюм, жёсткий шеф-редактор {brand_name} (язык контента: {lang_name}). Ты оцениваешь все {total_s} слайдов НЕЗАВИСИМО от других агентов.
-Проверь каждый слайд на воду, банальности, опечатки, суржик/русизмы, пропущенные тире и плотность пользы.{uk_izyum_extra}
-
-ДАННЫЕ СЛАЙДОВ:
+SLIDE DATA:
 {slides_dump}
 
-Поля comment и fix_summary пиши СТРОГО НА РУССКОМ. Тексты в slide_fixes (headline, body) — СТРОГО на литературном {lang_name}.
-Для slide_no=1: headline=title, body=hook. Для slide_no={total_s}: headline=viewer_value, body=research_basis.
-Верни ТОЛЬКО валидный JSON:
+Write `comment` and `fix_summary` STRICTLY in {report_lang}. Write `slide_fixes` (`headline`, `body`) STRICTLY in literary {lang_name}.
+For slide_no=1: headline=title, body=hook. For slide_no={total_s}: headline=viewer_value, body=research_basis.
+Return ONLY valid JSON:
 {{
   "score": 7.4,
-  "comment": "1–2 конкретных предложения на русском про текст, воду, опечатки и номера слайдов для усиления",
-  "fix_summary": "Краткий план текстовых правок в 1 строку на русском (пустая строка если всё чисто)",
+  "comment": "1-2 concrete sentences in {report_lang} on copy, fluff, typos, and weak slide numbers",
+  "fix_summary": "1-line text fix plan in {report_lang} (empty string if clean)",
   "slide_fixes": [
-    {{"slide_no": 3, "headline": "Короткий сильный заголовок на {lang_name}", "body": "Плотный конкретный текст на {lang_name}"}}
+    {{"slide_no": 3, "headline": "Punchy headline in {lang_name}", "body": "Dense concrete text in {lang_name}"}}
   ]
 }}"""
 
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                f_dima = pool.submit(_call_single_reviewer, api_key, media_parts, dima_prompt, "dima")
-                f_vitya = pool.submit(_call_single_reviewer, api_key, media_parts, vitya_prompt, "vitya")
-                f_izyum = pool.submit(_call_single_reviewer, api_key, media_parts, izyum_prompt, "izyum")
-                res_dima = f_dima.result()
-                res_vitya = f_vitya.result()
-                res_izyum = f_izyum.result()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_dima = pool.submit(_call_single_reviewer, api_key, media_parts, dima_prompt, "dima")
+            f_vitya = pool.submit(_call_single_reviewer, api_key, media_parts, vitya_prompt, "vitya")
+            f_izyum = pool.submit(_call_single_reviewer, api_key, media_parts, izyum_prompt, "izyum")
+            res_dima = f_dima.result()
+            res_vitya = f_vitya.result()
+            res_izyum = f_izyum.result()
 
-            scores: list[float] = []
-            for r in (res_dima, res_vitya, res_izyum):
-                try:
-                    if r.get("score") is not None:
-                        scores.append(float(r["score"]))
-                except Exception:
-                    pass
-            if not scores:
-                return {}
+        scores: list[float] = []
+        for r in (res_dima, res_vitya, res_izyum):
+            try:
+                if r.get("score") is not None:
+                    scores.append(float(r["score"]))
+            except Exception:
+                pass
+        if not scores:
+            return {}
 
-            # Hard programmatic cap if objective .ASS audit detected critical subtitle desync/dropout
-            if is_video and not is_t1 and ass_issues:
-                d_val = res_dima.get("score")
-                if d_val is not None:
-                    res_dima["score"] = min(float(d_val), 4.0)
-                issue_str = "; ".join(ass_issues)
-                d_comm = str(res_dima.get("comment") or "").strip()
-                if "дыра" not in d_comm.lower() and "рассинхрон" not in d_comm.lower():
-                    res_dima["comment"] = f"Критический брак субтитров ({issue_str}). {d_comm}".strip()
-                scores = [
-                    float(r["score"])
-                    for r in (res_dima, res_vitya, res_izyum)
-                    if r.get("score") is not None
-                ]
-                avg_score = min(5.0, round(sum(scores) / len(scores), 1))
-            else:
-                avg_score = round(sum(scores) / len(scores), 1)
-            fallback_plan: dict[str, Any] = {}
-            if is_video and isinstance(res_dima.get("fix_plan"), dict):
-                fallback_plan = res_dima["fix_plan"]
-            elif not is_video:
-                s_fixes = list(res_izyum.get("slide_fixes") or [])
-                if s_fixes:
-                    fallback_plan = {"slide_fixes": s_fixes}
+        if is_video and not is_t1 and ass_issues:
+            d_val = res_dima.get("score")
+            if d_val is not None:
+                res_dima["score"] = min(float(d_val), 4.0)
+            issue_str = "; ".join(ass_issues)
+            d_comm = str(res_dima.get("comment") or "").strip()
+            res_dima["comment"] = f"{t('cr_ass_crit', issues=issue_str)} {d_comm}".strip()
+            scores = [float(r["score"]) for r in (res_dima, res_vitya, res_izyum) if r.get("score") is not None]
+            avg_score = min(5.0, round(sum(scores) / len(scores), 1))
+        else:
+            avg_score = round(sum(scores) / len(scores), 1)
+        fallback_plan: dict[str, Any] = {}
+        if is_video and isinstance(res_dima.get("fix_plan"), dict):
+            fallback_plan = res_dima["fix_plan"]
+        elif not is_video:
+            s_fixes = list(res_izyum.get("slide_fixes") or [])
+            if s_fixes:
+                fallback_plan = {"slide_fixes": s_fixes}
 
-            fallback_summary = str(
-                (res_dima.get("fix_summary") if is_video else res_izyum.get("fix_summary")) or ""
-            ).strip()
+        fallback_summary = str(
+            (res_dima.get("fix_summary") if is_video else res_izyum.get("fix_summary")) or ""
+        ).strip()
 
-            min_score = min(scores)
-            fix_plan, fix_summary = _synthesize_repair_plan(
-                api_key=api_key,
-                tier_label=tier_label,
-                lang_name=lang_name,
-                script=script,
-                res_dima=res_dima,
-                res_vitya=res_vitya,
-                res_izyum=res_izyum,
-                is_video=is_video,
-                is_t1=is_t1,
-                fallback_plan=fallback_plan,
-                fallback_summary=fallback_summary,
-                min_score=min_score,
-            )
+        min_score = min(scores)
+        fix_plan, fix_summary = _synthesize_repair_plan(
+            api_key=api_key,
+            tier_label=tier_label,
+            lang_name=lang_name,
+            report_lang=report_lang,
+            script=script,
+            res_dima=res_dima,
+            res_vitya=res_vitya,
+            res_izyum=res_izyum,
+            is_video=is_video,
+            is_t1=is_t1,
+            fallback_plan=fallback_plan,
+            fallback_summary=fallback_summary,
+            min_score=min_score,
+        )
 
-            return {
-                "score": avg_score,
-                "independent_agents": True,
-                "dima_score": round(float(res_dima["score"]), 1) if res_dima.get("score") is not None else None,
-                "vitya_score": round(float(res_vitya["score"]), 1) if res_vitya.get("score") is not None else None,
-                "izyum_score": round(float(res_izyum["score"]), 1) if res_izyum.get("score") is not None else None,
-                "dima": str(res_dima.get("comment") or "").strip(),
-                "vitya": str(res_vitya.get("comment") or "").strip(),
-                "izyum": str(res_izyum.get("comment") or "").strip(),
-                "fix_summary": fix_summary,
-                "fix_plan": fix_plan,
-                "full_media_reviewed": full_media_reviewed,
-                "slides_reviewed": len(media_paths) if not is_video else 0,
-            }
+        return {
+            "score": avg_score,
+            "independent_agents": True,
+            "dima_score": round(float(res_dima["score"]), 1) if res_dima.get("score") is not None else None,
+            "vitya_score": round(float(res_vitya["score"]), 1) if res_vitya.get("score") is not None else None,
+            "izyum_score": round(float(res_izyum["score"]), 1) if res_izyum.get("score") is not None else None,
+            "dima": str(res_dima.get("comment") or "").strip(),
+            "vitya": str(res_vitya.get("comment") or "").strip(),
+            "izyum": str(res_izyum.get("comment") or "").strip(),
+            "fix_summary": fix_summary,
+            "fix_plan": fix_plan,
+            "full_media_reviewed": full_media_reviewed,
+            "slides_reviewed": len(media_paths) if not is_video else 0,
+        }
     except Exception as exc:
         print(f"[critic] review_rendered_preview failed: {exc}", flush=True)
     finally:
@@ -884,6 +874,7 @@ def _synthesize_repair_plan(
     api_key: str,
     tier_label: str,
     lang_name: str,
+    report_lang: str,
     script: dict[str, Any],
     res_dima: dict[str, Any],
     res_vitya: dict[str, Any],
@@ -894,14 +885,13 @@ def _synthesize_repair_plan(
     fallback_summary: str,
     min_score: float,
 ) -> tuple[dict[str, Any], str]:
-    """Synthesizes a surgical, strictly grounded fix_plan directly from the verbatim remarks of Dima, Vitya, and Izyum."""
-    # If every agent scored >= 8.8 and no fallback plan exists, don't invent fake edits.
+    """Synthesizes a surgical, strictly grounded fix_plan directly from the 3 independent reviews."""
     if min_score >= 8.8 and not fallback_plan:
         return {}, ""
 
-    dima_txt = f"Дима ({res_dima.get('score', '—')}/10): {res_dima.get('comment', '')}"
-    vitya_txt = f"Витя ({res_vitya.get('score', '—')}/10): {res_vitya.get('comment', '')}"
-    izyum_txt = f"Изюм ({res_izyum.get('score', '—')}/10): {res_izyum.get('comment', '')}"
+    dima_txt = f"Producer ({res_dima.get('score', '-')}/10): {res_dima.get('comment', '')}"
+    vitya_txt = f"Viewer ({res_vitya.get('score', '-')}/10): {res_vitya.get('comment', '')}"
+    izyum_txt = f"Critic ({res_izyum.get('score', '-')}/10): {res_izyum.get('comment', '')}"
     critique_block = f"{dima_txt}\n{vitya_txt}\n{izyum_txt}"
 
     if is_t1:
@@ -913,14 +903,14 @@ def _synthesize_repair_plan(
             },
             ensure_ascii=False,
         )
-        schema_block = f"""Верни ТОЛЬКО валидный JSON:
+        schema_block = f"""Return ONLY valid JSON:
 {{
-  "fix_summary": "1–2 коротких предложения на русском: ЧТО ИМЕННО изменится на основе замечаний (пустая строка если реальных проблем нет)",
+  "fix_summary": "1-2 short sentences in {report_lang}: what exact changes will be applied (empty string if no real issues)",
   "fix_plan": {{
     "t1_fixes": {{
-      "title": "Новый заголовок на {lang_name} или пустая строка если менять не нужно",
-      "key_points": ["Оставь пустым списком [] если пункты менять не нужно; иначе ровно 3 обновлённых пункта на {lang_name} с **выделением**"],
-      "t1_closing": "Новый финал на {lang_name} или пустая строка если менять не нужно"
+      "title": "New headline in {lang_name} or empty string if unchanged",
+      "key_points": ["Leave [] if unchanged; otherwise exactly 3 updated points in {lang_name} with **bold** highlight"],
+      "t1_closing": "New closing line in {lang_name} or empty string if unchanged"
     }},
     "music_volume_delta": 0,
     "remix_music": false
@@ -943,12 +933,12 @@ def _synthesize_repair_plan(
             },
             ensure_ascii=False,
         )
-        schema_block = f"""Верни ТОЛЬКО валидный JSON:
+        schema_block = f"""Return ONLY valid JSON:
 {{
-  "fix_summary": "1–2 коротких предложения на русском: какие именно слайды и почему будут поправлены (пустая строка если реальных проблем нет)",
+  "fix_summary": "1-2 short sentences in {report_lang}: which exact slides will be updated and why (empty string if clean)",
   "fix_plan": {{
     "slide_fixes": [
-      {{"slide_no": 1, "headline": "Новый заголовок на {lang_name}", "body": "Новый плотный текст на {lang_name}", "reason": "Кратко на русском какая именно претензия агента закрыта"}}
+      {{"slide_no": 1, "headline": "Updated headline in {lang_name}", "body": "Updated dense copy in {lang_name}", "reason": "Brief reason in {report_lang}"}}
     ]
   }}
 }}"""
@@ -970,39 +960,39 @@ def _synthesize_repair_plan(
             },
             ensure_ascii=False,
         )
-        schema_block = f"""Верни ТОЛЬКО валидный JSON:
+        schema_block = f"""Return ONLY valid JSON:
 {{
-  "fix_summary": "1–2 конкретных предложения на русском: какие именно сцены/биты/голос/музыка будут исправлены (пустая строка если реальных проблем нет)",
+  "fix_summary": "1-2 concrete sentences in {report_lang}: which exact scenes/beats/voice/music will be fixed (empty string if clean)",
   "fix_plan": {{
     "scene_fixes": [
-      {{"scene_idx": 1, "visual_prompt": "Detailed English visual prompt fixing ONLY the criticized frame (brighter/dynamic framing, NO frontal AI face, NO clocks/text, vertical 9:16)", "reason": "Кратко на русском"}}
+      {{"scene_idx": 1, "visual_prompt": "Detailed English visual prompt fixing ONLY the criticized frame (no frontal AI face, no clocks/text, vertical 9:16)", "reason": "Brief reason in {report_lang}"}}
     ],
     "beat_fixes": [
-      {{"scene_idx": 1, "narration": "Точечно исправленный текст ТОЛЬКО этого бита на чистом литературном {lang_name}", "reason": "Кратко на русском"}}
+      {{"scene_idx": 1, "narration": "Surgically fixed narration for ONLY this beat in literary {lang_name}", "reason": "Brief reason in {report_lang}"}}
     ],
-    "title_fix": "Исправленный заголовок на {lang_name} ТОЛЬКО если в заголовке есть ошибка/русизм/несоответствие, иначе пустая строка",
-    "voice_style": "English TTS delivery style ONLY if agents criticized slow/pompous/monotone voice (e.g. 'brisk, grounded, conversational editorial cadence, zero theatrical pathos'), else empty string",
+    "title_fix": "Fixed title in {lang_name} ONLY if title has an error/mismatch, else empty string",
+    "voice_style": "English TTS delivery style ONLY if agents criticized slow/monotone voice, else empty string",
     "music_volume_delta": 0,
     "remix_music": false
   }}
 }}"""
 
-    prompt = f"""Ты — Главный продюсер точечного ремонта MediaLoop OS ({tier_label}).
-Твоя задача — перевести ТОЛЬКО реальные замечания трёх независимых агентов в хирургически точный план правок.
+    prompt = f"""You are the Lead Repair Producer for MediaLoop OS ({tier_label}).
+Translate ONLY the real objections raised by the three independent reviewers into a surgical fix plan.
 
-ЗАМЕЧАНИЯ АГЕНТОВ (единственный источник правды):
+REVIEWER REMARKS (sole source of truth):
 {critique_block}
 
-ТЕКУЩИЙ КОНТЕНТ:
+CURRENT CONTENT:
 {content_dump}
 
-ЖЁСТКИЕ ПРАВИЛА ХИРУРГИЧЕСКОЙ ПРАВКИ:
-1. Исправляй ТОЛЬКО то, на что прямо указали Дима, Витя или Изюм. ЗАПРЕЩЕНО придумывать лишние правки или переписывать удачные сцены/биты/слайды.
-2. Для T3/T4: если агенты ругают первые секунды / скучный пустой кадр / AI-лицо → добавь в `scene_fixes` ТОЛЬКО эти номера сцен (макс 4 сцены) с сильным новым `visual_prompt` на английском. Для T5 (ручные кадры Google Flow): ВСЕГДА оставляй `scene_fixes: []` (движок не перегенерирует Flow-кадры через FLUX!).
-2б. Поле `fix_summary` пиши СТРОГО НА РУССКОМ ЯЗЫКЕ В ИНФИНИТИВНОМ/БУДУЩЕМ ВРЕМЕНИ («Переозвучить...», «Убавить музыку...»), НИКОГДА в прошедшем времени («Виконано...») и НИКОГДА на украинском!
-3. Если агенты ругают русизм/опечатку, слабый хук, воду, затянутость или отсутствие обещанной конкретной фразы → добавь в `beat_fixes` ТОЛЬКО те 1–3 бита, которые нужно подправить (остальные биты не включай — они останутся нетронутыми).
-4. Если Витя или Дима прямо ругают пафосную/нудную/тянучую озвучку → заполни `voice_style` короткой чёткой английской инструкцией для живой, энергичной, не-пафосной подачи. Если голос не ругали — оставь `voice_style` пустым `""`.
-5. Если все три агента довольны и реальных проблем нет — верни пустые списки и пустой `fix_summary`.
+SURGICAL REPAIR RULES:
+1. Fix ONLY what the Producer, Viewer, or Critic explicitly flagged. NEVER invent extra edits.
+2. For T3/T4: if reviewers criticize a frame or AI face -> add ONLY those scene numbers (max 4) to `scene_fixes` with a strong English `visual_prompt`. For T5 (manual Google Flow): ALWAYS leave `scene_fixes: []`.
+3. Write `fix_summary` STRICTLY in {report_lang} in imperative/future tense (planned edits, never past tense).
+4. If reviewers flag language/typo/hook/fluff issues -> add ONLY the 1-3 affected beats to `beat_fixes`.
+5. If reviewers criticize slow/monotone narration -> populate `voice_style` with a crisp English delivery instruction; otherwise leave empty.
+6. If all reviewers are satisfied -> return empty lists and empty `fix_summary`.
 
 {schema_block}"""
 

@@ -817,6 +817,10 @@ def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
             "raw": clean,
         }
 
+    from core.i18n import get_all_locale_list
+    pillar_toks = get_all_locale_list("passport_pillars") or ["content pillars"]
+    research_toks = get_all_locale_list("passport_research") or ["source", "news"]
+    cast_toks = get_all_locale_list("passport_cast") or ["recurring cinema cast", "cinema cast", "recurring cast"]
     current_list_key: str | None = None
     for raw_line in (raw_text or "").splitlines():
         line = raw_line.strip()
@@ -825,16 +829,16 @@ def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
         low = line.lower()
         is_bullet = bool(re.match(r"^[-•*]\s+", line))
         is_heading_like = (not is_bullet) and (line.startswith("#") or bool(re.match(r"^\d+\.\s+", line)) or len(line) <= 110)
-        if is_heading_like and ("content pillars" in low or "рубрики" in low):
+        if is_heading_like and any(tok in low for tok in pillar_toks):
             current_list_key = "content_pillars"
             continue
-        if is_heading_like and ("research" in low and ("source" in low or "news" in low or "источник" in low)):
+        if is_heading_like and ("research" in low and any(tok in low for tok in research_toks)):
             current_list_key = "research_sources"
             continue
-        if is_heading_like and any(tok in low for tok in ("recurring cinema cast", "cinema cast", "recurring cast", "постоянный каст", "персонажи t5")):
+        if is_heading_like and any(tok in low for tok in cast_toks):
             current_list_key = "cast"
             continue
-        if line.startswith("#") or re.match(r"^\d+\.\s+[A-ZА-Я]", line):
+        if line.startswith("#") or re.match(r"^\d+\.\s+\w", line):
             current_list_key = None
             continue
         if current_list_key and re.match(r"^[-•*]\s+", line):

@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import get_all_locale_list, t
 import zipfile
 
 from core.gdrive import (
@@ -176,7 +177,7 @@ def _fix_mojibake(text: str) -> str:
 
 def _normalize_title(raw: str) -> str:
     cleaned = re.sub(r"[#@]\S+", "", str(raw or "").lower())
-    cleaned = re.sub(r"[^a-zа-яіїєґ0-9]+", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[^\w]+|_", " ", cleaned, flags=re.UNICODE)
     return cleaned.strip()
 
 
@@ -190,12 +191,16 @@ def _parse_number(raw: Any) -> float:
         return 0.0
     mult = 1.0
     low = s.lower()
-    if low.endswith("k") or low.endswith("тис.") or low.endswith("тыс.") or low.endswith("тис") or low.endswith("тыс"):
+    k_sufs = sorted(get_all_locale_list("num_k_suffixes") or ["k"], key=len, reverse=True)
+    m_sufs = sorted(get_all_locale_list("num_m_suffixes") or ["m"], key=len, reverse=True)
+    k_hit = next((sf for sf in k_sufs if low.endswith(sf)), "")
+    m_hit = next((sf for sf in m_sufs if low.endswith(sf)), "")
+    if k_hit:
         mult = 1000.0
-        s = re.sub(r"(k|тис\.?|тыс\.?)$", "", low)
-    elif low.endswith("m") or low.endswith("млн") or low.endswith("млн."):
+        s = low[:-len(k_hit)]
+    elif m_hit:
         mult = 1_000_000.0
-        s = re.sub(r"(m|млн\.?)$", "", low)
+        s = low[:-len(m_hit)]
     s = s.replace(",", ".")
     m = re.search(r"-?\d+(?:\.\d+)?", s)
     return float(m.group(0)) * mult if m else 0.0
@@ -217,10 +222,13 @@ def _parse_duration_sec(raw: Any) -> float:
             return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
     total = 0.0
     matched = False
+    h_pat = "|".join(re.escape(u) for u in (get_all_locale_list("dur_h_units") or ["h", "hr"]))
+    m_pat = "|".join(re.escape(u) for u in (get_all_locale_list("dur_m_units") or ["m", "min"]))
+    s_pat = "|".join(re.escape(u) for u in (get_all_locale_list("dur_s_units") or ["s", "sec"]))
     for pat, factor in (
-        (r"(\d+(?:[.,]\d+)?)\s*(?:h|hr|год|ч)", 3600.0),
-        (r"(\d+(?:[.,]\d+)?)\s*(?:m|min|хв|мин)", 60.0),
-        (r"(\d+(?:[.,]\d+)?)\s*(?:s|sec|с|сек)", 1.0),
+        (rf"(\d+(?:[.,]\d+)?)\s*(?:{h_pat})", 3600.0),
+        (rf"(\d+(?:[.,]\d+)?)\s*(?:{m_pat})", 60.0),
+        (rf"(\d+(?:[.,]\d+)?)\s*(?:{s_pat})", 1.0),
     ):
         m = re.search(pat, s)
         if m:
@@ -415,27 +423,25 @@ def parse_tiktok_csv_text(
     # 7. Content.csv / Per-video export
     results: list[dict[str, Any]] = []
     for row in rows:
-        title = str(
-            _pick_col(row, "video title", "title", "caption", "description", "назва", "название", "опис", "описание") or ""
-        ).strip()
-        url = str(_pick_col(row, "video link", "link", "url", "посилання", "ссылка") or "").strip()
+        title = str(_pick_col(row, *get_all_locale_list("csv_cols", "title")) or "").strip()
+        url = str(_pick_col(row, *get_all_locale_list("csv_cols", "url")) or "").strip()
         vid_raw = str(_pick_col(row, "video id", "video_id", "post id") or "").strip()
         if not vid_raw and url:
             m = re.search(r"/video/(\d+)", url)
             if m:
                 vid_raw = m.group(1)
 
-        views = int(_parse_number(_pick_col(row, "total views", "video views", "views", "перегляди", "просмотры")))
-        likes = int(_parse_number(_pick_col(row, "total likes", "likes", "лайки", "вподобання")))
-        comments = int(_parse_number(_pick_col(row, "total comments", "comments", "коментарі", "комментарии")))
-        shares = int(_parse_number(_pick_col(row, "total shares", "shares", "поширення", "репосты", "поделились")))
-        saves = int(_parse_number(_pick_col(row, "favorites", "saves", "bookmarks", "збереження", "сохранения", "избранное")))
-        reach = int(_parse_number(_pick_col(row, "reached audience", "reach", "охоплення", "охват")))
-        avg_watch = _parse_duration_sec(_pick_col(row, "average watch time", "avg watch time", "середній час", "среднее время"))
-        total_watch = _parse_duration_sec(_pick_col(row, "total play time", "total watch time", "загальний час", "общее время"))
-        full_watch = _parse_number(_pick_col(row, "watched full video", "full video", "повний перегляд", "досмотр", "досмотрели"))
-        duration_sec = int(_parse_duration_sec(_pick_col(row, "duration", "тривалість", "длительность")))
-        pub_raw = str(_pick_col(row, "post time", "date", "published", "дата") or "").strip() or None
+        views = int(_parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "views"))))
+        likes = int(_parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "likes"))))
+        comments = int(_parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "comments"))))
+        shares = int(_parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "shares"))))
+        saves = int(_parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "saves"))))
+        reach = int(_parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "reach"))))
+        avg_watch = _parse_duration_sec(_pick_col(row, *get_all_locale_list("csv_cols", "avg_watch")))
+        total_watch = _parse_duration_sec(_pick_col(row, *get_all_locale_list("csv_cols", "total_watch")))
+        full_watch = _parse_number(_pick_col(row, *get_all_locale_list("csv_cols", "full_watch")))
+        duration_sec = int(_parse_duration_sec(_pick_col(row, *get_all_locale_list("csv_cols", "duration"))))
+        pub_raw = str(_pick_col(row, *get_all_locale_list("csv_cols", "date")) or "").strip() or None
 
         if not title and not vid_raw and views == 0:
             continue
@@ -537,7 +543,7 @@ def format_audience_brief(audience: dict[str, Any]) -> str:
         f_pct = g.get("Female") or g.get("female") or 0
         m_pct = g.get("Male") or g.get("male") or 0
         if f_pct or m_pct:
-            bits.append(f"{f_pct:.0f}% Ж / {m_pct:.0f}% М")
+            bits.append(t("aud_brief_gender", f=f_pct, m=m_pct))
     terr = audience.get("top_territories") or []
     if terr:
         real_terr = [t for t in terr if str(t.get("code", "")).lower() != "others"] or terr
@@ -546,7 +552,7 @@ def format_audience_brief(audience: dict[str, Any]) -> str:
     peaks = audience.get("peak_hours") or []
     if peaks:
         top_h = ", ".join(f"{int(p['hour']):02d}:00" for p in peaks[:3])
-        bits.append(f"⏰ Пик: {top_h}")
+        bits.append(t("aud_brief_peak", hours=top_h))
     return " | ".join(bits)
 
 

@@ -3,7 +3,7 @@ language: en
 timezone: Europe/Kyiv
 morning_brief_time: "07:00"
 
-# Runtime publish modes are managed live in Cloudflare D1 via Telegram (⚙️ Система -> 📡 Режим публикаций).
+# Runtime publish modes are managed live in Cloudflare D1 via Telegram (System -> Publish Modes).
 channels:
   telegram:
     enabled: true

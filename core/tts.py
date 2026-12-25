@@ -90,14 +90,8 @@ VOICE_ALIASES: dict[str, str] = {
     "gacrux": "Gacrux",
     "despina": "Despina",
     "charon": "Charon",
-    "мужчина": "Algenib",
-    "мужской": "Algenib",
-    "чоловік": "Algenib",
     "male": "Algenib",
     "man": "Algenib",
-    "женщина": "Kore",
-    "женский": "Kore",
-    "жінка": "Kore",
     "female": "Kore",
     "woman": "Kore",
 }
@@ -113,7 +107,8 @@ def normalize_voice_name(raw: str, fallback: str = "Algenib") -> str:
     cleaned = (raw or "").strip()
     if not cleaned:
         return fallback
-    alias = VOICE_ALIASES.get(cleaned.lower())
+    from core.i18n import get_all_locale_map
+    alias = VOICE_ALIASES.get(cleaned.lower()) or get_all_locale_map("voice_aliases").get(cleaned.lower())
     if alias:
         return alias
     for known in CINEMA_VOICES:

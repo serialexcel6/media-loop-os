@@ -19,76 +19,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import lang_label as _i18n_lang_label, t as _i18n_t
 
 from core.analytics import parse_iso8601_duration
 from core.gdrive import ensure_project_tree, get_google_access_token, upsert_file_in_folder
 from core.telegram_handoff import send_alert
 
 
-UI_STRINGS: dict[str, dict[str, str]] = {
-    "en": {
-        "lang_label": "English",
-        "no_comps": "No competitors tracked yet for {brand}. Tap «Discover Competitors» inside 🕵️ Competitors.",
-        "scan_title": "✅ Competitor analysis ready ({brand})",
-        "scan_stats": "Channels checked: {ch} | Breakthrough videos found: {cnt}",
-        "scan_top_hdr": "🔥 Top 3 hits (how many times above the channel's usual views):",
-        "scan_item": "{i}. {score}× above normal ({views} instead of usual {med}) — {handle}\n   «{title}»",
-        "scan_why": "   💡 Why it worked: {hook}",
-        "scan_footer": "🧠 Saved to system memory & Google Drive — AI will automatically reuse these winning hook mechanics in «📡 Daily Signals» and «🎬 New Post».",
-        "btn_signals": "📡 Generate 3 topics from these hits",
-        "btn_manage": "📋 Manage competitor list",
-        "disc_title": "🔎 Found strong competitors for {brand} (query: {query}):",
-        "disc_hint": "Tap any channel below to add it to your tracking list:",
-        "disc_subs": "subs",
-        "disc_add_btn": "➕ Add {handle} ({subs} subs)",
-        "disc_none": "No YouTube channels found for query: {query}",
-        "disc_no_handles": "Found channels for «{query}», but none had public @handles.",
-    },
-    "uk": {
-        "lang_label": "Ukrainian",
-        "no_comps": "Для {brand} ще немає конкурентів. Натисни «🔎 Знайти ще» в розділі 🕵️ Конкуренти.",
-        "scan_title": "✅ Аналіз конкурентів готовий ({brand})",
-        "scan_stats": "Перевірено каналів: {ch} | Знайдено роликів, що вистрілили: {cnt}",
-        "scan_top_hdr": "🔥 Топ-3 хіти (у скільки разів ролик набрав більше норми свого каналу):",
-        "scan_item": "{i}. У {score}× більше норми ({views} замість звичайних {med}) — {handle}\n   «{title}»",
-        "scan_why": "   💡 Чому спрацювало: {hook}",
-        "scan_footer": "🧠 Розбори збережено в пам'ять системи та на Google Диск — бот автоматично використає ці прийоми у «📡 Теми дня» та «🎬 Новий ролик».",
-        "btn_signals": "📡 Зробити 3 теми на основі цих хітів",
-        "btn_manage": "📋 Керувати списком конкурентів",
-        "disc_title": "🔎 Знайдено конкурентів для {brand} (запит: {query}):",
-        "disc_hint": "Натисни на потрібний канал, щоб додати його у свій список:",
-        "disc_subs": "підп.",
-        "disc_add_btn": "➕ Додати {handle} ({subs} підп.)",
-        "disc_none": "За запитом «{query}» YouTube-каналів не знайдено.",
-        "disc_no_handles": "Знайдено канали за «{query}», але без публічних @handle.",
-    },
-    "ru": {
-        "lang_label": "Russian",
-        "no_comps": "Для {brand} пока нет конкурентов. Нажми «🔎 Найти ещё» в разделе 🕵️ Конкуренты.",
-        "scan_title": "✅ Анализ конкурентов готов ({brand})",
-        "scan_stats": "Проверено каналов: {ch} | Найдено выстреливших роликов: {cnt}",
-        "scan_top_hdr": "🔥 Топ-3 хита (во сколько раз ролик набрал больше обычного для своего канала):",
-        "scan_item": "{i}. В {score}× больше обычного ({views} вместо обычных {med}) — {handle}\n   «{title}»",
-        "scan_why": "   💡 Почему сработало: {hook}",
-        "scan_footer": "🧠 Разборы сохранены в память системы и на Google Диск — бот автоматически использует эти приёмы в «📡 Темы дня» и «🎬 Новый ролик».",
-        "btn_signals": "📡 Сделать 3 темы на основе этих хитов",
-        "btn_manage": "📋 Управлять списком конкурентов",
-        "disc_title": "🔎 Найдены конкуренты для {brand} (запрос: {query}):",
-        "disc_hint": "Нажми на нужный канал ниже, чтобы добавить его в отслеживание:",
-        "disc_subs": "подп.",
-        "disc_add_btn": "➕ Добавить {handle} ({subs} подп.)",
-        "disc_none": "По запросу «{query}» YouTube-каналов не найдено.",
-        "disc_no_handles": "Найдены каналы по «{query}», но у них нет публичных @handle.",
-    },
-}
+def _ui(lang: str) -> dict[str, str]:
+    keys = (
+        "no_comps", "scan_title", "scan_stats", "scan_top_hdr", "scan_item",
+        "scan_why", "scan_footer", "btn_signals", "btn_manage", "disc_title",
+        "disc_hint", "disc_subs", "disc_add_btn", "disc_none", "disc_no_handles",
+    )
+    out = {k: _i18n_t(f"comp_{k}", lang=lang) for k in keys}
+    out["lang_label"] = _i18n_lang_label(lang)
+    return out
 
 
 def _fmt_num(n: int) -> str:
     return f"{int(n or 0):,}".replace(",", " ")
 
 
-def _ui(lang: str) -> dict[str, str]:
-    return UI_STRINGS.get(str(lang or "en").lower(), UI_STRINGS["en"])
 
 
 def _send_tg_message(tg_token: str, tg_chat: str, text: str, keyboard: list[list[dict[str, str]]] | None = None) -> None:

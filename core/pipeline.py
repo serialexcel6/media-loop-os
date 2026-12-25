@@ -17,6 +17,7 @@ import sys
 import urllib.error
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import t
 from typing import Any
 import wave
 
@@ -176,54 +177,35 @@ def _register_job_in_worker(
 
 def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
     script = {
-        "title": "Чому мозок уникає важливих рішень",
-        "pitch_summary": "Розбираємо, чому мозок сприймає велику задачу як загрозу та блокує старт.",
-        "viewer_value": "Правило 2 хвилин, яке миттєво знімає внутрішній опір перед складною справою.",
-        "research_basis": "Ефект амігдали та когнітивного перевантаження: невизначена задача запускає реакцію уникнення.",
+        "title": "Why the brain avoids big decisions",
+        "pitch_summary": "Why ambiguous tasks trigger avoidance and how to unlock momentum.",
+        "viewer_value": "The 2-minute entry rule that removes internal resistance immediately.",
+        "research_basis": "Cognitive load and threat response under high task ambiguity.",
         "key_points": [
-            "Мозок плутає складну задачу з фізичною загрозою",
-            "Невизначеність спалює більше енергії, ніж сама дія",
-            "Перфекціонізм — це прихований страх оцінки",
-            "Зменш перший крок до 2 хвилин без зобов'язань",
-            "Дія знижує тривогу швидше за будь-які роздуми",
+            "The brain treats ambiguous scope like a **physical threat**",
+            "Uncertainty burns more energy than **taking action**",
+            "Shrink the first step to **two minutes** with zero commitment",
         ],
+        "t1_closing": "Action lowers tension faster than **endless planning**. What will you start today?",
         "carousel_slides": [
-            {"headline": "Пастка невизначеності", "body": "Коли задача звучить занадто масштабно, префронтальна кора не бачить маршруту і вмикає прокрастинацію."},
-            {"headline": "Біологічний опір", "body": "Амігдала реагує на ризик невдачі так само, як на небезпеку — тому хочеться відкрити соцмережі."},
-            {"headline": "Ілюзія готовності", "body": "Мотивація майже ніколи не приходить до старту. Вона з'являється через 3-5 хвилин після початку дії."},
-            {"headline": "Правило двох хвилин", "body": "Звузь старт до дії на 120 секунд: відкрити документ, написати 1 рядок, зробити 1 дзвінок."},
-            {"headline": "Ефект Зейгарнік", "body": "Щойно задача розпочата, мозок сам прагне її завершити — опір падає в рази."},
+            {"headline": "The ambiguity trap", "body": "When a task sounds too vague, your brain sees **no clear path** and stalls."},
+            {"headline": "The readiness myth", "body": "Motivation rarely arrives first — it appears **3 minutes after** you begin."},
+            {"headline": "The 2-minute rule", "body": "Shrink the start to **120 seconds**: open the file, write one line, send one message."},
         ],
-        "hook": "Твій мозок не лінується — він економить енергію.",
+        "hook": "Your brain is not lazy — it is conserving energy.",
         "beats": [
-            {
-                "on_screen_text": "Твій мозок не лінується — він економить енергію.",
-                "narration": "Твій мозок не лінується, він просто економить енергію.",
-                "visual_prompt": "Minimalist dark moody desk with single warm desk lamp illuminating an untouched notebook at night",
-            },
-            {
-                "on_screen_text": "Невизначеність дається найбезпечнішою для мозку.",
-                "narration": "Коли задача розмита, невизначеність дається найбезпечнішою для твого мозку.",
-                "visual_prompt": "Silhouette of a person standing before a misty dark architectural hallway with soft amber light",
-            },
-            {
-                "on_screen_text": "Зменш перший крок до 2 хвилин.",
-                "narration": "Щойно ти зменшуєш перший крок до двох хвилин, опір зникає.",
-                "visual_prompt": "Close-up of a minimalist hourglass with falling golden sand glowing softly in dark blue twilight",
-            },
+            {"on_screen_text": "Your brain is not lazy.", "narration": "Your brain is not lazy, it is just conserving energy.", "visual_prompt": "Minimalist dark moody desk with single warm lamp at night"},
+            {"on_screen_text": "Uncertainty feels safer.", "narration": "When a task feels vague, delay feels safer than action.", "visual_prompt": "Silhouette standing before a misty dark architectural hallway with amber light"},
+            {"on_screen_text": "Shrink the first step.", "narration": "The moment you shrink step one to two minutes, resistance disappears.", "visual_prompt": "Minimalist dark glass rain streaks reflecting warm city light"},
         ],
         "music_mood": "dark",
-        "telegram_caption": "Твій мозок не лінується — він уникає невизначеності. Зменш перший крок до 2 хвилин, і опір зникне.",
-        "tiktok_seo_caption": "Чому мозок уникає важливих рішень і як побороти прокрастинацію за 2 хвилини.",
+        "telegram_caption": "Your brain is not lazy — it avoids uncertainty. Shrink the first step to 2 minutes.",
+        "tiktok_seo_caption": "Why your brain avoids hard tasks and how the 2-minute rule breaks procrastination.",
         "tiktok_hashtags": ["#media", "#demo", "#test", "#shorts", "#content"],
-        "tiktok_music": {
-            "track": "Øneheart x reidenshi - snowfall",
-            "mood": "спокійний атмосферний ембієнт",
-            "volume_pct": "10%",
-        },
-        "youtube_title": "Чому мозок уникає важливих рішень",
+        "tiktok_music": {"track": "Oneheart x reidenshi - snowfall", "mood": "calm atmospheric ambient", "volume_pct": "10%"},
+        "youtube_title": "Why the brain avoids big decisions",
         "youtube_description": "Dry-run test video description. #media #demo",
-        "caption": "Твій мозок не лінується — він уникає невизначеності.",
+        "caption": "Your brain is not lazy — it avoids uncertainty.",
         "hashtags": ["#media", "#demo", "#test", "#shorts", "#content"],
         "qa_passed": True,
         "qa_notes": "Dry-run fixture passed.",
@@ -253,7 +235,7 @@ def _run_sync_brands() -> int:
     brands = sync_brands_from_drive(g_token)
     if not brands:
         if tg_token and tg_chat:
-            send_alert(tg_token, tg_chat, "⚠️ В папке MediaLoop-OS/PROJECTS/*/01-BRAND/ пока не найдено ни одного паспорта канала.")
+            send_alert(tg_token, tg_chat, t("pipe_no_passports"))
         return 0
     res = _worker_request("POST", "/api/brands/sync", {"brands": brands})
     names = ", ".join(f"{b['display_name']} ({b['slug']})" for b in brands)
@@ -262,10 +244,10 @@ def _run_sync_brands() -> int:
             send_alert(
                 tg_token,
                 tg_chat,
-                f"✅ Синхронизация завершена! Обновлено каналов в D1: {len(brands)}\n• {names}\n\nМожешь проверить через /brand или /signals.",
+                t("pipe_sync_ok", n=len(brands), names=names),
             )
         else:
-            send_alert(tg_token, tg_chat, "⚠️ Не удалось записать бренды в D1 (проверь WORKER_URL и WORKER_API_SECRET).")
+            send_alert(tg_token, tg_chat, t("pipe_sync_fail"))
     print(f"[pipeline] Synced {len(brands)} brands to D1: {names}", flush=True)
     return 0
 
@@ -290,7 +272,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
         or ""
     )
     if not tiktok_file_id:
-        send_alert(tg_token, tg_chat, f"⚠️ Для Job {job_id} нет чистой дорожки без музыки на Drive — нажми 🔄 Перегенерировать.")
+        send_alert(tg_token, tg_chat, t("pipe_no_clean_stem", job_id=job_id))
         return 1
 
     g_token = get_google_access_token()
@@ -316,7 +298,7 @@ def _run_remix_music(job_id: str, out_dir: Path) -> int:
         preferred_name=prev_track if keep_same else "",
     )
     if not new_music_path:
-        send_alert(tg_token, tg_chat, "⚠️ На Google Диске в MediaLoop-OS/PROJECTS/<канал>/04-MUSIC/ и _SYSTEM/shared-music/ не найдено треков.")
+        send_alert(tg_token, tg_chat, t("pipe_no_music"))
         return 1
 
     duration = float(video_meta.get("duration") or 30.0)
@@ -480,12 +462,12 @@ def _run_repair_carousel(
     qa_info["repair_action"] = ""
     qa_info.pop("preview_review", None)
     if repair_action == "toggle_visual":
-        qa_info["repair_applied_summary"] = "переключено в T2.1 (+ фото)" if next_tier == "t2_1" else "переключено в T2 (чистая типографика)"
+        qa_info["repair_applied_summary"] = t("pipe_rep_t2_photo") if next_tier == "t2_1" else t("pipe_rep_t2_pure")
     elif repair_action == "regen_bg":
-        qa_info["repair_applied_summary"] = "обновлены фоновые нуар-фото (T2.1)"
+        qa_info["repair_applied_summary"] = t("pipe_rep_t2_bg")
     else:
         fixed_nums = [f"#{int(fx.get('slide_no') or fx.get('index') or 0)}" for fx in slide_fixes if isinstance(fx, dict) and (fx.get("slide_no") or fx.get("index"))]
-        qa_info["repair_applied_summary"] = f"слайды {', '.join(fixed_nums)}" if fixed_nums else f"пересборка {next_tier.upper()}"
+        qa_info["repair_applied_summary"] = t("pipe_rep_slides", nums=", ".join(fixed_nums)) if fixed_nums else t("pipe_rep_rebuild", tier=next_tier.upper())
 
     if g_token:
         up = upload_carousel_folder(
@@ -543,19 +525,19 @@ def _run_repair_t1(
     applied_parts: list[str] = []
     if str(t1_fx.get("title") or "").strip():
         script["title"] = str(t1_fx["title"]).strip()
-        applied_parts.append("заголовок")
+        applied_parts.append(t("pipe_rep_title"))
     new_pts = [str(p).strip() for p in (t1_fx.get("key_points") or []) if str(p).strip()]
     if new_pts:
         script["key_points"] = new_pts[:3]
-        applied_parts.append("3 пункта")
+        applied_parts.append(t("pipe_rep_points"))
     if str(t1_fx.get("t1_closing") or "").strip():
         script["t1_closing"] = str(t1_fx["t1_closing"]).strip()
-        applied_parts.append("финал")
+        applied_parts.append(t("pipe_rep_closing"))
 
     cur_tier = str(video_meta.get("tier") or "t1").lower()
     if repair_action == "toggle_visual":
         next_tier = "t1" if cur_tier == "t1_1" else "t1_1"
-        applied_parts.append("T1.1 (+ фото)" if next_tier == "t1_1" else "T1 (без фото)")
+        applied_parts.append(t("pipe_rep_t1_photo") if next_tier == "t1_1" else t("pipe_rep_t1_pure"))
     else:
         next_tier = "t1_1" if (cur_tier == "t1_1" or repair_action == "regen_bg") else "t1"
 
@@ -578,7 +560,7 @@ def _run_repair_t1(
             if bg_image:
                 flux_calls += 1
             if repair_action == "regen_bg":
-                applied_parts.append("новый нуар-фон")
+                applied_parts.append(t("pipe_rep_new_bg"))
 
     from core.cards import render_t1_dual
     dual = render_t1_dual(script, out_dir / "t1_static", bg_image=bg_image, brand_label=brand.display_name)
@@ -595,7 +577,7 @@ def _run_repair_t1(
     qa_info["qa_passed"] = True
     qa_info["ai_fix_plan"] = {}
     qa_info["repair_action"] = ""
-    qa_info["repair_applied_summary"] = ", ".join(applied_parts) if applied_parts else f"пересборка {next_tier.upper()}"
+    qa_info["repair_applied_summary"] = ", ".join(applied_parts) if applied_parts else t("pipe_rep_rebuild", tier=next_tier.upper())
     qa_info.pop("preview_review", None)
 
     if g_token:
@@ -695,7 +677,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     ai_title_fix = str(ai_fix_plan.get("title_fix") or "").strip()
     if ai_title_fix:
         script["title"] = ai_title_fix
-        applied_parts.append("заголовок")
+        applied_parts.append(t("pipe_rep_title"))
         print(f"[pipeline] AI-fix updated title -> {ai_title_fix}", flush=True)
 
     # 2. Surgical beat narration fixes (touch ONLY flagged beats)
@@ -718,7 +700,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
                 repaired_beat_nums.append(f"#{bidx}")
         if repaired_beat_nums:
             script["beats"] = beats
-            applied_parts.append(f"текст бита {', '.join(repaired_beat_nums)}")
+            applied_parts.append(t("pipe_rep_beat_text", nums=", ".join(repaired_beat_nums)))
             print(f"[pipeline] AI-fix updated narration beats {repaired_beat_nums}", flush=True)
 
     # 3. Surgical voice delivery style fix
@@ -731,7 +713,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         send_alert(
             tg_token,
             tg_chat,
-            f"⚠️ Для Job {job_id} на Google Диске не найдена папка сцен — используй 🔄 Перегенерировать.",
+            t("pipe_no_scenes", job_id=job_id),
         )
         return 1
 
@@ -754,9 +736,9 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
             vc = dict(script.get("voice_cast") or {})
             vc["voice_style"] = ai_voice_style
             script["voice_cast"] = vc
-            applied_parts.append("подача голоса")
+            applied_parts.append(t("pipe_rep_voice_style"))
         elif repair_voice_name or repair_voice_style:
-            applied_parts.append("голос")
+            applied_parts.append(t("pipe_rep_voice"))
         _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=effective_style)
         revoiced = True
         print(f"[pipeline] Re-voiced job {job_id} -> voice={voice_name} ({duration:.2f}s) using saved scenes.", flush=True)
@@ -800,7 +782,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
                     print(f"[pipeline] AI-fix scene #{sidx} FLUX warning (keeping saved scene): {exc}", flush=True)
         script["beats"] = beats
         if repaired_scene_nums:
-            applied_parts.append(f"сц. {', '.join(repaired_scene_nums)}")
+            applied_parts.append(t("pipe_rep_scenes", nums=", ".join(repaired_scene_nums)))
 
     repair_idx = int(video_meta.get("repair_scene_idx") or 0)
     if repair_idx >= 1:
@@ -891,18 +873,18 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["scenes_folder_id"] = scenes_folder_id
     qa_info["voice_label"] = voice_display_label(voice_name)
     if ai_fix_plan.get("remix_music"):
-        applied_parts.append("новый трек")
+        applied_parts.append(t("pipe_rep_new_track"))
     elif int(ai_fix_plan.get("music_volume_delta") or 0) != 0:
-        applied_parts.append(f"музыка {int(ai_fix_plan.get('music_volume_delta') or 0):+d}%")
+        applied_parts.append(t("pipe_rep_music_vol", delta=int(ai_fix_plan.get("music_volume_delta") or 0)))
     if repair_idx >= 1:
-        applied_parts.append(f"сц. #{repair_idx}")
+        applied_parts.append(t("pipe_rep_scenes", nums=f"#{repair_idx}"))
     qa_info["tts_calls"] = int(video_meta.get("tts_calls") or 1) + (1 if revoiced else 0)
     qa_info["flux_calls"] = int(video_meta.get("flux_calls") or len(scene_media)) + ai_scenes_repaired + (1 if int(video_meta.get("repair_scene_idx") or 0) > 0 else 0)
     qa_info["repair_scene_idx"] = 0
     qa_info["repair_voice_name"] = ""
     qa_info["repair_voice_style"] = ""
     qa_info["ai_fix_plan"] = {}
-    qa_info["repair_applied_summary"] = "; ".join(applied_parts) if applied_parts else "пересборка монтажа"
+    qa_info["repair_applied_summary"] = "; ".join(applied_parts) if applied_parts else t("pipe_rep_edit")
 
     drive_info = upload_job_bundle(
         access_token=g_token,
@@ -953,7 +935,7 @@ def _ensure_brand_fonts(g_token: str | None, brand_slug: str) -> None:
 
 
 def _run_review_preview(job_id: str, out_dir: Path) -> int:
-    """On-demand AI Council preview review (triggered by 🏛 Разбор агентов button)."""
+    """On-demand AI Council preview review (triggered by AI Review button)."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -962,7 +944,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
 
     existing = _worker_request("GET", f"/api/jobs/{job_id}")
     if not existing:
-        send_alert(tg_token, tg_chat, f"⚠️ Задача {job_id} не найдена в D1.")
+        send_alert(tg_token, tg_chat, t("pipe_job_not_found", job_id=job_id))
         return 1
 
     brand_slug = str(existing.get("brand_slug") or "default")
@@ -976,7 +958,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
     brand = load_brand(repo_root, brand_slug)
     g_token = get_google_access_token()
     if not g_token:
-        send_alert(tg_token, tg_chat, "⚠️ Нет токена Google Drive для загрузки превью на разбор.")
+        send_alert(tg_token, tg_chat, t("pipe_no_drive_token"))
         return 1
 
     media_paths: list[Path] = []
@@ -1022,7 +1004,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
                 ass_path = None
 
     if not media_paths:
-        send_alert(tg_token, tg_chat, f"⚠️ Не удалось скачать медиа превью ({job_id}) с Google Drive для разбора.")
+        send_alert(tg_token, tg_chat, t("pipe_dl_preview_fail", job_id=job_id))
         return 1
 
     rev = review_rendered_preview(
@@ -1037,7 +1019,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
         ass_path=ass_path if is_video else None,
     )
     if not rev or rev.get("score") is None:
-        send_alert(tg_token, tg_chat, f"⚠️ Агенты не смогли завершить разбор превью ({job_id}). Попробуй ещё раз.")
+        send_alert(tg_token, tg_chat, t("pipe_review_fail", job_id=job_id))
         return 1
 
     video_meta["preview_review"] = rev
@@ -1248,11 +1230,11 @@ def _run_d1_backup(out_dir: Path, silent: bool = False, cleanup_mode: str = "ski
 
     if tg_token and tg_chat and not silent:
         link = uploaded.get("webViewLink") or ""
-        link_txt = f' · <a href="{link}">Открыть в Drive</a>' if link else ""
+        link_txt = t("pipe_open_drive", url=link) if link else ""
         send_alert(
             tg_token,
             tg_chat,
-            f"💾 <b>Бекап Cloudflare D1 сохранён</b>\nФайл: <code>{uploaded.get('name')}</code> ({total_rows} записей){link_txt}",
+            t("pipe_backup_saved", name=uploaded.get("name"), rows=total_rows, link=link_txt),
             parse_mode="HTML",
         )
     return 0
@@ -1624,11 +1606,11 @@ def main() -> int:
                 raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
             scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
             if not scene_media:
-                lbl_btn = "⚡ Собрать T4 из Drive" if tier == "t4" else "⚡ Собрать T5 из Drive"
+                lbl_btn = t("pipe_btn_t4_assemble") if tier == "t4" else t("pipe_btn_t5_assemble")
                 send_alert(
                     tg_token,
                     tg_chat,
-                    f"⚠️ В папке <code>MediaLoop-OS/PROJECTS/{args.brand}/05-FLOW-INBOX/{job_id}/</code> пока нет файлов. Загрузи кадры/клипы из Google Flow и нажми «{lbl_btn}» снова.",
+                    t("pipe_flow_empty", brand=args.brand, job_id=job_id, btn=lbl_btn),
                     parse_mode="HTML",
                 )
                 return 1
@@ -1638,7 +1620,7 @@ def main() -> int:
                 max_sc = min(10, max(7, len(script.get("beats") or []))) if tier == "t4" else min(9, max(6, len(script.get("beats") or [])))
                 scene_media = generate_scene_images(script, out_dir / "scenes", max_scenes=max_sc)
                 if not scene_media and tg_token and tg_chat and not args.dry_run:
-                    send_alert(tg_token, tg_chat, f"⚠️ FLUX не вернул ни одной сцены для Job <code>{job_id}</code> — проверь квоту/токен Cloudflare Workers AI.", parse_mode="HTML")
+                    send_alert(tg_token, tg_chat, t("pipe_no_flux_scenes", job_id=job_id), parse_mode="HTML")
             except Exception as exc:
                 print(f"[pipeline] Visual generation warning (continuing): {exc}", flush=True)
 

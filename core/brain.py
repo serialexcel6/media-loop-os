@@ -230,11 +230,11 @@ Return ONLY valid JSON with this exact schema:
   "carousel_slides": [
     {{
       "headline": "Slide headline in {brand.language} (max 6 words, everyday human tension — NO academic jargon)",
-      "body": "2 crisp sentences on «ти» explaining this slide's insight in {brand.language} (max 26 words, wrap ONE key 2-4 word phrase in **double asterisks**)",
+      "body": "2 crisp sentences using direct 2nd-person singular address explaining this slide's insight in {brand.language} (max 26 words, wrap ONE key 2-4 word phrase in **double asterisks**)",
       "visual_prompt": "Unique atmospheric dark-noir English photo prompt for THIS slide (mix architectural spaces, light beams, rain on glass, symbolic objects, shadows — ZERO people or faces, NO repeated silhouettes, NO text/clocks)"
     }}
   ],
-  "first_comment": "Short polarizing pinned first comment in {brand.language} on «ти» (1-2 sentences inviting viewers to share their experience in comments)",
+  "first_comment": "Short polarizing pinned first comment in {brand.language} using direct 2nd-person singular address (1-2 sentences inviting viewers to share their experience in comments)",
   "hook": "Opening 2-second hook line in {brand.language}",
   "beats": [
     {{
@@ -552,7 +552,7 @@ BRAND KNOWLEDGE LAYER:
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{
-  "title": "Sharp everyday title in {brand.language} on «ти» (max 52 chars, ZERO academic terms)",
+  "title": "Sharp everyday title in {brand.language} using direct 2nd-person singular address (max 52 chars, ZERO academic terms)",
   "pitch_summary": "1-2 crisp sentences in {brand.language}",
   "viewer_value": "1 specific counter-phrase or psychological realization in {brand.language}",
   "research_basis": "1-2 sentences in {brand.language} naming ONLY a genuinely matching real mechanism/study",
@@ -588,11 +588,11 @@ Return ONLY valid JSON with this exact schema:
       "voice_style": "Exact micro-acting tone for THIS single line (e.g. quiet defensive sarcasm / calm 3-second pause then steady low voice)",
       "pause_before_ms": 220,
       "on_screen_text": "Short line caption in {brand.language}",
-      "narration": "Live, natural spoken dialogue line in {brand.language} on «ти» (6-13 words)"
+      "narration": "Live, natural spoken dialogue line in {brand.language} using direct 2nd-person singular address (6-13 words)"
     }}
   ],
-  "first_comment": "Short polarizing pinned question in {brand.language} on «ти» (1-2 sentences)",
-  "telegram_caption": "Clean native Telegram post in {brand.language} on «ти» (2-3 crisp sentences + question, no hashtags)",
+  "first_comment": "Short polarizing pinned question in {brand.language} using direct 2nd-person singular address (1-2 sentences)",
+  "telegram_caption": "Clean native Telegram post in {brand.language} using direct 2nd-person singular address (2-3 crisp sentences + question, no hashtags)",
   "tiktok_seo_caption": "TikTok SEO description in {brand.language} (2-3 natural sentences)",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "tension | dark | calm",
@@ -605,9 +605,9 @@ Return ONLY valid JSON with this exact schema:
 
 STRICT T4 DIALOGUE RULES (30–40 SECONDS):
 1. Write EXACTLY 8 to 10 alternating dialogue beats (STRICTLY 70 to 95 words total spoken = 30–40s). Alternate speakers A ↔ B naturally; optionally end with ONE razor-sharp 8–12 word NARRATOR closing line (or end directly on Actor B's mic-drop line).
-2. START IN MEDIAS RES: Beat 1 drops straight into a painfully recognizable real phrase people actually say ("Ти знову все перекручуєш...", "Ну звісно, я завжди винний...") — ZERO intro explanations.
+2. START IN MEDIAS RES: Beat 1 drops straight into a painfully recognizable real phrase people actually say ("You always twist my words...", "Sure, somehow it is always my fault...") — ZERO intro explanations.
 3. ONE SILENT PAUSE BEAT: On the turning point beat, set `"pause_before_ms": 420` so the viewer feels the 0.4s silence before the calm counter-move.
-4. ZERO ACADEMIC JARGON: Real human speech only on direct «ти». NEVER mix «ти» and «ви».
+4. ZERO ACADEMIC JARGON: Real human speech only using consistent direct 2nd-person singular address. NEVER mix informal and formal address.
 5. STRICT CITATION HONESTY: Never falsely attach Kahneman & Tversky to relationship dialogues.
 {ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, "language_rules", None))}"""
 
@@ -751,8 +751,8 @@ def generate_script(
                         tighten_t3_prompt = (
                             f"Tighten this {brand.language} T3 vertical mini-film script to STRICTLY 45-55 words total across "
                             f"the SAME {len(beats)} beats (~20-24 seconds spoken — NEVER over 25s!). Keep rapid 4-6 word hook cuts on Beats 1-3, "
-                            f"cut every dry essay phrase (мета полягає в тому / саморегуляція / окреслення меж), end EVERY beat with . ! or ?, "
-                            f"and keep consistent direct «ти». Return ONLY valid JSON with the exact same schema:\n"
+                            f"cut every dry essay/textbook phrase, end EVERY beat with . ! or ?, "
+                            f"and keep consistent direct 2nd-person singular address. Return ONLY valid JSON with the exact same schema:\n"
                             + json.dumps(script, ensure_ascii=False)
                         )
                         try:
@@ -938,7 +938,7 @@ def generate_script(
                         )
                         print(f"[brain] UK purity audit caught {len(uk_findings)} Russism/calque(s); running 1-pass literary proofread...", flush=True)
                         proof_prompt = (
-                            "You are a senior Ukrainian literary editor (правопис 2019). "
+                            "You are a senior Ukrainian literary editor (2019 standard orthography). "
                             "Fix ALL Russianisms, surzhyk, and Russian calques in the Ukrainian text fields of this JSON script.\n\n"
                             f"DETECTED VIOLATIONS TO FIX:\n{findings_txt}\n"
                             f"{ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, 'language_rules', None))}\n"

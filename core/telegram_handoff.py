@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from core.http_retry import urlopen_with_retry
+from core.i18n import t
 import uuid
 from typing import Any
 
@@ -137,35 +138,35 @@ def send_pitch_for_approval(
 
     parts = [f"🎯 <b>{html.escape(title)}</b>"]
     if summary:
-        parts.append(f"📌 <b>О чём:</b> {html.escape(summary)}")
+        parts.append(t("th_about", text=html.escape(summary)))
     if value:
-        parts.append(f"💡 <b>Ценность:</b> {html.escape(value)}")
+        parts.append(t("th_value", text=html.escape(value)))
     if research:
-        parts.append(f"🔬 <b>Опора:</b> {html.escape(research)}")
+        parts.append(t("th_basis", text=html.escape(research)))
     if points:
         pts_lines = "\n".join(f"• {html.escape(p)}" for p in points)
-        parts.append(f"📋 <b>Тезисы:</b>\n{pts_lines}")
+        parts.append(t("th_points", lines=pts_lines))
     if hook:
-        parts.append(f"🎣 <b>Хук:</b> <i>{html.escape(hook)}</i>")
-    parts.append(f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>\nВыбери формат производства:")
+        parts.append(t("th_hook", text=html.escape(hook)))
+    parts.append(t("th_pick_format", brand=html.escape(brand_slug), job_id=html.escape(job_id)))
 
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "🖼 T1 Карточка", "callback_data": f"tier_t1:{job_id}"},
-                {"text": "🌑 T1.1 + Фото", "callback_data": f"tier_t1_1:{job_id}"},
+                {"text": t("th_btn_t1"), "callback_data": f"tier_t1:{job_id}"},
+                {"text": t("th_btn_t1_1"), "callback_data": f"tier_t1_1:{job_id}"},
             ],
             [
-                {"text": "🎠 T2 Карусель", "callback_data": f"tier_t2:{job_id}"},
-                {"text": "🌌 T2.1 + Фото", "callback_data": f"tier_t2_1:{job_id}"},
+                {"text": t("th_btn_t2"), "callback_data": f"tier_t2:{job_id}"},
+                {"text": t("th_btn_t2_1"), "callback_data": f"tier_t2_1:{job_id}"},
             ],
             [
-                {"text": "🎬 T3 Мини-фильм", "callback_data": f"tier_t3:{job_id}"},
-                {"text": "🎭 T4 Диалог", "callback_data": f"tier_t4:{job_id}"},
+                {"text": t("th_btn_t3"), "callback_data": f"tier_t3:{job_id}"},
+                {"text": t("th_btn_t4"), "callback_data": f"tier_t4:{job_id}"},
             ],
             [
-                {"text": "🔥 T5 Флагман", "callback_data": f"tier_t5:{job_id}"},
-                {"text": "🔄 Угол", "callback_data": f"repitch:{job_id}"},
+                {"text": t("th_btn_t5"), "callback_data": f"tier_t5:{job_id}"},
+                {"text": t("th_btn_angle"), "callback_data": f"repitch:{job_id}"},
                 {"text": "❌", "callback_data": f"skip:{job_id}"},
             ],
         ]
@@ -216,10 +217,10 @@ def send_video_for_approval(
     vol_pct = int(qa_info.get("music_volume_pct") or 10)
     music_tag = f" • 🎵 {qa_info['music_track']} ({vol_pct}%)" if qa_info.get("music_track") else ""
     scenes_n = int(qa_info.get("scene_count") or 0)
-    scene_tag = f" • 🎨 {scenes_n} сц." if scenes_n > 0 else ""
+    scene_tag = f" • 🎨 {t('th_scenes_short', n=scenes_n)}" if scenes_n > 0 else ""
     voice_tag = f" • 🎙 {qa_info['voice_label']}" if qa_info.get("voice_label") else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
-    repair_line = f"\n🔧 Правки: {repair_note}" if repair_note else ""
+    repair_line = t("th_repairs", note=repair_note) if repair_note else ""
     tier_pretty = tier.replace("_", ".")
     cap_block = f"\n<blockquote expandable>{html.escape(tg_caption[:460])}</blockquote>" if tg_caption else ""
     caption = (
@@ -234,16 +235,16 @@ def send_video_for_approval(
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
-                {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+                {"text": t("th_btn_approve"), "callback_data": f"approve:{job_id}"},
+                {"text": t("th_btn_calendar"), "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
-                {"text": "🏛 Разбор ИИ", "callback_data": f"ai_review:{job_id}"},
-                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+                {"text": t("th_btn_ai_review"), "callback_data": f"ai_review:{job_id}"},
+                {"text": t("th_btn_vault"), "callback_data": f"vault:{job_id}"},
             ],
             [
-                {"text": "🎛 Правки / Звук", "callback_data": f"edit_menu:{job_id}"},
-                {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
+                {"text": t("th_btn_edit_audio"), "callback_data": f"edit_menu:{job_id}"},
+                {"text": t("th_btn_skip"), "callback_data": f"skip:{job_id}"},
             ],
         ]
     }
@@ -276,7 +277,7 @@ def send_photo_for_approval(
     """Sends a static T1 / T1.1 PNG preview with compact 6-button controls (no video, no music)."""
     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
     tier_raw = str(qa_info.get("tier") or "t1").lower()
-    tier_lbl = "T1.1 + Фото" if tier_raw == "t1_1" else "T1 Карточка"
+    tier_lbl = t("th_t1_1_lbl") if tier_raw == "t1_1" else t("th_t1_lbl")
     url_9x16 = str(qa_info.get("drive_url_9x16") or "")
     url_4x5 = str(qa_info.get("drive_url_4x5") or "")
     links: list[str] = []
@@ -284,9 +285,9 @@ def send_photo_for_approval(
         links.append(f'<a href="{html.escape(url_9x16)}">9:16</a>')
     if url_4x5:
         links.append(f'<a href="{html.escape(url_4x5)}">4:5</a>')
-    drive_line = f"\n📁 Оригиналы PNG: {' · '.join(links)}" if links else ""
+    drive_line = t("th_orig_png", links=" · ".join(links)) if links else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
-    repair_line = f"\n🔧 Правки: {html.escape(repair_note)}" if repair_note else ""
+    repair_line = t("th_repairs", note=html.escape(repair_note)) if repair_note else ""
     cap_block = f"\n<blockquote expandable>{html.escape(tg_caption[:460])}</blockquote>" if tg_caption else ""
     caption = (
         f"🖼 <b>[{html.escape(tier_lbl)}] {html.escape(str(script.get('title', 'Untitled')))}</b>"
@@ -298,16 +299,16 @@ def send_photo_for_approval(
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
-                {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+                {"text": t("th_btn_approve"), "callback_data": f"approve:{job_id}"},
+                {"text": t("th_btn_calendar"), "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
-                {"text": "🏛 Разбор ИИ", "callback_data": f"ai_review:{job_id}"},
-                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+                {"text": t("th_btn_ai_review"), "callback_data": f"ai_review:{job_id}"},
+                {"text": t("th_btn_vault"), "callback_data": f"vault:{job_id}"},
             ],
             [
-                {"text": "🎛 Правки", "callback_data": f"edit_menu:{job_id}"},
-                {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
+                {"text": t("th_btn_edit"), "callback_data": f"edit_menu:{job_id}"},
+                {"text": t("th_btn_skip"), "callback_data": f"skip:{job_id}"},
             ],
         ]
     }
@@ -383,7 +384,7 @@ def send_carousel_for_approval(
     send_media_group(bot_token, chat_id, slide_paths, caption="")
 
     tier_raw = str(qa_info.get("tier") or "t2").lower()
-    tier_lbl = "T2.1 + Фото" if tier_raw == "t2_1" else "T2 Карусель"
+    tier_lbl = t("th_t2_1_lbl") if tier_raw == "t2_1" else t("th_t2_lbl")
     url_9x16 = str(qa_info.get("drive_url_9x16") or "")
     url_4x5 = str(qa_info.get("drive_url_4x5") or qa_info.get("carousel_drive_url") or "")
     links: list[str] = []
@@ -391,29 +392,29 @@ def send_carousel_for_approval(
         links.append(f'<a href="{html.escape(url_9x16)}">9:16 (TikTok)</a>')
     if url_4x5:
         links.append(f'<a href="{html.escape(url_4x5)}">4:5 (IG/YT)</a>')
-    drive_line = f"\n📁 Папки на Drive: {' · '.join(links)}" if links else ""
+    drive_line = t("th_drive_folders", links=" · ".join(links)) if links else ""
     repair_note = str(qa_info.get("repair_applied_summary") or "").strip()
-    repair_line = f"\n🔧 <b>Правки:</b> {html.escape(repair_note)}" if repair_note else ""
+    repair_line = t("th_repairs", note=html.escape(repair_note)) if repair_note else ""
     cap_block = f"\n<blockquote expandable>{html.escape(tg_caption[:520])}</blockquote>" if tg_caption else ""
     msg = (
-        f"🎠 <b>[{tier_lbl}] {html.escape(str(script.get('title') or ''))}</b> ({len(slide_paths)} сл.)"
+        f"🎠 <b>[{tier_lbl}] {html.escape(str(script.get('title') or ''))}</b> ({t('th_slides_short', n=len(slide_paths))})"
         f"{cap_block}{drive_line}{repair_line}\n"
-        f"<i>Авто: TG + Threads (4:5). Вручную: TT 9:16 · IG 4:5 · X обложка · YT Допис 1×/2 нед.</i>\n"
+        f"{t('th_t2_auto_note')}\n"
         f"<code>{html.escape(brand_slug)} • {html.escape(job_id)}</code>"
     )
     reply_markup = {
         "inline_keyboard": [
             [
-                {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
-                {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+                {"text": t("th_btn_approve"), "callback_data": f"approve:{job_id}"},
+                {"text": t("th_btn_calendar"), "callback_data": f"vault_sched_menu:{job_id}"},
             ],
             [
-                {"text": "🏛 Разбор ИИ", "callback_data": f"ai_review:{job_id}"},
-                {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
+                {"text": t("th_btn_ai_review"), "callback_data": f"ai_review:{job_id}"},
+                {"text": t("th_btn_vault"), "callback_data": f"vault:{job_id}"},
             ],
             [
-                {"text": "🎛 Правки", "callback_data": f"edit_menu:{job_id}"},
-                {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
+                {"text": t("th_btn_edit"), "callback_data": f"edit_menu:{job_id}"},
+                {"text": t("th_btn_skip"), "callback_data": f"skip:{job_id}"},
             ],
         ]
     }
@@ -443,29 +444,29 @@ def send_preview_review_report(
     is_carousel = tier.lower() in ("t2", "t2_1", "t1", "t1_1")
     if is_carousel:
         n_rev = int(review.get("slides_reviewed") or 0)
-        scope_tag = f"все {n_rev} слайдов" if n_rev else "слайды"
+        scope_tag = t("th_rev_all_slides", n=n_rev) if n_rev else t("th_rev_slides")
     else:
-        scope_tag = "весь ролик + звук" if review.get("full_media_reviewed") else "кадры"
+        scope_tag = t("th_rev_full_vid") if review.get("full_media_reviewed") else t("th_rev_frames")
 
     d_sc = f" ({review['dima_score']}/10)" if review.get("dima_score") is not None else ""
     v_sc = f" ({review['vitya_score']}/10)" if review.get("vitya_score") is not None else ""
     i_sc = f" ({review['izyum_score']}/10)" if review.get("izyum_score") is not None else ""
-    indep_tag = "Независимый разбор" if review.get("independent_agents") else "Разбор агентов"
+    indep_tag = t("th_rev_indep") if review.get("independent_agents") else t("th_rev_agents")
     lines = [
-        f"🏛 <b>{indep_tag} ({html.escape(scope_tag)}) — Итог: {html.escape(str(score))}/10</b>",
+        t("th_rev_total", tag=indep_tag, scope=html.escape(scope_tag), score=html.escape(str(score))),
         f"📌 <b>{html.escape(str(title or job_id))}</b>",
         f"<code>[{html.escape(brand_slug)} • {html.escape(tier.upper())} • Job: {html.escape(job_id)}]</code>",
         "",
     ]
     if review.get("dima"):
-        lines.append(f"🎬 <b>Дима{html.escape(d_sc)}:</b> {html.escape(str(review['dima']))}")
+        lines.append(f"🎬 <b>{html.escape(t('agent_producer'))}{html.escape(d_sc)}:</b> {html.escape(str(review['dima']))}")
     if review.get("vitya"):
-        lines.append(f"👁️ <b>Витя{html.escape(v_sc)}:</b> {html.escape(str(review['vitya']))}")
+        lines.append(f"👁️ <b>{html.escape(t('agent_viewer'))}{html.escape(v_sc)}:</b> {html.escape(str(review['vitya']))}")
     if review.get("izyum"):
-        lines.append(f"✂️ <b>Изюм{html.escape(i_sc)}:</b> {html.escape(str(review['izyum']))}")
+        lines.append(f"✂️ <b>{html.escape(t('agent_critic'))}{html.escape(i_sc)}:</b> {html.escape(str(review['izyum']))}")
     if review.get("fix_summary") and _has_actionable_ai_fix(review):
         lines.append("")
-        lines.append(f"🛠 <b>План точечных правок:</b> {html.escape(str(review['fix_summary']))}")
+        lines.append(t("th_rev_plan", summary=html.escape(str(review["fix_summary"]))))
 
     plan = review.get("fix_plan") if isinstance(review.get("fix_plan"), dict) else {}
     scene_fixes = list(plan.get("scene_fixes") or [])
@@ -477,45 +478,45 @@ def send_preview_review_report(
     if scene_fixes:
         nums = ", ".join(f"#{int(fx.get('scene_idx', 0))}" for fx in scene_fixes if isinstance(fx, dict) and fx.get("scene_idx"))
         if nums:
-            lines.append(f"🎨 <b>Сцены под замену:</b> {nums}")
+            lines.append(t("th_rev_scenes", nums=nums))
     if beat_fixes:
         nums = ", ".join(f"#{int(fx.get('scene_idx', 0))}" for fx in beat_fixes if isinstance(fx, dict) and fx.get("scene_idx"))
         if nums:
-            lines.append(f"✍️ <b>Правка текста (биты):</b> {nums}")
+            lines.append(t("th_rev_beats", nums=nums))
     if title_fix:
-        lines.append(f"🏷 <b>Заголовок:</b> {html.escape(title_fix)}")
+        lines.append(t("th_rev_title", title=html.escape(title_fix)))
     if voice_style_fix:
-        lines.append("🎙 <b>Подача голоса:</b> переозвучить с новым ритмом/интонацией")
+        lines.append(t("th_rev_voice"))
     if t1_fx:
         t1_parts = []
         if str(t1_fx.get("title") or "").strip():
-            t1_parts.append("заголовок")
+            t1_parts.append(t("th_rev_t1_title"))
         if any(str(x).strip() for x in (t1_fx.get("key_points") or [])):
-            t1_parts.append("3 пункта")
+            t1_parts.append(t("th_rev_t1_pts"))
         if str(t1_fx.get("t1_closing") or "").strip():
-            t1_parts.append("финал")
+            t1_parts.append(t("th_rev_t1_close"))
         if t1_parts:
-            lines.append(f"📝 <b>Карточка T1:</b> {', '.join(t1_parts)}")
+            lines.append(t("th_rev_t1_card", parts=", ".join(t1_parts)))
     if slide_fixes:
         nums = ", ".join(f"#{int(fx.get('slide_no', 0))}" for fx in slide_fixes if isinstance(fx, dict) and fx.get("slide_no"))
         if nums:
-            lines.append(f"🎠 <b>Слайды под правку:</b> {nums}")
+            lines.append(t("th_rev_slides_fix", nums=nums))
     if plan.get("remix_music"):
-        lines.append("🎵 <b>Музыка:</b> заменить фоновый трек")
+        lines.append(t("th_rev_music"))
     elif int(plan.get("music_volume_delta") or 0) != 0:
         d_vol = int(plan.get("music_volume_delta") or 0)
-        lines.append(f"🎵 <b>Громкость музыки:</b> {d_vol:+d}%")
+        lines.append(t("th_rev_music_vol", delta=d_vol))
 
     kb_rows: list[list[dict[str, str]]] = []
     if _has_actionable_ai_fix(review):
-        kb_rows.append([{"text": "🔧 Исправить по замечаниям ИИ", "callback_data": f"ai_fix:{job_id}"}])
+        kb_rows.append([{"text": t("th_btn_ai_fix"), "callback_data": f"ai_fix:{job_id}"}])
     kb_rows.append([
-        {"text": "✅ Опубликовать", "callback_data": f"approve:{job_id}"},
-        {"text": "📅 В календарь", "callback_data": f"vault_sched_menu:{job_id}"},
+        {"text": t("th_btn_approve"), "callback_data": f"approve:{job_id}"},
+        {"text": t("th_btn_calendar"), "callback_data": f"vault_sched_menu:{job_id}"},
     ])
     kb_rows.append([
-        {"text": "📦 В хранилище", "callback_data": f"vault:{job_id}"},
-        {"text": "❌ Пропустить", "callback_data": f"skip:{job_id}"},
+        {"text": t("th_btn_vault"), "callback_data": f"vault:{job_id}"},
+        {"text": t("th_btn_skip"), "callback_data": f"skip:{job_id}"},
     ])
     return send_alert(
         bot_token,
@@ -581,7 +582,7 @@ def send_t4_dialogue_kit(
     flow_folder_url: str,
 ) -> dict[str, Any]:
     """Sends T4 Two-Voice Domestic Dialogue Google Flow Kit (OTS/Reaction Shot List + Assemble/Auto buttons)."""
-    title = str(script.get("title") or "T4 Диалог").strip()
+    title = str(script.get("title") or "T4 Dialogue").strip()
     dcast = script.get("dialogue_cast") if isinstance(script.get("dialogue_cast"), dict) else {}
     sp_a = dcast.get("speaker_a") if isinstance(dcast.get("speaker_a"), dict) else {}
     sp_b = dcast.get("speaker_b") if isinstance(dcast.get("speaker_b"), dict) else {}
@@ -594,33 +595,33 @@ def send_t4_dialogue_kit(
     est_s = max(28, round(total_words / 2.35) + len(beats) // 3)
 
     cast_lines = [
-        f"• <b>Актёр A:</b> {html.escape(str(sp_a.get('character_name', 'A')))} (<code>{html.escape(str(sp_a.get('voice_name', 'Algenib')))}</code>)",
-        f"• <b>Актёр B:</b> {html.escape(str(sp_b.get('character_name', 'B')))} (<code>{html.escape(str(sp_b.get('voice_name', 'Kore')))}</code>)",
+        t("th_t4_actor_a", name=html.escape(str(sp_a.get("character_name", "A"))), voice=html.escape(str(sp_a.get("voice_name", "Algenib")))),
+        t("th_t4_actor_b", name=html.escape(str(sp_b.get("character_name", "B"))), voice=html.escape(str(sp_b.get("voice_name", "Kore")))),
     ]
     if vb.get("world"):
-        cast_lines.append(f"• <b>Локация:</b> {html.escape(str(vb.get('world')))}")
+        cast_lines.append(t("th_t4_loc", val=html.escape(str(vb.get("world")))))
     if vb.get("wardrobe_plan"):
-        cast_lines.append(f"• <b>Гардероб:</b> {html.escape(str(vb.get('wardrobe_plan')))}")
+        cast_lines.append(t("th_t4_wardrobe", val=html.escape(str(vb.get("wardrobe_plan")))))
 
     cheat_lines: list[str] = []
     for idx, b in enumerate(beats, start=1):
         is_veo = str(b.get("flow_tool") or "").upper() == "VEO_3_1"
         spk = str(b.get("speaker") or "A").upper()
         shot = str(b.get("shot_type") or "OTS").strip()
-        cheat_lines.append(f"<code>{idx:02d}</code> {'🎬 Veo' if is_veo else '🖼 Фото'} [{html.escape(spk)}] • {html.escape(shot)}")
+        cheat_lines.append(f"<code>{idx:02d}</code> {t('th_veo_badge') if is_veo else t('th_photo_badge')} [{html.escape(spk)}] • {html.escape(shot)}")
 
     header = (
-        f"🎭 <b>T4 Двухголосый диалог (~{est_s}с • {len(beats)} сцен)</b>\n"
+        f"{t('th_t4_title', sec=est_s, n=len(beats))}\n"
         f"<b>{html.escape(title)}</b>\n\n"
         + "\n".join(cast_lines) + "\n\n"
-        + "📋 <b>Шпаргалка OTS / Реакций:</b>\n" + "\n".join(cheat_lines) + "\n\n"
-        + f"📊 План Flow: <b>{veo_cnt} оживлений Veo</b> + <b>{img_cnt} фото Nano Banana</b>.\n"
-        + "Закинь кадры <code>01 → " + f"{len(beats):02d}</code> в папку Drive и нажми <b>⚡ Собрать T4 из Drive</b> (или нажми авто-рендер FLUX для быстрого теста)."
+        + t("th_t4_cheat") + "\n" + "\n".join(cheat_lines) + "\n\n"
+        + t("th_t4_plan", veo=veo_cnt, img=img_cnt) + "\n"
+        + t("th_t4_instr", n=len(beats))
     )
 
     prompt_blocks: list[str] = []
     if anchor:
-        prompt_blocks.append(f"🎯 <b>Кадр 00 — Пустая локация (реф, на Drive НЕ грузить)</b>\n<pre>{html.escape(anchor)}</pre>")
+        prompt_blocks.append(f"{t('th_t4_shot00')}\n<pre>{html.escape(anchor)}</pre>")
     for idx, b in enumerate(beats, start=1):
         spk = str(b.get("speaker") or "A").upper()
         cname = str(b.get("character_name") or spk)
@@ -629,27 +630,27 @@ def send_t4_dialogue_kit(
         mp = str(b.get("motion_prompt") or "").strip()
         narr = str(b.get("narration") or "").strip()
         sr = str(b.get("scene_ref") or "").strip()
-        refs = ([f"Кадр {sr}"] if sr else []) + [str(x).strip() for x in (b.get("cast_refs") or []) if str(x).strip()]
-        ref_str = ("📎 " + " + ".join(refs)) if refs else "🚫 БЕЗ рефа"
+        refs = ([t("th_ref_shot", sr=sr)] if sr else []) + [str(x).strip() for x in (b.get("cast_refs") or []) if str(x).strip()]
+        ref_str = ("📎 " + " + ".join(refs)) if refs else t("th_no_ref")
         blk_parts = [
-            f"<b>Кадр {idx:02d} [{html.escape(spk)}: {html.escape(cname)}]</b> [{'🎬 Veo' if is_veo else '🖼 Фото'}] • {html.escape(ref_str)}",
+            t("th_t4_shot", idx=idx, spk=html.escape(spk), name=html.escape(cname), tool=t("th_veo_badge") if is_veo else t("th_photo_badge"), ref=html.escape(ref_str)),
             f"<i>{html.escape(str(b.get('shot_type', 'OTS')))} • {html.escape(str(b.get('camera_move', '')))}</i>",
             f"🎙 «{html.escape(narr)}»",
-            f"🖼 <b>Кадр (Nano Banana):</b>\n<pre>{html.escape(fp)}</pre>",
+            f"{t('th_frame_lbl')}\n<pre>{html.escape(fp)}</pre>",
         ]
         if mp and is_veo:
-            blk_parts.append(f"🎬 <b>Движение (Veo 3.1):</b>\n<pre>{html.escape(mp)}</pre>")
+            blk_parts.append(f"{t('th_motion_lbl')}\n<pre>{html.escape(mp)}</pre>")
         prompt_blocks.append("\n".join(blk_parts))
 
     footer = (
-        f"📁 <a href=\"{html.escape(flow_folder_url)}\">Открыть flow-inbox/{html.escape(job_id)} на Google Drive</a>\n"
+        f"{t('th_open_flow', url=html.escape(flow_folder_url), job_id=html.escape(job_id))}\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
     reply_markup = {
         "inline_keyboard": [
-            [{"text": "⚡ Собрать T4 из Drive", "callback_data": f"t4_assemble:{job_id}"}],
-            [{"text": "🎬 Авто-рендер T4 (FLUX)", "callback_data": f"t4_auto_render:{job_id}"}],
-            [{"text": "❌ Отмена", "callback_data": f"skip:{job_id}"}],
+            [{"text": t("pipe_btn_t4_assemble"), "callback_data": f"t4_assemble:{job_id}"}],
+            [{"text": t("th_btn_t4_auto"), "callback_data": f"t4_auto_render:{job_id}"}],
+            [{"text": t("th_btn_cancel"), "callback_data": f"skip:{job_id}"}],
         ]
     }
     chunks: list[str] = []
@@ -771,17 +772,17 @@ def send_t5_flow_kit(
     if vb or metaphor:
         vb_lines: list[str] = []
         if metaphor:
-            vb_lines.append(f"• <b>Метафора:</b> {html.escape(metaphor)}")
+            vb_lines.append(t("th_t5_metaphor", val=html.escape(metaphor)))
         if vb.get("world"):
-            vb_lines.append(f"• <b>Мир:</b> {html.escape(str(vb.get('world') or ''))}")
+            vb_lines.append(t("th_t5_world", val=html.escape(str(vb.get("world") or ""))))
         if vb.get("protagonist_or_motif"):
-            vb_lines.append(f"• <b>Герои:</b> {html.escape(str(vb.get('protagonist_or_motif') or ''))}")
+            vb_lines.append(t("th_t5_heroes", val=html.escape(str(vb.get("protagonist_or_motif") or ""))))
         if vb.get("wardrobe_plan"):
-            vb_lines.append(f"• <b>Гардероб:</b> {html.escape(str(vb.get('wardrobe_plan') or ''))}")
+            vb_lines.append(t("th_t4_wardrobe", val=html.escape(str(vb.get("wardrobe_plan") or ""))))
         if vb.get("lighting_and_lens"):
-            vb_lines.append(f"• <b>Свет/оптика:</b> {html.escape(str(vb.get('lighting_and_lens') or ''))}")
+            vb_lines.append(t("th_t5_light", val=html.escape(str(vb.get("lighting_and_lens") or ""))))
         if vb.get("color_palette"):
-            vb_lines.append(f"• <b>Палитра:</b> {html.escape(str(vb.get('color_palette') or ''))}")
+            vb_lines.append(t("th_t5_palette", val=html.escape(str(vb.get("color_palette") or ""))))
         vb_block = "🎬 <b>Lookbook / Visual Bible:</b>\n" + "\n".join(vb_lines) + "\n\n"
 
     def _format_ref_badge(beat_obj: dict[str, Any]) -> str:
@@ -791,32 +792,31 @@ def send_t5_flow_kit(
             sr = "00"
         parts: list[str] = []
         if sr:
-            parts.append(f"Кадр {sr}")
+            parts.append(t("th_ref_shot", sr=sr))
         parts.extend(c_refs)
         if parts:
             return "📎 " + " + ".join(parts)
-        return "🚫 БЕЗ рефа"
+        return t("th_no_ref")
 
     cheat_lines: list[str] = []
     for idx, b in enumerate(beats, start=1):
         tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
-        short_tool = "🎬 Veo" if tool_raw == "VEO_3_1" else "🖼 Фото"
+        short_tool = t("th_veo_badge") if tool_raw == "VEO_3_1" else t("th_photo_badge")
         cheat_lines.append(f"<code>{idx:02d}</code> {short_tool} • {html.escape(_format_ref_badge(b))}")
-    cheat_block = "📋 <b>Шпаргалка по кадрам:</b>\n" + "\n".join(cheat_lines) + "\n\n"
+    cheat_block = t("th_t5_cheat") + "\n" + "\n".join(cheat_lines) + "\n\n"
 
     prompt_blocks: list[str] = []
     if anchor:
         prompt_blocks.append(
-            f"🎯 <b>Кадр 00 — Референс локации и света (сгенерируй ПЕРВЫМ, на Drive НЕ грузить)</b>\n"
-            f"<i>Прикрепляй его строго к кадрам с пометкой 📎 Кадр 00 в шпаргалке:</i>\n"
+            f"{t('th_t5_shot00')}\n{t('th_t5_shot00_hint')}\n"
             f"<pre>{html.escape(anchor)}</pre>"
         )
 
     sub_labels = {
-        "center_hero": "титры: нижний акцент",
-        "upper_left": "титры: верх-лево",
-        "upper_right": "титры: верх-право",
-        "lower_safe": "титры: нижняя безопасная",
+        "center_hero": t("th_sub_center"),
+        "upper_left": t("th_sub_ul"),
+        "upper_right": t("th_sub_ur"),
+        "lower_safe": t("th_sub_lower"),
     }
     for idx, b in enumerate(beats, start=1):
         fp = str(b.get("frame_prompt") or b.get("visual_prompt") or "").strip()
@@ -825,49 +825,49 @@ def send_t5_flow_kit(
         est_s = max(3, min(9, round(len(narr.split()) / 2.35)))
         tool_raw = str(b.get("flow_tool") or "NANO_BANANA").upper()
         is_veo = tool_raw == "VEO_3_1"
-        tool_badge = "🎬 Оживить (Veo 3.1)" if is_veo else "🖼 Фото .png"
+        tool_badge = t("th_t5_veo_full") if is_veo else t("th_t5_photo_full")
         ref_badge = _format_ref_badge(b)
         shot = str(b.get("shot_type") or "").strip()
         lens = str(b.get("lens") or "").strip()
         cam = str(b.get("camera_move") or "").strip()
         cut = str(b.get("cut_type") or "hard_cut").strip().lower()
-        cut_lbl = "срез через чёрное" if cut == "fade_black" else "hard cut"
-        sub_lbl = sub_labels.get(str(b.get("subtitle_layout") or "lower_safe").lower(), "титры: нижняя")
+        cut_lbl = t("th_cut_fade") if cut == "fade_black" else "hard cut"
+        sub_lbl = sub_labels.get(str(b.get("subtitle_layout") or "lower_safe").lower(), t("th_sub_lower"))
         action = str(b.get("physical_action") or "").strip()
-        meta_bits = " • ".join(x for x in (f"~{est_s}с", shot, lens, cam, cut_lbl, sub_lbl) if x)
+        meta_bits = " • ".join(x for x in (f"~{est_s}s", shot, lens, cam, cut_lbl, sub_lbl) if x)
         parts_blk = [
-            f"<b>Кадр {idx:02d}</b> [{tool_badge}] • {html.escape(ref_badge)}",
+            f"<b>{t('th_ref_shot', sr=f'{idx:02d}')}</b> [{tool_badge}] • {html.escape(ref_badge)}",
             f"<i>{html.escape(meta_bits)}</i>",
             f"🎙 «{html.escape(narr)}»",
         ]
         if action:
             parts_blk.append(f"⚡ <i>{html.escape(action)}</i>")
-        parts_blk.append(f"🖼 <b>Кадр (Nano Banana):</b>\n<pre>{html.escape(fp)}</pre>")
+        parts_blk.append(f"{t('th_frame_lbl')}\n<pre>{html.escape(fp)}</pre>")
         if mp and is_veo:
-            parts_blk.append(f"🎬 <b>Движение (Veo 3.1):</b>\n<pre>{html.escape(mp)}</pre>")
+            parts_blk.append(f"{t('th_motion_lbl')}\n<pre>{html.escape(mp)}</pre>")
         prompt_blocks.append("\n".join(parts_blk))
 
     header = (
-        f"🔥 <b>T5 Cinema Production — Флагман ({est_total_s // 60}:{est_total_s % 60:02d})</b>\n"
+        f"{t('th_t5_title', mm=est_total_s // 60, ss=est_total_s % 60)}\n"
         f"<b>{html.escape(title)}</b>\n\n"
         f"{vb_block}"
         f"{cheat_block}"
-        f"📊 <b>План Google Flow:</b> {len(beats)} сцен (~{est_total_s}с) — <b>{veo_cnt} оживлений Veo</b> + <b>{img_cnt} фото Nano Banana</b> (промпты движения для фото сохранены в <code>DIRECTOR_SHOT_LIST.txt</code>).\n"
-        f"1. Открой <a href=\"https://labs.google/flow\">labs.google/flow</a> (<code>9:16</code>), бери рефы героев из <code>01-BRAND/cast/</code> по шпаргалке выше.\n"
-        f"2. Закидывай файлы в папку Drive <b>по одному по порядку 01 → {len(beats):02d}</b> (или пронумеруй <code>01.mp4</code>, <code>02.png</code>…), чтобы iPhone не перемешал порядок. При желании закинь туда же свой <code>.mp3/.wav</code> трек.\n"
-        f"3. Нажми <b>⚡ Собрать T5 из Drive</b>."
+        f"{t('th_t5_plan', n=len(beats), sec=est_total_s, veo=veo_cnt, img=img_cnt)}\n"
+        f"{t('th_t5_step1')}\n"
+        f"{t('th_t5_step2', n=len(beats))}\n"
+        f"{t('th_t5_step3')}"
     )
 
     footer = (
-        f"📁 <a href=\"{html.escape(flow_folder_url)}\">Открыть flow-inbox/{html.escape(job_id)} на Google Drive</a>\n"
-        f"<i>(Полная копия всех промптов также в DIRECTOR_SHOT_LIST.txt)</i>\n"
+        f"{t('th_open_flow', url=html.escape(flow_folder_url), job_id=html.escape(job_id))}\n"
+        f"{t('th_t5_copy_note')}\n"
         f"<code>[{html.escape(brand_slug)} • Job: {html.escape(job_id)}]</code>"
     )
 
     reply_markup = {
         "inline_keyboard": [
-            [{"text": "⚡ Собрать T5 из Drive", "callback_data": f"t5_assemble:{job_id}"}],
-            [{"text": "❌ Отмена", "callback_data": f"skip:{job_id}"}],
+            [{"text": t("pipe_btn_t5_assemble"), "callback_data": f"t5_assemble:{job_id}"}],
+            [{"text": t("th_btn_cancel"), "callback_data": f"skip:{job_id}"}],
         ]
     }
 
@@ -937,35 +937,35 @@ def send_tiktok_publish_kit(
     copy_block = f"{seo_text}\n\n{hashtags}".strip()
 
     music = script.get("tiktok_music") or {}
-    mood = music.get("mood") or "спокойный нуар / dark ambient"
+    mood = music.get("mood") or t("th_kit_default_mood")
     links_lines: list[str] = []
     if drive_url_9x16:
-        links_lines.append(f'• <a href="{html.escape(drive_url_9x16)}">📁 Оригинал 9:16 (TikTok / Reels / Stories)</a>')
+        links_lines.append(f'• <a href="{html.escape(drive_url_9x16)}">{t("th_kit_9x16")}</a>')
     if drive_url_4x5:
-        links_lines.append(f'• <a href="{html.escape(drive_url_4x5)}">📁 Оригинал 4:5 (IG Пост / Карусель / YT Допис)</a>')
+        links_lines.append(f'• <a href="{html.escape(drive_url_4x5)}">{t("th_kit_4x5")}</a>')
     if cover_4x5_url:
-        links_lines.append(f'• <a href="{html.escape(cover_4x5_url)}">🖼 Обложка 4:5 (для X-треда)</a>')
+        links_lines.append(f'• <a href="{html.escape(cover_4x5_url)}">{t("th_kit_cover")}</a>')
     if not links_lines:
         if not is_carousel and not is_static_card and drive_url and nomusic_url and drive_url != nomusic_url:
-            links_lines.append(f'• <a href="{html.escape(drive_url)}">🎬 Видео (с музыкой и озвучкой)</a>')
-            links_lines.append(f'• <a href="{html.escape(nomusic_url)}">🎙 Видео (только озвучка, без музыки)</a>')
+            links_lines.append(f'• <a href="{html.escape(drive_url)}">{t("th_kit_vid_master")}</a>')
+            links_lines.append(f'• <a href="{html.escape(nomusic_url)}">{t("th_kit_vid_nomusic")}</a>')
         elif drive_url:
-            lbl = "📁 Папка со слайдами" if is_carousel else "🎬 Видео (с музыкой и озвучкой)"
+            lbl = t("th_kit_slides_folder") if is_carousel else t("th_kit_vid_master")
             links_lines.append(f'• <a href="{html.escape(drive_url)}">{lbl}</a>')
         elif nomusic_url:
-            links_lines.append(f'• <a href="{html.escape(nomusic_url)}">🎙 Видео (только озвучка, без музыки)</a>')
-    drive_block = ("<b>1. Файлы на Google Drive:</b>\n" + "\n".join(links_lines) + "\n\n") if links_lines else ""
+            links_lines.append(f'• <a href="{html.escape(nomusic_url)}">{t("th_kit_vid_nomusic")}</a>')
+    drive_block = (t("th_kit_drive_hdr") + "\n".join(links_lines) + "\n\n") if links_lines else ""
     kit_title = "Static Card Kit (T1/T1.1)" if is_static_card else ("Carousel Kit (T2/T2.1)" if is_carousel else "TikTok / Reels Publish Kit")
     step_desc = "2" if drive_block else "1"
     hint = (
-        f"\n\n<b>3. Рекомендации:</b>\n• TikTok/Reels: добавь трендовый звук ({html.escape(str(mood))}, 15–20%)."
+        t("th_kit_recs_hdr", mood=html.escape(str(mood)))
         if (is_static_card or is_carousel)
         else ""
     )
     msg = (
         f"📱 <b>{kit_title}</b> (Job: <code>{html.escape(job_id)}</code>)\n\n"
         f"{drive_block}"
-        f"<b>{step_desc}. Описание + хэштеги</b> <i>(тапни, чтобы скопировать целиком)</i>:\n"
+        f"{t('th_kit_desc_hdr', step=step_desc)}"
         f"<pre>{html.escape(copy_block)}</pre>{hint}"
     )
     send_alert(bot_token, chat_id, msg, parse_mode="HTML", disable_web_page_preview=True)
