@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -106,6 +107,25 @@ def _parse_json_response(raw_text: str) -> dict[str, Any]:
     if start != -1 and end != -1 and end > start:
         text = text[start : end + 1]
     return json.loads(text)
+
+
+def _sanitize_youtube_title(raw_title: str, fallback: str = "") -> str:
+    """Strips #Shorts tags and textbook pipe ('|') subtitles so YouTube Shorts titles stay punchy <=72 chars."""
+    txt = str(raw_title or fallback or "").strip()
+    if not txt:
+        return ""
+    txt = re.sub(r"#shorts\b", "", txt, flags=re.IGNORECASE).strip()
+    if "|" in txt:
+        left = txt.split("|", 1)[0].strip(" —–-:")
+        if len(left) >= 12:
+            txt = left
+        else:
+            txt = re.sub(r"\s*\|\s*", " — ", txt).strip()
+    txt = re.sub(r"\s+", " ", txt).strip(" —–-|")
+    if len(txt) > 72:
+        cut = txt[:72].rsplit(" ", 1)[0].strip(" ,;—–-:")
+        txt = cut if len(cut) >= 24 else txt[:72].strip()
+    return txt or str(fallback or "").strip()[:72]
 
 
 def _build_sfx_prompt_block(sfx_catalog: list[str] | None) -> tuple[str, str]:
@@ -237,7 +257,7 @@ Return ONLY valid JSON with this exact schema:
     "mood": "Short mood description in {brand.language}",
     "volume_pct": "10%"
   }},
-  "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts hashtag (max 95 chars)",
+  "youtube_title": "Punchy, scroll-stopping YouTube Shorts title in {brand.language} without #Shorts and WITHOUT vertical pipe '|' (max 70 chars; open first 3-4 words with a concrete number, verbatim everyday phrase, or sharp personal-stakes contrast — NEVER academic jargon)",
   "youtube_description": "2-3 sentence searchable YouTube Shorts description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English checking Brand Passport rules and the 8 Loop Interruption triggers",
@@ -251,7 +271,7 @@ STRICT RULES:
 3. `key_points` MUST have EXACTLY 3 rich, high-substance editorial paragraphs (18–26 words each: 1=real fact/mechanism, 2=how it works in real life, 3=concrete counter-move), each with one **bold gold** phrase and proper Ukrainian em-dashes (—). `t1_closing` MUST be a sharp closing insight + direct question.
 4. `carousel_slides` MUST have EXACTLY 3 crisp body slides (making the 5-slide golden standard: Cover + 3 body + Final) with punchy everyday headlines, **bold gold** phrases, and 3 visually DIFFERENT `visual_prompt` scenes (zero cloned silhouettes!).
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
-6. STRICT CITATION HONESTY & HOOK GATE: NEVER invent statistics or attach famous names (e.g., Kahneman & Tversky) to topics they did not study (Kahneman/Tversky studied decision/judgment biases, NOT romantic relationship dynamics; use Gottman/attachment science for relationships or describe the behavioral mechanism honestly without forced name-dropping). NEVER open `title` or `hook` with dry textbook terms ("когнітивне перевантаження", "префронтальна кора", "мовчазна витримка") — start with a vivid everyday phrase or sharp behavioral contrast. Keep consistent direct «ти» across ALL fields (NEVER jump between «ти» and «ви»!).
+6. STRICT CITATION HONESTY & YOUTUBE SHORTS 1-SECOND HOOK GATE: NEVER invent statistics or attach famous names (e.g., Kahneman & Tversky) to topics they did not study (Kahneman/Tversky studied decision/judgment biases, NOT romantic relationship dynamics; use Gottman/attachment science for relationships or describe the behavioral mechanism honestly without forced name-dropping). NEVER open `title`, `youtube_title`, or `hook` with dry textbook/abstract nouns ("когнітивне перевантаження", "когнітивні пастки", "емоційне розмежування", "префронтальна кора", "мовчазна витримка", "тихий статус", "самовладання") or pipe-separated subtitles (`|`). Open the first 3-4 words with a concrete number ("3 фрази...", "5 ознак..."), a raw verbatim everyday trigger ("Коли тобі кажуть..."), or an immediate personal-stakes contrast so cold YouTube Shorts scrollers do not swipe away in second 1. Keep consistent direct «ти» across ALL fields (NEVER jump between «ти» and «ви»!).
 7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
 8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
 9. Proofread every `title`, `hook`, `narration`, `key_points`, `carousel_slides`, and `on_screen_text` carefully for exact literary standard spelling, grammar, and idiomatic vocabulary in `{brand.language}` (zero typos, zero Russianisms/calques, zero surzhyk).
@@ -350,7 +370,7 @@ Return ONLY valid JSON with this exact schema:
     "mood": "Short mood description in {brand.language}",
     "volume_pct": "10%"
   }},
-  "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts (max 95 chars)",
+  "youtube_title": "Punchy YouTube Shorts title in {brand.language} without #Shorts and WITHOUT '|' (max 70 chars; concrete everyday hook in first 3-4 words, zero academic jargon)",
   "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English"
@@ -577,7 +597,7 @@ Return ONLY valid JSON with this exact schema:
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "tension | dark | calm",
 {sfx_schema}  "tiktok_music": {{"track": "Exact Artist - Track Title", "mood": "short mood in {brand.language}", "volume_pct": "8%"}},
-  "youtube_title": "Searchable YouTube Shorts title in {brand.language} without #Shorts (max 95 chars)",
+  "youtube_title": "Punchy YouTube Shorts title in {brand.language} without #Shorts and WITHOUT '|' (max 70 chars; concrete everyday hook in first 3-4 words, zero academic jargon)",
   "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English"
@@ -958,6 +978,10 @@ def generate_script(
                 script["tiktok_hashtags"] = hashtags
                 script["hashtags"] = hashtags
                 script["caption"] = script.get("telegram_caption") or script.get("tiktok_seo_caption") or ""
+                script["youtube_title"] = _sanitize_youtube_title(
+                    str(script.get("youtube_title") or ""),
+                    fallback=str(script.get("title") or ""),
+                )
                 script["_model"] = model_name
                 script["_has_live_research"] = bool(trend_brief)
                 return script

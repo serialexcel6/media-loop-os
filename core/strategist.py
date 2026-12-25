@@ -687,7 +687,9 @@ LIVE DATA & TOOL OUTPUTS:
 
 HARD RULES:
 - NEVER fabricate technical code bugs, broken databases, or imaginary deduplicators — focus strictly on content, hooks, retention, and audience strategy.
-- NEVER override the brand's canonical T0-T5 matrix (T0=text/stories, T1.1=pure static PNG 8s/photo, T1.2=static PNG+noir photo, T2.1=5-slide pure carousel, T2.2=5-slide carousel+noir photo, T3=20-25s solo mini-film, T4=30-40s 2-voice dialogue, T5=50-90s flagship 1x/2wk).
+- STRICT FORMAT MATRIX LOCK: T1.1 and T1.2 (code t1/t1_1) are STRICTLY static PNG cards (9:16 + 4:5, ZERO rendered video, ZERO embedded music — creator manually turns the 9:16 PNG into an 8-10s Short/Reel with native trending audio on phone). NEVER ask to cut, animate, or direct T1.1/T1.2 as video! Only T3 (20-25s), T4 (30-40s 2-voice dialogue), and T5 (50-90s biweekly flagship) are rendered videos.
+- NEVER ban, cancel, or drop T5 (50-90s flagship) or any other tier from the canonical T0-T5 matrix in proposed_directives.
+- YOUTUBE SHORTS GROWTH FOCUS: When YouTube Shorts underperform TikTok, recommend concrete 1-second hook fixes (concrete numbers, verbatim everyday phrases, zero academic jargon or pipe-separated titles) rather than deleting video tiers.
 
 Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's language):
 {{
@@ -707,7 +709,7 @@ Return ONLY valid JSON (in Russian, keeping brand topic titles in the brand's la
 1. LOOP AUDITOR "{au_name}" (Funnel & Execution): Use `funnel_diagnostics` (conversion rate, status breakdown, `auto_duplicate_flags`) & D1 logs vs previous directives. Give an honest Loop Health Score (1-10) and concrete red flags.
 2. EDITORIAL CRITIC "{cr_name}" (Retention & Hook Specialist): Audit 0-2s Pattern Interrupt, clichés, intellectual rigor, and save/share triggers from `retention_diagnostics`. Tear apart weak or generic hooks.
 3. LIVE VIEWER "{vw_name}" (Cold Scroller / Human Gut Feel): Forget metrics — react like a tired evening scroller seeing this for the first time + read `youtube_comments`. Say bluntly what feels boring/too academic vs what hits emotionally and makes someone share it.
-4. PACKAGING PRODUCER "{pr_name}" (Visuals, Pacing & 5-Platform Packaging): Specify concrete visual/audio/format packaging (stop-frame, cut rhythm, T2 Carousel vs T4/T5 Video vs X thread, optimal length).
+4. PACKAGING PRODUCER "{pr_name}" (Visuals, Pacing & 5-Platform Packaging): Specify concrete visual/audio/format packaging (stop-frame, cut rhythm, T2 Carousel vs T4/T5 Video vs X thread, optimal length). HARD RULE: T1.1/T1.2 are STRICTLY static PNG cards (never video cuts/motion in render — creator adds 8-10s audio manually on phone); only T3 (20-25s), T4 (30-40s), and T5 (50-90s biweekly) are rendered videos. NEVER propose banning T5.
 
 PREVIOUS CONSENSUS DIRECTIVES:
 {json.dumps(prev_strategy.get("next_week_directives", []), ensure_ascii=False)}
@@ -746,6 +748,11 @@ STRATEGIST DRAFT:
 
 4-SPECIALIST CHALLENGE:
 {json.dumps(challenge, ensure_ascii=False)}
+
+HARD CONSENSUS RULES (NON-NEGOTIABLE):
+- T1.1 and T1.2 are STRICTLY static PNG cards (no rendered video/music). NEVER write directives telling the pipeline to render T1 as a 9-11s video.
+- NEVER ban or exclude T5 (50-90s biweekly flagship) or override the canonical T0-T5 format matrix in `next_week_directives`.
+- Keep `next_week_directives` strictly focused on hooks, lived-in phrasing, anti-academic YouTube Shorts titles, topic freshness, and visual/audio polish.
 
 Return ONLY valid JSON (in Russian, topic examples in brand's target language):
 {{

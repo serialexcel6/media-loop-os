@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.6" in line for line in lines))
+        self.assertTrue(any("v6.5.7" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -565,6 +565,31 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         )
         self.assertIn("UA.DARKMIND", md)
         self.assertIn("Saves: N/A (API unavailable)", md)
+
+    def test_v657_t1_council_alignment_and_yt_shorts_hooks(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from core.brain import _sanitize_youtube_title, build_script_prompt
+
+        # 1. Deterministic YT title sanitizer removes pipe subtitles and #Shorts
+        self.assertEqual(
+            _sanitize_youtube_title("Як не вбирати чужий гнів | Психологія емоційного розмежування #shorts"),
+            "Як не вбирати чужий гнів",
+        )
+        self.assertNotIn("|", _sanitize_youtube_title("5 фраз маніпуляторів | Розбір #Shorts"))
+        self.assertLessEqual(len(_sanitize_youtube_title("А" * 100)), 72)
+
+        # 2. Strategist locks T1.1/T1.2 as static PNG and forbids banning T5 across all rounds
+        strat_src = (Path(__file__).resolve().parent / "strategist.py").read_text(encoding="utf-8")
+        self.assertIn("STRICT FORMAT MATRIX LOCK", strat_src)
+        self.assertIn("HARD CONSENSUS RULES", strat_src)
+        self.assertIn("NEVER ban or exclude T5", strat_src)
+
+        # 3. Brain prompt includes YouTube Shorts 1-second hook gate
+        bk = SimpleNamespace(slug="test", display_name="Test", language="uk", default_voice="Algenib", config={}, as_prompt_context=lambda: "TEST BRAND")
+        prompt = build_script_prompt(bk, "Межі", "")
+        self.assertIn("YOUTUBE SHORTS 1-SECOND HOOK GATE", prompt)
+        self.assertIn("WITHOUT vertical pipe", prompt)
 
 if __name__ == "__main__":
     unittest.main()
