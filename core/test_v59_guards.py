@@ -48,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.6.0" in line for line in lines))
+        self.assertTrue(any("v6.6.1" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile

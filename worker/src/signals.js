@@ -505,7 +505,7 @@ export async function sendDailySignals(env, chatId, count = 3, targetTier = "") 
         chat_id: chatId,
         text: formatSignalCardHtml(jobId, brand, sig, i, signals.length, uiLang),
         parse_mode: "HTML",
-        reply_markup: buildPitchKeyboard(jobId),
+        reply_markup: buildPitchKeyboard(jobId, uiLang),
       });
       const msgId = tgResp?.result?.message_id || null;
 

@@ -7,7 +7,7 @@
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { tavilySearch } from "./tavily.js";
-import { getUiLang, t } from "./i18n.js";
+import { fmtNum as fmtLocaleNum, getUiLang, langPromptName, t } from "./i18n.js";
 
 const COMP_PLAT_ICONS = { youtube: "📺", tiktok: "🎵", instagram: "📸", telegram: "💬", threads: "🧵", x: "𝕏" };
 
@@ -64,11 +64,11 @@ function normalizeHandle(raw) {
   return parseCompetitorInput(raw).handle;
 }
 
-function fmtNum(n) {
-  return Number(n || 0).toLocaleString("ru-RU").replace(/\u00a0/g, " ");
+function fmtNum(n, lang = "en") {
+  return fmtLocaleNum(lang, n);
 }
 
-function shortWordsLink(title, url, maxWords = 4, maxChars = 32) {
+function shortWordsLink(title, url, maxWords = 4, maxChars = 32, lang = "en") {
   const clean = String(title || "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
   const words = clean.split(" ").filter(Boolean);
   const picked = [];
@@ -80,7 +80,7 @@ function shortWordsLink(title, url, maxWords = 4, maxChars = 32) {
     picked.push(w);
     len = nextLen;
   }
-  const label = picked.join(" ").replace(/[,:;\-–—]+$/, "").trim() || "Открыть";
+  const label = picked.join(" ").replace(/[,:;\-–—]+$/, "").trim() || t(lang, "comp_open_lbl");
   const u = String(url || "").trim();
   if (/^https?:\/\//i.test(u)) {
     return `<a href="${escapeHtml(u)}">${escapeHtml(label)} ↗</a>`;
@@ -167,6 +167,7 @@ export async function removeCompetitor(env, brandSlug, rawHandle) {
 }
 
 export async function scanTelegramCompetitors(env, brandSlug) {
+  const uiLang = await getUiLang(env);
   const comps = (await listCompetitors(env, brandSlug)).filter((c) => c.platform === "telegram");
   if (!comps.length) return { ok: true, scanned: 0, outliers: 0 };
 
@@ -239,7 +240,7 @@ export async function scanTelegramCompetitors(env, brandSlug) {
           handle: c.handle,
           title: p.title,
           url: p.url,
-          hook: `${score.toFixed(1)}× от медианы (${fmtNum(p.views)} просм.)`,
+          hook: t(uiLang, "comp_tg_med_hook", { score: score.toFixed(1), views: fmtNum(p.views, uiLang) }),
           adaptation: "",
           score,
         });
@@ -262,6 +263,8 @@ export async function scanTelegramCompetitors(env, brandSlug) {
 export async function scanThreadsTrendsAndCompetitors(env, brandSlug) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) return { ok: false, outliers: 0, by_platform: {}, preview: [], used_search: false, sources_count: 0, error: "GEMINI_API_KEY not set" };
+  const uiLang = await getUiLang(env);
+  const repLang = langPromptName(uiLang);
   const profile = await getBrandProfile(env, brandSlug);
   const lang = profile?.language_name || profile?.language || "Ukrainian";
   const pillars = Array.isArray(profile?.content_pillars) && profile.content_pillars.length
@@ -308,8 +311,8 @@ Return ONLY valid JSON (no markdown fences):
       "platform": "tiktok" | "instagram" | "threads" | "x",
       "handle": "@author_or_source",
       "title": "Real topic/title in ${lang} (6-11 words)",
-      "hook_pattern": "Why this hook/technique worked (short Russian phrase)",
-      "adaptation_angle": "How to adapt for our brand (short Russian phrase)"
+      "hook_pattern": "Why this hook/technique worked (short ${repLang} phrase)",
+      "adaptation_angle": "How to adapt for our brand (short ${repLang} phrase)"
     }
   ]
 }`;
@@ -414,8 +417,8 @@ Return ONLY valid JSON:
       "platform": "tiktok" | "instagram" | "threads" | "x",
       "handle": "@author_or_source",
       "title": "Fresh concrete topic/title in ${lang} (6-11 words)",
-      "hook_pattern": "Why this hook worked (short Russian phrase)",
-      "adaptation_angle": "Concrete angle for our brand (short Russian phrase)"
+      "hook_pattern": "Why this hook worked (short ${repLang} phrase)",
+      "adaptation_angle": "Concrete angle for our brand (short ${repLang} phrase)"
     }
   ]
 }`;
@@ -463,7 +466,7 @@ Return ONLY valid JSON:
               platform: plats[i % plats.length],
               handle: `@${plats[i % plats.length]}_web`,
               title: r.title,
-              hook_pattern: "Найдено через живой поиск Tavily",
+              hook_pattern: t(uiLang, "comp_found_tavily"),
               adaptation_angle: "",
             }));
           }
@@ -545,7 +548,7 @@ Return ONLY valid JSON:
         .filter((ch) => /^https?:\/\//i.test(ch.uri));
 
       if (!chunks.length) {
-        attemptErrors.push(`${att.model}: 0 источников Google Search`);
+        attemptErrors.push(`${att.model}: 0 Google Search sources`);
         continue;
       }
 
@@ -558,7 +561,7 @@ Return ONLY valid JSON:
           platform: plats[i % plats.length],
           handle: `@${plats[i % plats.length]}_web`,
           title: ch.title || "Trending topic",
-          hook_pattern: "Найдено через живой поиск Google",
+          hook_pattern: t(uiLang, "comp_found_google"),
           adaptation_angle: "",
         }));
       }
@@ -578,7 +581,7 @@ Return ONLY valid JSON:
       }).filter((x) => x.title && x.url);
 
       if (groundedItems.length) break;
-      attemptErrors.push(`${att.model}: пустой разбор`);
+      attemptErrors.push(`${att.model}: empty parse`);
     } catch (e) {
       clearTimeout(timer);
       attemptErrors.push(`${att.model}: ${String(e?.message || "timeout").slice(0, 45)}`);
@@ -640,7 +643,7 @@ Return ONLY valid JSON:
     preview,
     used_search: saved > 0,
     sources_count: sourcesCount,
-    error: saved > 0 ? "" : (attemptErrors.join(" | ") || "Google Search не вернул источников"),
+    error: saved > 0 ? "" : (attemptErrors.join(" | ") || "Google Search returned 0 sources"),
   };
 }
 
@@ -789,7 +792,7 @@ export async function buildCompetitorsDashboard(env, brandSlug, lang) {
     outliers.forEach((o, i) => {
       const ico = COMP_PLAT_ICONS[o.platform] || "📺";
       lines.push(
-        `${i + 1}. ${ico} <b>${Number(o.outlier_score).toFixed(1)}×</b> ${escapeHtml(o.handle)} — ${shortWordsLink(o.title, o.url, 4, 30)}`
+        `${i + 1}. ${ico} <b>${Number(o.outlier_score).toFixed(1)}×</b> ${escapeHtml(o.handle)} — ${shortWordsLink(o.title, o.url, 4, 30, lang)}`
       );
     });
   }
@@ -843,7 +846,7 @@ export async function handleCompetitorsCommand(env, chatId) {
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
   const { count, text } = await buildCompetitorsDashboard(env, active, lang);
-  const manageLabel = count > 0 ? `📋 Список (${count})` : "📋 Список";
+  const manageLabel = count > 0 ? t(lang, "comp_btn_list_n", { n: count }) : t(lang, "comp_btn_list");
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text,
@@ -852,8 +855,8 @@ export async function handleCompetitorsCommand(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🔍 Скан YouTube", callback_data: "comp_scan:run" },
-          { text: "🌐 Радар соцсетей", callback_data: "comp_social_scan:run" },
+          { text: t(lang, "comp_btn_scan_yt"), callback_data: "comp_scan:run" },
+          { text: t(lang, "comp_btn_radar"), callback_data: "comp_social_scan:run" },
         ],
         [
           { text: t(lang, "btn_discover_comp"), callback_data: "comp_discover:run" },
@@ -874,7 +877,7 @@ export async function handleAddCompetitorCommand(env, chatId, trimmed) {
   if (!parsed.handle) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `${t(lang, "comp_usage")}\n\n<i>Поддерживаются: YouTube (<code>@канал</code>), Telegram (<code>https://t.me/канал</code> или <code>tg:@канал</code>) и Threads (<code>th:@аккаунт</code>).</i>`,
+      text: `${t(lang, "comp_usage")}\n\n${t(lang, "comp_add_hint")}`,
       parse_mode: "HTML",
     });
     return;
@@ -930,7 +933,7 @@ export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, ar
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `${t(lang, "comp_usage")}\n\n<i>Примеры для всех площадок:</i>\n• YouTube: <code>/add_comp @channel</code>\n• TikTok: <code>/add_comp tt:@account</code>\n• Instagram: <code>/add_comp ig:@account</code>\n• Telegram: <code>/add_comp https://t.me/channel</code>\n• Threads: <code>/add_comp th:@account</code>\n• X: <code>/add_comp x:@account</code>`,
+      text: `${t(lang, "comp_usage")}\n\n${t(lang, "comp_add_examples")}`,
       parse_mode: "HTML",
     });
     return true;
@@ -956,72 +959,70 @@ export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, ar
   }
 
   if (action === "comp_social_scan") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🌐 Ищу свежие прорывы..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "comp_toast_radar") });
     const work = async () => {
-    const [tgRes, radarRes] = await Promise.all([
-      scanTelegramCompetitors(env, active).catch(() => ({ total_channels: 0, scanned: 0, outliers: 0, preview: [], failed_handles: [] })),
-      scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {}, preview: [] })),
-    ]);
-    const bp = radarRes.by_platform || {};
-    const tgTotal = tgRes.total_channels || tgRes.scanned || 0;
-    const tgNote = tgTotal === 0 ? " (добавь через /add_comp https://t.me/канал)" : "";
-    const lines = [
-      radarRes.outliers > 0 || (tgRes.outliers || 0) > 0
-        ? `✅ <b>Радар прорывов завершён</b> (живых источников: ${radarRes.sources_count || 0}):`
-        : "⚠️ <b>Радар вернул 0 прорывов:</b>",
-      `• 💬 Telegram: рабочих ${tgRes.scanned || 0}/${tgTotal}, прорывов ${tgRes.outliers || 0}${tgNote}`,
-      `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
-      `• 🧵 Threads: ${bp.threads || 0} · 𝕏 X: ${bp.x || 0}`,
-    ];
-    if (Array.isArray(tgRes.failed_handles) && tgRes.failed_handles.length) {
-      lines.push(`⚠️ Без t.me/s превью: <code>${escapeHtml(tgRes.failed_handles.slice(0, 6).join(", "))}</code>`);
-    }
-    if (radarRes.error) {
-      lines.push(`⚠️ Детали: <code>${escapeHtml(radarRes.error)}</code>`);
-    }
-
-    const combinedPreview = [
-      ...(Array.isArray(tgRes.preview) ? tgRes.preview : []),
-      ...(Array.isArray(radarRes.preview) ? radarRes.preview : []),
-    ].slice(0, 6);
-
-    if (combinedPreview.length) {
-      await env.DB.prepare(
-        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-      ).bind(`radar_preview:${active}`, JSON.stringify(combinedPreview)).run().catch(() => {});
-
-      lines.push("", "🔥 <b>Свежие темы и прорывы:</b>");
-      combinedPreview.forEach((p, idx) => {
-        const ico = COMP_PLAT_ICONS[p.platform] || "🌐";
-        const h = p.hook ? ` — <i>${escapeHtml(p.hook)}</i>` : "";
-        lines.push(`${idx + 1}. ${ico} ${shortWordsLink(p.title, p.url, 5, 36)}${h}`);
-      });
-    }
-    if (combinedPreview.length) {
-      lines.push("", "<i>Жми «⚡ Питч #N», чтобы сразу превратить тему в готовый сценарий/пост.</i>");
-    }
-
-    const kb = [];
-    for (let i = 0; i < combinedPreview.length; i += 2) {
-      const row = [{ text: `⚡ Питч #${i + 1}`, callback_data: `radar_pitch:${i + 1}` }];
-      if (combinedPreview[i + 1]) {
-        row.push({ text: `⚡ Питч #${i + 2}`, callback_data: `radar_pitch:${i + 2}` });
+      const [tgRes, radarRes] = await Promise.all([
+        scanTelegramCompetitors(env, active).catch(() => ({ total_channels: 0, scanned: 0, outliers: 0, preview: [], failed_handles: [] })),
+        scanThreadsTrendsAndCompetitors(env, active).catch(() => ({ outliers: 0, by_platform: {}, preview: [] })),
+      ]);
+      const bp = radarRes.by_platform || {};
+      const tgTotal = tgRes.total_channels || tgRes.scanned || 0;
+      const tgNote = tgTotal === 0 ? t(lang, "comp_tg_add_note") : "";
+      const lines = [
+        radarRes.outliers > 0 || (tgRes.outliers || 0) > 0
+          ? t(lang, "comp_radar_done", { n: radarRes.sources_count || 0 })
+          : t(lang, "comp_radar_zero"),
+        t(lang, "comp_radar_tg_line", { scanned: tgRes.scanned || 0, total: tgTotal, outliers: tgRes.outliers || 0, note: tgNote }),
+        `• 🎵 TikTok: ${bp.tiktok || 0} · 📸 Instagram: ${bp.instagram || 0}`,
+        `• 🧵 Threads: ${bp.threads || 0} · 𝕏 X: ${bp.x || 0}`,
+      ];
+      if (Array.isArray(tgRes.failed_handles) && tgRes.failed_handles.length) {
+        lines.push(t(lang, "comp_radar_failed_tg", { list: escapeHtml(tgRes.failed_handles.slice(0, 6).join(", ")) }));
       }
-      kb.push(row);
-    }
-    kb.push([
-      { text: "🔄 Ещё темы", callback_data: "comp_social_scan:fresh" },
-      { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
-    ]);
+      if (radarRes.error) {
+        lines.push(t(lang, "comp_radar_details", { err: escapeHtml(radarRes.error) }));
+      }
 
-    await tgApi(token, "sendMessage", {
-      chat_id: chatId,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      text: lines.join("\n"),
-      reply_markup: { inline_keyboard: kb },
-    });
+      const combinedPreview = [
+        ...(Array.isArray(tgRes.preview) ? tgRes.preview : []),
+        ...(Array.isArray(radarRes.preview) ? radarRes.preview : []),
+      ].slice(0, 6);
+
+      if (combinedPreview.length) {
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+        ).bind(`radar_preview:${active}`, JSON.stringify(combinedPreview)).run().catch(() => {});
+
+        lines.push("", t(lang, "comp_radar_fresh_hdr"));
+        combinedPreview.forEach((p, idx) => {
+          const ico = COMP_PLAT_ICONS[p.platform] || "🌐";
+          const h = p.hook ? ` — <i>${escapeHtml(p.hook)}</i>` : "";
+          lines.push(`${idx + 1}. ${ico} ${shortWordsLink(p.title, p.url, 5, 36, lang)}${h}`);
+        });
+        lines.push("", t(lang, "comp_radar_pitch_hint"));
+      }
+
+      const kb = [];
+      for (let i = 0; i < combinedPreview.length; i += 2) {
+        const row = [{ text: t(lang, "comp_btn_pitch_n", { n: i + 1 }), callback_data: `radar_pitch:${i + 1}` }];
+        if (combinedPreview[i + 1]) {
+          row.push({ text: t(lang, "comp_btn_pitch_n", { n: i + 2 }), callback_data: `radar_pitch:${i + 2}` });
+        }
+        kb.push(row);
+      }
+      kb.push([
+        { text: t(lang, "comp_btn_more_radar"), callback_data: "comp_social_scan:fresh" },
+        { text: t(lang, "btn_competitors"), callback_data: "comp_open:dashboard" },
+      ]);
+
+      await tgApi(token, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        text: lines.join("\n"),
+        reply_markup: { inline_keyboard: kb },
+      });
     };
     if (ctx?.waitUntil) ctx.waitUntil(work());
     else await work();
@@ -1033,7 +1034,7 @@ export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, ar
     const msgKey = action === "comp_scan" ? "comp_scan_started" : "comp_discover_started";
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: action === "comp_scan" ? "🔍 Сканирую конкурентов..." : "🔭 Ищу конкурентов...",
+      text: action === "comp_scan" ? t(lang, "comp_toast_scan") : t(lang, "comp_toast_disc"),
     });
     const work = async () => {
       if (action === "comp_scan") {
@@ -1062,7 +1063,7 @@ export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, ar
   }
 
   if (action === "comp_breakouts") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🚀 Ищу малые прорывы..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "comp_toast_brk") });
     const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
       topic: "breakout_hunter",
@@ -1072,10 +1073,10 @@ export async function handleCompetitorsCallback(env, ctx, chatId, cb, action, ar
       tier: "t4",
     });
     if (!dispatch.ok) {
-      await sendText(token, chatId, `⚠️ Не удалось запустить поиск прорывов: ${dispatch.error}`);
+      await sendText(token, chatId, t(lang, "comp_brk_fail", { err: dispatch.error }));
       return true;
     }
-    await sendText(token, chatId, `🚀 Запустил охоту за прорывными роликами на малых каналах для ${active} (~20–40 сек)...`);
+    await sendText(token, chatId, t(lang, "comp_brk_started", { brand: active }));
     return true;
   }
 

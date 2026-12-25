@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.0"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.1"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -87,7 +87,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(calSrc.includes('callback_data: "cal_tierstats:preview"'));
   assert.ok(calSrc.includes("export function prettyTier"));
   assert.ok(calSrc.includes('id: "mon_tt_st"') && calSrc.includes('id: "tue_ig_st"'));
-  assert.ok(pitchSrc.includes("T1.1 Карточка") && pitchSrc.includes("T1.2 + Фото") && pitchSrc.includes("T2.1 Карусель") && pitchSrc.includes("T2.2 + Фото"));
+  assert.ok(pitchSrc.includes("p_btn_t1_1") && pitchSrc.includes("p_btn_t1_2") && pitchSrc.includes("p_btn_t2_1") && pitchSrc.includes("p_btn_t2_2"));
   assert.ok(calSrc.includes("skipLegacyMigrate: true"));
   assert.ok(calSrc.includes("const TEMPLATE_VERSION = 9;"));
   assert.ok(calSrc.includes("export function isMainFeedSlot"));
@@ -102,7 +102,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(calSrc.includes("resolveAssetForSlot"));
   assert.ok(calSrc.includes("resolveTemplateTier"));
   assert.ok(calSrc.includes("thPayload.imageUrls"));
-  assert.ok(pitchSrc.includes("🏛 Разбор ИИ"));
+  assert.ok(pitchSrc.includes("p_btn_ai_review"));
 });
 // === v6.5.0 REAL BEHAVIORAL SCENARIO TESTS (audit regressions) ===
 import workerApp from "../src/index.js";
@@ -721,6 +721,7 @@ test("v6.6.0 Worker i18n locales & zero Cyrillic in 12 core Worker modules", () 
     "uk_purity.js", "tavily.js", "i18n.js", "telegram.js", "x.js",
     "instagram.js", "threads.js", "tiktok.js", "brands.js",
     "queue.js", "signals.js", "reports.js",
+    "pitch.js", "competitors.js", "index.js",
   ];
   for (const fname of cleanModules) {
     const src = fs.readFileSync(new URL(`../src/${fname}`, import.meta.url), "utf8");

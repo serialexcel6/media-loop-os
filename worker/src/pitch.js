@@ -20,8 +20,9 @@ import { getTelegramChannelConfig, getTopInsightsForPrompt } from "./analytics.j
 import { getEternalTopicLedger } from "./signals.js";
 import { getCompetitorInsightsForPrompt } from "./competitors.js";
 import { tavilySearch } from "./tavily.js";
+import { getUiLang, t } from "./i18n.js";
 
-export function formatPitchCardHtml(jobId, brand, pitch) {
+export function formatPitchCardHtml(jobId, brand, pitch, uiLang = "en") {
   const title = String(pitch.title || "Untitled").trim();
   const summary = String(pitch.pitch_summary || "").trim();
   const value = String(pitch.viewer_value || "").trim();
@@ -32,61 +33,58 @@ export function formatPitchCardHtml(jobId, brand, pitch) {
     : [];
 
   const parts = [`🎯 <b>${escapeHtml(title)}</b>`];
-  if (summary) parts.push(`📌 <b>О чём:</b> ${escapeHtml(summary)}`);
-  if (value) parts.push(`💡 <b>Ценность:</b> ${escapeHtml(value)}`);
-  if (research) parts.push(`🔬 <b>Опора:</b> ${escapeHtml(research)}`);
+  if (summary) parts.push(t(uiLang, "p_about", { val: escapeHtml(summary) }));
+  if (value) parts.push(t(uiLang, "p_value", { val: escapeHtml(value) }));
+  if (research) parts.push(t(uiLang, "p_basis", { val: escapeHtml(research) }));
   if (points.length) {
-    parts.push(`📋 <b>Тезисы:</b>\n${points.map((p) => `• ${escapeHtml(p)}`).join("\n")}`);
+    parts.push(t(uiLang, "p_points", { lines: points.map((p) => `• ${escapeHtml(p)}`).join("\n") }));
   }
-  if (hook) parts.push(`🎣 <b>Хук:</b> <i>${escapeHtml(hook)}</i>`);
-  parts.push(`<code>[${escapeHtml(brand)} • Job: ${escapeHtml(jobId)}]</code>\nВыбери формат производства:`);
+  if (hook) parts.push(t(uiLang, "p_hook", { val: escapeHtml(hook) }));
+  parts.push(t(uiLang, "p_pick_fmt", { brand: escapeHtml(brand), jobId: escapeHtml(jobId) }));
   return parts.join("\n\n");
 }
 
-export function buildPitchKeyboard(jobId) {
+export function buildPitchKeyboard(jobId, uiLang = "en") {
   return {
     inline_keyboard: [
       [
-        { text: "🖼 T1.1 Карточка", callback_data: `tier_t1:${jobId}` },
-        { text: "🌑 T1.2 + Фото", callback_data: `tier_t1_1:${jobId}` },
+        { text: t(uiLang, "p_btn_t1_1"), callback_data: `tier_t1:${jobId}` },
+        { text: t(uiLang, "p_btn_t1_2"), callback_data: `tier_t1_1:${jobId}` },
       ],
       [
-        { text: "🎠 T2.1 Карусель", callback_data: `tier_t2:${jobId}` },
-        { text: "🌌 T2.2 + Фото", callback_data: `tier_t2_1:${jobId}` },
+        { text: t(uiLang, "p_btn_t2_1"), callback_data: `tier_t2:${jobId}` },
+        { text: t(uiLang, "p_btn_t2_2"), callback_data: `tier_t2_1:${jobId}` },
       ],
       [
-        { text: "🎬 T3 Мини-фильм", callback_data: `tier_t3:${jobId}` },
-        { text: "🎭 T4 Диалог", callback_data: `tier_t4:${jobId}` },
+        { text: t(uiLang, "p_btn_t3"), callback_data: `tier_t3:${jobId}` },
+        { text: t(uiLang, "p_btn_t4"), callback_data: `tier_t4:${jobId}` },
       ],
       [
-        { text: "🔥 T5 Флагман", callback_data: `tier_t5:${jobId}` },
-        { text: "💡 В идеи", callback_data: `save_idea:${jobId}` },
+        { text: t(uiLang, "p_btn_t5"), callback_data: `tier_t5:${jobId}` },
+        { text: t(uiLang, "p_btn_idea"), callback_data: `save_idea:${jobId}` },
       ],
       [
-        { text: "🔄 Другой угол", callback_data: `repitch:${jobId}` },
-        { text: "❌ Пропустить", callback_data: `skip:${jobId}` },
+        { text: t(uiLang, "p_btn_repitch"), callback_data: `repitch:${jobId}` },
+        { text: t(uiLang, "p_btn_skip"), callback_data: `skip:${jobId}` },
       ],
     ],
   };
 }
 
-export function formatTikTokKitHtml(jobId, script) {
+export function formatTikTokKitHtml(jobId, script, uiLang = "en") {
   const seo = (script.tiktok_seo_caption || script.caption || "").trim();
   const hashtags = (script.tiktok_hashtags || script.hashtags || []).join(" ").trim();
   const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
   const music = script.tiktok_music || {};
-  const track = music.track || "Спокойный инструментальный фон";
-  const mood = music.mood || "спокойный, атмосферный";
+  const track = music.track || t(uiLang, "p_tt_default_track");
+  const mood = music.mood || t(uiLang, "p_tt_default_mood");
   const vol = music.volume_pct || "10%";
 
   return (
     `📱 <b>TikTok Publish Kit</b> (Job: <code>${escapeHtml(jobId)}</code>)\n\n` +
-    `<b>1. Описание + 5 хэштегов</b> <i>(нажми на блок, чтобы скопировать)</i>:\n` +
+    t(uiLang, "p_tt_kit_desc") +
     `<pre>${escapeHtml(copyBlock)}</pre>\n\n` +
-    `<b>2. 🎵 Музыка для TikTok:</b>\n` +
-    `• Трек: <code>${escapeHtml(track)}</code>\n` +
-    `• Настроение: ${escapeHtml(mood)}\n` +
-    `• Громкость под голос: ${escapeHtml(vol)}`
+    t(uiLang, "p_tt_kit_music", { track: escapeHtml(track), mood: escapeHtml(mood), vol: escapeHtml(vol) })
   );
 }
 
@@ -143,7 +141,7 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
     ukPurity ? `\n${ukPurity}` : "",
     "Return ONLY valid JSON (no markdown commentary) with this exact schema:",
     "{",
-    `  "title": "Punchy everyday title in ${lang} on «ти» (max 52 chars, ZERO academic terms like когнітивне перевантаження / префронтальна кора)",`,
+    `  "title": "Punchy everyday title in ${lang} using consistent direct 2nd-person singular address (max 52 chars, ZERO abstract clinical or textbook jargon)",`,
     `  "pitch_summary": "1-2 crisp sentences in ${lang} explaining the exact angle of this piece",`,
     `  "viewer_value": "1 specific, concrete takeaway or practical tool the viewer gets in ${lang} (never generic fluff)",`,
     `  "research_basis": "1-2 sentences in ${lang} naming ONLY a genuinely matching real study/mechanism (NEVER falsely cite Kahneman & Tversky for relationship topics)",`,
@@ -238,12 +236,13 @@ export async function callGeminiPitch(env, brandSlug, topic, isRepitch = false) 
 }
 
 export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, isRepitch = false) {
+  const uiLang = await getUiLang(env);
   try {
     const { pitch, error } = await callGeminiPitch(env, brand, topic, isRepitch);
     if (!pitch) {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: `⏳ Gemini в Worker не ответил быстро (${error}) — переключил питч на резервный GitHub Actions (Job: ${jobId})...`,
+        text: t(uiLang, "p_fallback_actions", { error, jobId }),
       });
       const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
         brand,
@@ -256,7 +255,7 @@ export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice
       if (!dispatch.ok) {
         await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
           chat_id: chatId,
-          text: `⚠️ Не удалось подготовить питч: ${dispatch.error}`,
+          text: t(uiLang, "p_pitch_fail", { err: dispatch.error }),
         });
       }
       return;
@@ -264,9 +263,9 @@ export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice
 
     const tgResp = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: formatPitchCardHtml(jobId, brand, pitch),
+      text: formatPitchCardHtml(jobId, brand, pitch, uiLang),
       parse_mode: "HTML",
-      reply_markup: buildPitchKeyboard(jobId),
+      reply_markup: buildPitchKeyboard(jobId, uiLang),
     });
     const msgId = tgResp?.result?.message_id || null;
 
@@ -285,17 +284,18 @@ export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice
     console.error("[runFastWorkerPitch] fatal:", String(fatal));
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `⚠️ Ошибка при подготовке питча (Job: ${jobId}): ${String(fatal).slice(0, 200)}`,
+      text: t(uiLang, "p_pitch_fatal", { jobId, err: String(fatal).slice(0, 200) }),
     });
   }
 }
 
 export async function handleNewCommand(env, ctx, chatId, trimmed) {
+  const uiLang = await getUiLang(env);
   const topic = trimmed.replace(/^\/new(@\S+)?\s*/i, "").trim();
   if (!topic) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: "Напиши тему после команды, например:\n/new <твоя тема ролика>",
+      text: t(uiLang, "p_new_usage"),
     });
     return;
   }
@@ -314,7 +314,7 @@ export async function handleNewCommand(env, ctx, chatId, trimmed) {
   if (env.GEMINI_API_KEY) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `🧠 Анализирую тему для «${profile.display_name}» (${brand})...\nТема: ${topic}\nJob: ${jobId}\n\nПитч с выбором формата (T1–T5) придёт через ~10–15 секунд.`,
+      text: t(uiLang, "p_new_analyzing", { name: profile.display_name, brand, topic, jobId }),
     });
     ctx.waitUntil(runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, false));
     return;
@@ -334,19 +334,20 @@ export async function handleNewCommand(env, ctx, chatId, trimmed) {
       .run();
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
-      text: `⚠️ Не удалось запустить GitHub Actions:\n${dispatch.error}`,
+      text: t(uiLang, "p_actions_err", { err: dispatch.error }),
     });
     return;
   }
 
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
-    text: `🧠 Готовлю питч через Actions (${brand})\nТема: ${topic}\nJob: ${jobId}`,
+    text: t(uiLang, "p_new_actions", { brand, topic, jobId }),
   });
 }
 
 export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action, jobId) {
   const token = env.TELEGRAM_BOT_TOKEN;
+  const uiLang = await getUiLang(env);
   const activeBrand = await getActiveBrand(env);
 
   if (action === "repitch") {
@@ -357,12 +358,12 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
 
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: "🔄 Ищу другой угол...",
+      text: t(uiLang, "p_toast_repitch"),
     });
     if (env.GEMINI_API_KEY) {
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
-        text: `🔄 Ищу другой ракурс и исследование по теме «${topic}» (~10–15 сек)...`,
+        text: t(uiLang, "p_repitch_fast", { topic }),
       });
       ctx.waitUntil(runFastWorkerPitch(env, chatId, jobId, brand, topic, voice, true));
       return true;
@@ -377,7 +378,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: dispatch.ok ? `🔄 Готовлю другой заход по теме «${topic}»...` : `⚠️ Ошибка: ${dispatch.error}`,
+      text: dispatch.ok ? t(uiLang, "p_repitch_actions", { topic }) : t(uiLang, "p_err_prefix", { err: dispatch.error }),
     });
     return true;
   }
@@ -392,60 +393,60 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const hasPhoto = tier === "t1_1" || tier === "t2_1";
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: action === "edit_menu" ? "🎛 Правки" : "◀️ Основное меню",
+      text: action === "edit_menu" ? t(uiLang, "p_toast_edit") : t(uiLang, "p_toast_main"),
     });
     let kb;
     if (action === "edit_menu") {
       if (isStatic || isCarousel) {
         const toggleLbl = isStatic
-          ? (hasPhoto ? "⬛ В T1.1 (без фото)" : "🌑 В T1.2 (+ фото)")
-          : (hasPhoto ? "⬛ В T2.1 (без фото)" : "🌌 В T2.2 (+ фото)");
+          ? (hasPhoto ? t(uiLang, "p_btn_to_t1_1") : t(uiLang, "p_btn_to_t1_2"))
+          : (hasPhoto ? t(uiLang, "p_btn_to_t2_1") : t(uiLang, "p_btn_to_t2_2"));
         const row1 = [{ text: toggleLbl, callback_data: `toggle_visual:${jobId}` }];
         if (hasPhoto) {
-          row1.push({ text: isStatic ? "🖼 Новый фон" : "🖼 Новые фоны", callback_data: `regen_bg:${jobId}` });
+          row1.push({ text: isStatic ? t(uiLang, "p_btn_new_bg") : t(uiLang, "p_btn_new_bgs"), callback_data: `regen_bg:${jobId}` });
         }
         kb = [
           row1,
           [
-            { text: "📐 Ссылки 9:16 и 4:5", callback_data: `show_ratios:${jobId}` },
-            { text: "🛠 Пересобрать", callback_data: `repair:${jobId}` },
+            { text: t(uiLang, "p_btn_ratios"), callback_data: `show_ratios:${jobId}` },
+            { text: t(uiLang, "p_btn_rebuild"), callback_data: `repair:${jobId}` },
           ],
           [
-            { text: "🔄 Перегенерировать", callback_data: `regen:${jobId}` },
-            { text: "◀️ Назад", callback_data: `edit_back:${jobId}` },
+            { text: t(uiLang, "p_btn_regen"), callback_data: `regen:${jobId}` },
+            { text: t(uiLang, "p_btn_back"), callback_data: `edit_back:${jobId}` },
           ],
         ];
       } else {
         kb = [
           [
-            { text: "🎵 Сменить трек", callback_data: `remix_music:${jobId}` },
+            { text: t(uiLang, "p_btn_swap_track"), callback_data: `remix_music:${jobId}` },
             { text: "🔉 −2%", callback_data: `vol_down:${jobId}` },
             { text: "🔊 +2%", callback_data: `vol_up:${jobId}` },
           ],
           [
-            { text: "🛠 Пересобрать", callback_data: `repair:${jobId}` },
-            { text: "✏️ Команды", callback_data: `repair_help:${jobId}` },
+            { text: t(uiLang, "p_btn_rebuild"), callback_data: `repair:${jobId}` },
+            { text: t(uiLang, "p_btn_cmds"), callback_data: `repair_help:${jobId}` },
           ],
           [
-            { text: "🔄 Перегенерировать", callback_data: `regen:${jobId}` },
-            { text: "◀️ Назад", callback_data: `edit_back:${jobId}` },
+            { text: t(uiLang, "p_btn_regen"), callback_data: `regen:${jobId}` },
+            { text: t(uiLang, "p_btn_back"), callback_data: `edit_back:${jobId}` },
           ],
         ];
       }
     } else {
-      const editBtnText = (isStatic || isCarousel) ? "🎛 Правки" : "🎛 Правки / Звук";
+      const editBtnText = (isStatic || isCarousel) ? t(uiLang, "p_btn_edit") : t(uiLang, "p_btn_edit_audio");
       kb = [
         [
-          { text: "✅ Опубликовать", callback_data: `approve:${jobId}` },
-          { text: "📅 В календарь", callback_data: `vault_sched_menu:${jobId}` },
+          { text: t(uiLang, "p_btn_approve"), callback_data: `approve:${jobId}` },
+          { text: t(uiLang, "p_btn_calendar"), callback_data: `vault_sched_menu:${jobId}` },
         ],
         [
-          { text: "🏛 Разбор ИИ", callback_data: `ai_review:${jobId}` },
-          { text: "📦 В хранилище", callback_data: `vault:${jobId}` },
+          { text: t(uiLang, "p_btn_ai_review"), callback_data: `ai_review:${jobId}` },
+          { text: t(uiLang, "p_btn_vault"), callback_data: `vault:${jobId}` },
         ],
         [
           { text: editBtnText, callback_data: `edit_menu:${jobId}` },
-          { text: "❌ Пропустить", callback_data: `skip:${jobId}` },
+          { text: t(uiLang, "p_btn_skip"), callback_data: `skip:${jobId}` },
         ],
       ];
     }
@@ -466,12 +467,12 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const u9 = String(meta.drive_url_9x16 || "");
     const u4 = String(meta.drive_url_4x5 || meta.drive_url || "");
     const uc = String(meta.cover_4x5_url || "");
-    const lines = [`📐 <b>Оригиналы на Google Drive</b> (<code>${escapeHtml(jobId)}</code>)`];
-    if (u9) lines.push(`• <a href="${escapeHtml(u9)}">9:16 (TikTok / Reels / Stories)</a>`);
-    if (u4) lines.push(`• <a href="${escapeHtml(u4)}">4:5 (IG Пост / Карусель / YT Дописи)</a>`);
-    if (uc) lines.push(`• <a href="${escapeHtml(uc)}">Обложка 4:5 (X-тред)</a>`);
-    if (lines.length === 1) lines.push("Ссылки ещё не сохранены — пересобери карточку.");
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "📐 Ссылки на Drive" });
+    const lines = [t(uiLang, "p_ratios_hdr", { jobId: escapeHtml(jobId) })];
+    if (u9) lines.push(t(uiLang, "p_ratios_9", { u: escapeHtml(u9) }));
+    if (u4) lines.push(t(uiLang, "p_ratios_4", { u: escapeHtml(u4) }));
+    if (uc) lines.push(t(uiLang, "p_ratios_c", { u: escapeHtml(uc) }));
+    if (lines.length === 1) lines.push(t(uiLang, "p_ratios_empty"));
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_drive_links") });
     await tgApi(token, "sendMessage", { chat_id: chatId, text: lines.join("\n"), parse_mode: "HTML", disable_web_page_preview: true });
     return true;
   }
@@ -479,7 +480,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   if (action === "toggle_visual" || action === "regen_bg") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_job_not_found") });
       return true;
     }
     let meta = {};
@@ -497,48 +498,28 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       mode: "repair",
       tier: dispatchTier,
     });
-    const toast = action === "toggle_visual" ? "🔄 Переключаю стиль..." : "🖼 Генерирую новый фон...";
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: dispatch.ok ? toast : "⚠️ Ошибка" });
+    const toast = action === "toggle_visual" ? t(uiLang, "p_toast_toggle") : t(uiLang, "p_toast_regen_bg");
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: dispatch.ok ? toast : t(uiLang, "p_toast_err") });
     await sendText(
       token,
       chatId,
       dispatch.ok
-        ? `${toast} (Job: ${jobId}, 9:16 + 4:5 обновятся через ~15–25 сек).`
-        : `⚠️ Не удалось запустить правку: ${dispatch.error}`
+        ? t(uiLang, "p_style_running", { toast, jobId })
+        : t(uiLang, "p_repair_fail", { err: dispatch.error })
     );
     return true;
   }
 
   if (action === "repair_help") {
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Команды правки" });
-    await sendText(
-      token,
-      chatId,
-      [
-        `✏️ Точечная правка ролика (Job: ${jobId}):`,
-        "",
-        "• Заменить слово в субтитрах (0% лимитов):",
-        "/fix старое -> новое",
-        "",
-        "• Перерисовать только 1 сцену (60 Neurons):",
-        "/fix_scene 4",
-        "",
-        "• Перерисовать сцену со своим промптом:",
-        "/fix_scene 4 dark misty bridge at night",
-        "",
-        "• Переозвучить другим голосом (сцены сохранятся!):",
-        "/fix_voice Algenib (♂ нуар) | Orus (♂) | Enceladus (♂) | Algieba (♂)",
-        "/fix_voice Kore (♀ сильный) | Gacrux (♀) | Despina (♀)",
-        "или с тоном: /fix_voice Kore медленно, спокойно, с паузами",
-      ].join("\n")
-    );
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_cmds") });
+    await sendText(token, chatId, t(uiLang, "p_repair_help", { jobId }));
     return true;
   }
 
   if (action === "ai_review") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_job_not_found") });
       return true;
     }
     let meta = {};
@@ -551,15 +532,11 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       mode: "review_preview",
       tier: String(meta.tier || "t4"),
     });
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🏛 Отправляю превью агентам..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_ai_review") });
     if (dispatch.ok) {
-      await sendText(
-        token,
-        chatId,
-        `🏛 Отправил превью (${jobId}) на разбор агентам (Дима, Витя, Изюм). Вердикт на русском + кнопка правок придут отдельным сообщением через ~30–45 сек.`
-      );
+      await sendText(token, chatId, t(uiLang, "p_ai_review_sent", { jobId }));
     } else {
-      await sendText(token, chatId, `⚠️ Не удалось запустить разбор агентов: ${dispatch.error}`);
+      await sendText(token, chatId, t(uiLang, "p_ai_review_fail", { err: dispatch.error }));
     }
     return true;
   }
@@ -567,14 +544,14 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   if (action === "ai_fix") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_job_not_found") });
       return true;
     }
     let meta = {};
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
     const rev = meta.preview_review || {};
     const fixPlan = rev.fix_plan || {};
-    const fixSummary = String(rev.fix_summary || "точечные правки по замечаниям агентов").trim();
+    const fixSummary = String(rev.fix_summary || t(uiLang, "p_fix_default")).trim();
     const hasPlan = Boolean(
       (fixPlan.scene_fixes && fixPlan.scene_fixes.length) ||
       (fixPlan.beat_fixes && fixPlan.beat_fixes.length) ||
@@ -586,7 +563,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       Number(fixPlan.music_volume_delta || 0) !== 0
     );
     if (!hasPlan) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "План правок пуст — сначала запусти Разбор агентов" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_fix_empty") });
       return true;
     }
 
@@ -603,15 +580,11 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       mode: "repair",
       tier: String(meta.tier || "t4"),
     });
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🔧 Применяю правки ИИ..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_ai_fix") });
     if (dispatch.ok) {
-      await sendText(
-        token,
-        chatId,
-        `🔧 Применяю правки агентов для ${jobId}:\n• ${fixSummary}\n\nОбновлённое превью с новой оценкой скоро придёт.`
-      );
+      await sendText(token, chatId, t(uiLang, "p_ai_fix_sent", { jobId, summary: fixSummary }));
     } else {
-      await sendText(token, chatId, `⚠️ Не удалось запустить авто-правку: ${dispatch.error}`);
+      await sendText(token, chatId, t(uiLang, "p_ai_fix_fail", { err: dispatch.error }));
     }
     return true;
   }
@@ -619,7 +592,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   if (action === "repair") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_job_not_found") });
       return true;
     }
     let meta = {};
@@ -636,15 +609,11 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       mode: "repair",
       tier: String(meta.tier || "t4"),
     });
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "🛠 Пересобираю монтаж..." });
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_rebuild") });
     if (dispatch.ok) {
-      await sendText(
-        token,
-        chatId,
-        `🛠 Пересобираю монтаж из сохранённых исходников на Drive (те же сцены и голос, 0% лимитов AI, Job: ${jobId})...`
-      );
+      await sendText(token, chatId, t(uiLang, "p_rebuild_sent", { jobId }));
     } else {
-      await sendText(token, chatId, `⚠️ Не удалось запустить пересборку: ${dispatch.error}`);
+      await sendText(token, chatId, t(uiLang, "p_rebuild_fail", { err: dispatch.error }));
     }
     return true;
   }
@@ -652,7 +621,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   if (action === "vol_down" || action === "vol_up") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
     if (!existingJob) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "Задача не найдена" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_job_not_found") });
       return true;
     }
     let meta = {};
@@ -667,7 +636,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     if (nextVol === curVol) {
       await tgApi(token, "answerCallbackQuery", {
         callback_query_id: cb.id,
-        text: `Громкость музыки уже на пределе (${curVol}%)`,
+        text: t(uiLang, "p_vol_limit", { vol: curVol }),
       });
       return true;
     }
@@ -692,111 +661,29 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     const icon = action === "vol_up" ? "🔊" : "🔉";
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: `${icon} Музыка: ${curVol}% → ${nextVol}%`,
+      text: t(uiLang, "p_toast_vol", { icon, cur: curVol, next: nextVol }),
     });
     if (dispatch.ok) {
-      await sendText(
-        token,
-        chatId,
-        `${icon} Меняю громкость фоновой музыки: ${curVol}% → ${nextVol}% (голос и видео без изменений, 0% лимитов, Job: ${jobId})...`
-      );
+      await sendText(token, chatId, t(uiLang, "p_vol_sent", { icon, cur: curVol, next: nextVol, jobId }));
     } else {
-      await sendText(token, chatId, `⚠️ Не удалось запустить смену громкости: ${dispatch.error}`);
+      await sendText(token, chatId, t(uiLang, "p_vol_fail", { err: dispatch.error }));
     }
     return true;
   }
 
   const tierActions = {
-    tier_t1: {
-      mode: "render",
-      tier: "t1",
-      visualStyle: "pure",
-      toast: "🖼 Запускаю T1 (PNG 9:16 + 4:5)!",
-      msg: `🖼 Питч утверждён (T1 чистая статика PNG 9:16 + 4:5, Job: ${jobId}) — собираю превью (~15 сек)...`,
-      clearButtons: true,
-    },
-    tier_t1_1: {
-      mode: "render",
-      tier: "t1",
-      logicalTier: "t1_1",
-      visualStyle: "photo",
-      toast: "🌑 Запускаю T1.1 (+ нуар-фото)!",
-      msg: `🌑 Питч утверждён (T1.1 статика с нуар-фото 9:16 + 4:5, Job: ${jobId}) — собираю превью (~20 сек)...`,
-      clearButtons: true,
-    },
-    tier_t2: {
-      mode: "render",
-      tier: "t2",
-      visualStyle: "pure",
-      toast: "🎠 Запускаю T2 Карусель (5 сл.)!",
-      msg: `🎠 Питч утверждён (T2 Карусель 5 слайдов 9:16 + 4:5, Job: ${jobId}) — рисую слайды...`,
-      clearButtons: true,
-    },
-    tier_t2_1: {
-      mode: "render",
-      tier: "t2",
-      logicalTier: "t2_1",
-      visualStyle: "photo",
-      toast: "🌌 Запускаю T2.1 Карусель (+ фото)!",
-      msg: `🌌 Питч утверждён (T2.1 визуальная карусель 5 слайдов 9:16 + 4:5, Job: ${jobId}) — генерирую нуар-фоны и слайды...`,
-      clearButtons: true,
-    },
-    tier_t3: {
-      mode: "render",
-      tier: "t3",
-      toast: "🎬 Запускаю T3 Мини-фильм!",
-      msg: `🎬 Питч утверждён (T3 Мини-фильм 20–25с: 2-проходная режиссура + быстрые склейки + forced alignment, Job: ${jobId}) — превью скоро придёт.`,
-      clearButtons: true,
-    },
-    tier_t4: {
-      mode: "t4_kit",
-      tier: "t4",
-      toast: "🎭 Готовлю T4 Диалог Kit!",
-      msg: `🎭 Готовлю T4 Двухголосый диалог (30–40с): сценарий на 2 голоса + OTS/реакции для Google Flow + папка 05-FLOW-INBOX/${jobId}...`,
-      clearButtons: true,
-    },
-    t4_assemble: {
-      mode: "t4_assemble",
-      tier: "t4",
-      toast: "⚡ Собираю T4 из Drive!",
-      msg: `⚡ Забираю кадры/клипы актёров из 05-FLOW-INBOX/${jobId}, озвучиваю на 2 голоса и собираю T4 (Clean + Master)...`,
-      clearButtons: false,
-    },
-    t4_auto_render: {
-      mode: "render",
-      tier: "t4",
-      toast: "🎬 Авто-рендер T4 (FLUX)!",
-      msg: `🎬 Запускаю быстрый авто-рендер T4 на 2 голоса (FLUX + forced alignment, Job: ${jobId})...`,
-      clearButtons: true,
-    },
-    render_job: {
-      mode: "render",
-      tier: "t3",
-      toast: "🎬 Запускаю рендер!",
-      msg: `🎬 Питч утверждён (T3 Авто-видео, Job: ${jobId}) — собираю ролик...`,
-      clearButtons: true,
-    },
-    tier_t5: {
-      mode: "t5_kit",
-      tier: "t5",
-      toast: "🔥 Готовлю T5 Flow Kit!",
-      msg: `🔥 Готовлю T5 Google Flow Shot List + папку 05-FLOW-INBOX/${jobId} на Google Диске...`,
-      clearButtons: true,
-    },
-    t5_assemble: {
-      mode: "t5_assemble",
-      tier: "t5",
-      toast: "⚡ Собираю T5 из Drive!",
-      msg: `⚡ Забираю твои кадры/клипы из 05-FLOW-INBOX/${jobId} и собираю T5 (голос + субтитры + музыка)...`,
-      clearButtons: false,
-    },
-    remix_music: {
-      mode: "remix_music",
-      tier: "t3",
-      toast: "🎵 Меняю музыку...",
-      msg: `🎵 Пересобираю ролик с другим треком с Google Диска без пересчёта голоса (Job: ${jobId})...`,
-      clearButtons: false,
-    },
+    tier_t1: { mode: "render", tier: "t1", visualStyle: "pure", toast: t(uiLang, "p_t1_toast"), msg: t(uiLang, "p_t1_msg", { jobId }), clearButtons: true },
+    tier_t1_1: { mode: "render", tier: "t1", logicalTier: "t1_1", visualStyle: "photo", toast: t(uiLang, "p_t1_1_toast"), msg: t(uiLang, "p_t1_1_msg", { jobId }), clearButtons: true },
+    tier_t2: { mode: "render", tier: "t2", visualStyle: "pure", toast: t(uiLang, "p_t2_toast"), msg: t(uiLang, "p_t2_msg", { jobId }), clearButtons: true },
+    tier_t2_1: { mode: "render", tier: "t2", logicalTier: "t2_1", visualStyle: "photo", toast: t(uiLang, "p_t2_1_toast"), msg: t(uiLang, "p_t2_1_msg", { jobId }), clearButtons: true },
+    tier_t3: { mode: "render", tier: "t3", toast: t(uiLang, "p_t3_toast"), msg: t(uiLang, "p_t3_msg", { jobId }), clearButtons: true },
+    tier_t4: { mode: "t4_kit", tier: "t4", toast: t(uiLang, "p_t4_toast"), msg: t(uiLang, "p_t4_msg", { jobId }), clearButtons: true },
+    t4_assemble: { mode: "t4_assemble", tier: "t4", toast: t(uiLang, "p_t4a_toast"), msg: t(uiLang, "p_t4a_msg", { jobId }), clearButtons: false },
+    t4_auto_render: { mode: "render", tier: "t4", toast: t(uiLang, "p_t4r_toast"), msg: t(uiLang, "p_t4r_msg", { jobId }), clearButtons: true },
+    render_job: { mode: "render", tier: "t3", toast: t(uiLang, "p_rj_toast"), msg: t(uiLang, "p_rj_msg", { jobId }), clearButtons: true },
+    tier_t5: { mode: "t5_kit", tier: "t5", toast: t(uiLang, "p_t5_toast"), msg: t(uiLang, "p_t5_msg", { jobId }), clearButtons: true },
+    t5_assemble: { mode: "t5_assemble", tier: "t5", toast: t(uiLang, "p_t5a_toast"), msg: t(uiLang, "p_t5a_msg", { jobId }), clearButtons: false },
+    remix_music: { mode: "remix_music", tier: "t3", toast: t(uiLang, "p_rm_toast"), msg: t(uiLang, "p_rm_msg", { jobId }), clearButtons: false },
   };
 
   if (action in tierActions) {
@@ -826,7 +713,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     });
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: dispatch.ok ? cfg.toast : "⚠️ Ошибка запуска",
+      text: dispatch.ok ? cfg.toast : t(uiLang, "p_toast_launch_err"),
     });
     if (dispatch.ok && cfg.clearButtons) {
       await tgApi(token, "editMessageReplyMarkup", {
@@ -837,7 +724,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     }
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: dispatch.ok ? cfg.msg : `⚠️ Не удалось запустить: ${dispatch.error}`,
+      text: dispatch.ok ? cfg.msg : t(uiLang, "p_launch_fail", { err: dispatch.error }),
     });
     return true;
   }
@@ -851,13 +738,13 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     });
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: dispatch.ok ? `🔁 Повторяю ${onlyTarget}...` : "⚠️ Ошибка запуска",
+      text: dispatch.ok ? t(uiLang, "p_toast_retry", { target: onlyTarget }) : t(uiLang, "p_toast_launch_err"),
     });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
       text: dispatch.ok
-        ? `🔁 Запустил повторную публикацию только для ${onlyTarget} (Job: ${jobId})...`
-        : `⚠️ Не удалось запустить повтор для ${onlyTarget}: ${dispatch.error}`,
+        ? t(uiLang, "p_retry_sent", { target: onlyTarget, jobId })
+        : t(uiLang, "p_retry_fail", { target: onlyTarget, err: dispatch.error }),
     });
     return true;
   }
@@ -866,7 +753,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
 
   if (action === "approve") {
     if (!existing) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: "⚠️ Задача не найдена" });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_not_found") });
       return true;
     }
     const curSt = String(existing.status || "").trim().toLowerCase();
@@ -874,7 +761,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     if (blockedApproveStatuses.has(curSt)) {
       await tgApi(token, "answerCallbackQuery", {
         callback_query_id: cb.id,
-        text: `⚠️ Нельзя одобрить (статус: ${curSt})`,
+        text: t(uiLang, "p_toast_blocked", { st: curSt }),
       });
       if (cb.message?.message_id) {
         await tgApi(token, "editMessageReplyMarkup", {
@@ -900,7 +787,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       if (!(claim?.meta?.changes > 0)) {
         await tgApi(token, "answerCallbackQuery", {
           callback_query_id: cb.id,
-          text: "⚠️ Уже публикуется, опубликовано или удалено",
+          text: t(uiLang, "p_toast_already"),
         });
         return true;
       }
@@ -917,17 +804,17 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
           .run();
         await tgApi(token, "answerCallbackQuery", {
           callback_query_id: cb.id,
-          text: "⚠️ Ошибка запуска публикации",
+          text: t(uiLang, "p_toast_pub_err"),
         });
         await tgApi(token, "sendMessage", {
           chat_id: chatId,
-          text: `⚠️ Не удалось запустить публикацию:\n${dispatch.error}`,
+          text: t(uiLang, "p_pub_fail", { err: dispatch.error }),
         });
         return true;
       }
       await tgApi(token, "answerCallbackQuery", {
         callback_query_id: cb.id,
-        text: "🚀 Публикую!",
+        text: t(uiLang, "p_toast_pub_ok"),
       });
       await tgApi(token, "editMessageReplyMarkup", {
         chat_id: chatId,
@@ -936,13 +823,13 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       });
       const destText =
         (tier === "t2" || tier === "t2_1")
-          ? "Telegram (альбом 4:5) + Threads (карусель 4:5) + Drive Kit (9:16/4:5)"
+          ? t(uiLang, "p_dest_t2")
           : (tier === "t1" || tier === "t1_1")
-            ? "Telegram (фото 4:5) + Threads (фото 4:5) + Drive Kit (9:16/4:5)"
-            : "Telegram-канал, YouTube Shorts и TikTok Publish Kit";
+            ? t(uiLang, "p_dest_t1")
+            : t(uiLang, "p_dest_vid");
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
-        text: `🚀 Запустил публикацию (Job: ${jobId}) → ${destText}...`,
+        text: t(uiLang, "p_pub_started", { jobId, dest: destText }),
       });
       return true;
     }
@@ -966,11 +853,11 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       if (!pubResp.ok) {
         await tgApi(token, "answerCallbackQuery", {
           callback_query_id: cb.id,
-          text: "⚠️ Ошибка публикации в канал",
+          text: t(uiLang, "p_toast_ch_err"),
         });
         await tgApi(token, "sendMessage", {
           chat_id: chatId,
-          text: `⚠️ Не удалось опубликовать в ${channelId}: ${pubResp.description || "error"}`,
+          text: t(uiLang, "p_ch_pub_fail", { ch: channelId, err: pubResp.description || "error" }),
         });
         return true;
       }
@@ -991,7 +878,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
 
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: finalStatus === "published" ? "🚀 Опубликовано в канал!" : "✅ Approved",
+      text: finalStatus === "published" ? t(uiLang, "p_toast_ch_ok") : "✅ Approved",
     });
     await tgApi(token, "editMessageReplyMarkup", {
       chat_id: chatId,
@@ -1000,7 +887,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: formatTikTokKitHtml(jobId, Object.keys(script).length ? script : { caption: tgCaption }),
+      text: formatTikTokKitHtml(jobId, Object.keys(script).length ? script : { caption: tgCaption }, uiLang),
       parse_mode: "HTML",
     });
     return true;
@@ -1033,7 +920,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
-      text: `❌ Job ${jobId} пропущен и записан в D1.`,
+      text: t(uiLang, "p_skipped_msg", { jobId }),
     });
     return true;
   }
@@ -1066,13 +953,13 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     });
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: dispatch.ok ? "🔄 Перезапускаю генерацию..." : "⚠️ Ошибка запуска",
+      text: dispatch.ok ? t(uiLang, "p_toast_regen") : t(uiLang, "p_toast_launch_err"),
     });
     await tgApi(token, "sendMessage", {
       chat_id: chatId,
       text: dispatch.ok
-        ? `🔄 Перезапустил ${tier.toUpperCase()} по теме:\n${topic}\nJob: ${newJobId}`
-        : `⚠️ Не удалось перезапустить: ${dispatch.error}`,
+        ? t(uiLang, "p_regen_sent", { newJobId })
+        : t(uiLang, "p_launch_fail", { err: dispatch.error }),
     });
     return true;
   }

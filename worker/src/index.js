@@ -68,7 +68,7 @@ import {
   scanThreadsTrendsAndCompetitors,
   upsertCompetitorScan,
 } from "./competitors.js";
-import { getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
+import { getAllLocaleList, getUiLang, handleLangCallback, handleLangCommand, isKeyboardMatch, t } from "./i18n.js";
 import { finishInstagramContainer, publishInstagramMedia, syncInstagramAnalytics } from "./instagram.js";
 import { handleThreadsOAuthCallback, handleThreadsOAuthStart, publishThreadsPost, syncThreadsAnalytics } from "./threads.js";
 import { syncXAnalytics } from "./x.js";
@@ -104,7 +104,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.6.0";
+const OS_VERSION = "6.6.1";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -128,19 +128,20 @@ function stripPreviewThumbB64(metaRaw) {
 
 
 async function sendContentHub(env, chatId) {
+  const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
   let gapLine = "";
   try {
     const cal = await getCalendarDigestSummary(env, active);
     gapLine =
       cal.gaps48h.length > 0
-        ? `\n🔴 <b>Незакрытые окна (48ч): ${cal.gaps48h.length}</b> — нажми «🔥 Закрыть дыру».`
-        : `\n🟢 <b>Ближайшие 48ч в календаре закрыты.</b>`;
+        ? t(lang, "idx_gaps_open", { n: cal.gaps48h.length })
+        : t(lang, "idx_gaps_closed");
   } catch {}
   const text = [
-    `📡 <b>Контент</b> (<code>${escapeHtml(active)}</code>)${gapLine}`,
+    t(lang, "idx_content_hdr", { brand: escapeHtml(active), gap: gapLine }),
     "",
-    "Закрой ближайший пустой слот, открой Календарь 2.0, подбери 3 темы или запусти свою через <code>/new</code>.",
+    t(lang, "idx_content_desc"),
   ].join("\n");
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
@@ -149,12 +150,12 @@ async function sendContentHub(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
-          { text: "📡 3 темы под видео", callback_data: "discover_signals:3" },
+          { text: t(lang, "idx_btn_fill_gap"), callback_data: "cal_fill_next:0" },
+          { text: t(lang, "idx_btn_3_topics"), callback_data: "discover_signals:3" },
         ],
         [
-          { text: "🎬 Своя тема (/new)", callback_data: "sys_open:new_help" },
-          { text: "📅 Календарь", callback_data: "cal_view:today" },
+          { text: t(lang, "idx_btn_own_topic"), callback_data: "sys_open:new_help" },
+          { text: t(lang, "idx_btn_calendar"), callback_data: "cal_view:today" },
         ],
       ],
     },
@@ -162,11 +163,12 @@ async function sendContentHub(env, chatId) {
 }
 
 async function sendAiHqHub(env, chatId) {
+  const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
   const text = [
-    `🏛 <b>Штаб ИИ и Разведка</b> (<code>${escapeHtml(active)}</code>)`,
+    t(lang, "idx_aihq_hdr", { brand: escapeHtml(active) }),
     "",
-    "Совет 5 агентов, твоя аналитика YouTube/TikTok и разведка конкурентов с поиском малых прорывов.",
+    t(lang, "idx_aihq_desc"),
   ].join("\n");
   await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
@@ -175,12 +177,12 @@ async function sendAiHqHub(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🏛 Совет ИИ (5 агентов)", callback_data: "council_hub:open" },
-          { text: "📈 Моя аналитика", callback_data: "analytics_open:dashboard" },
+          { text: t(lang, "idx_btn_council"), callback_data: "council_hub:open" },
+          { text: t(lang, "idx_btn_my_an"), callback_data: "analytics_open:dashboard" },
         ],
         [
-          { text: "🕵️ Конкуренты", callback_data: "comp_open:dashboard" },
-          { text: "🚀 Малые прорывы", callback_data: "comp_breakouts:run" },
+          { text: t(lang, "btn_competitors"), callback_data: "comp_open:dashboard" },
+          { text: t(lang, "idx_btn_breakouts"), callback_data: "comp_breakouts:run" },
         ],
       ],
     },
@@ -191,16 +193,16 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
   const modes = await getAllPublishModes(env);
   const lang = modes.lang === "en" || modes.lang === "uk" || modes.lang === "ru" ? modes.lang : await getUiLang(env);
   const active = modes.active_brand || (await getActiveBrand(env));
-  const fmtM = (m) => (m === "auto" ? "авто" : "вручную");
+  const fmtM = (m) => (m === "auto" ? t(lang, "idx_mode_auto") : t(lang, "idx_mode_manual"));
   const text = [
     t(lang, "sys_title"),
     "",
-    `• 🧬 Версия OS: <code>v${OS_VERSION}</code>`,
+    t(lang, "idx_os_ver", { ver: OS_VERSION }),
     `• ${t(lang, "sys_brand")}: <code>${escapeHtml(active)}</code>`,
     `• ${t(lang, "sys_lang")}: <b>${t(lang, "lang_name")}</b> (<code>${lang}</code>)`,
     "",
-    "<b>📡 Режимы публикаций:</b>",
-    `• 📺 YT: <code>${modes.youtube === "manual" ? "вручную" : modes.youtube}</code> · 🎵 TT: <code>${modes.tiktok === "manual" ? "вручную" : "черновики"}</code>`,
+    t(lang, "idx_pub_modes_hdr"),
+    `• 📺 YT: <code>${modes.youtube === "manual" ? t(lang, "idx_mode_manual") : modes.youtube}</code> · 🎵 TT: <code>${modes.tiktok === "manual" ? t(lang, "idx_mode_manual") : t(lang, "idx_mode_drafts")}</code>`,
     `• 📸 IG: <code>${fmtM(modes.instagram)}</code> · 💬 TG: <code>${fmtM(modes.telegram)}</code>`,
     `• 🧵 TH: <code>${fmtM(modes.threads)}</code> · 𝕏 X: <code>${fmtM(modes.x)}</code>`,
   ].join("\n");
@@ -213,9 +215,7 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [
-          { text: "📡 Режим публикаций", callback_data: "sys_open:pub_modes" },
-        ],
+        [{ text: t(lang, "idx_btn_pub_modes"), callback_data: "sys_open:pub_modes" }],
         [
           { text: t(lang, "sys_btn_brands"), callback_data: "sys_open:brand" },
           { text: t(lang, "sys_btn_sync_brands"), callback_data: "sys_open:sync_brands" },
@@ -229,8 +229,8 @@ async function sendSystemHub(env, chatId, editMsgId = null) {
           { text: t(lang, "sys_btn_lang"), callback_data: "sys_open:lang" },
         ],
         [
-          { text: "💾 Бекап D1", callback_data: "sys_open:backup" },
-          { text: "🧹 Очистить", callback_data: "sys_open:clean_pitches" },
+          { text: t(lang, "idx_btn_backup"), callback_data: "sys_open:backup" },
+          { text: t(lang, "idx_btn_clean"), callback_data: "sys_open:clean_pitches" },
         ],
         [
           { text: t(lang, "sys_btn_update"), callback_data: "os_update:run" },
@@ -287,12 +287,13 @@ async function deliverMorningBriefing(env, opts = {}) {
     new Promise((resolve) => setTimeout(() => resolve({ ok: false, trend_summary_ru: "", ideas: [] }), 12000)),
   ]);
 
+  const lang = await getUiLang(env);
   let summary = "";
   try {
     summary = await buildMorningPage(env, trendScout || { ok: false, trend_summary_ru: "", ideas: [] });
   } catch (err) {
     console.error("[morning] buildMorningPage error:", String(err));
-    summary = `☀️ <b>Утренний брифинг • MediaLoop OS v${OS_VERSION}</b>\n\n📅 Открой Календарь или Банк идей ниже.`;
+    summary = t(lang, "idx_morning_fallback", { ver: OS_VERSION });
   }
   if (summary.length > 3900) {
     summary = summary.slice(0, 3890) + "\n…";
@@ -300,16 +301,15 @@ async function deliverMorningBriefing(env, opts = {}) {
 
   const chatId = String(opts.chatId || env.TELEGRAM_CHAT_ID || "").trim();
   if (!chatId) return { ok: false, error: "TELEGRAM_CHAT_ID missing" };
-  const lang = await getUiLang(env);
   const replyMarkup = {
     inline_keyboard: [
       [
-        { text: "🔥 Закрыть дыру", callback_data: "cal_fill_next:0" },
-        { text: "📅 Календарь", callback_data: "cal_view:today" },
+        { text: t(lang, "idx_btn_fill_gap"), callback_data: "cal_fill_next:0" },
+        { text: t(lang, "idx_btn_calendar"), callback_data: "cal_view:today" },
       ],
       [
-        { text: "💡 Банк идей", callback_data: "open_ideas:list" },
-        { text: "📡 3 питча", callback_data: "discover_signals:3" },
+        { text: t(lang, "idx_btn_ideas"), callback_data: "open_ideas:list" },
+        { text: t(lang, "idx_btn_3_pitches"), callback_data: "discover_signals:3" },
       ],
       [
         { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
@@ -351,7 +351,7 @@ async function sendStatusMessage(env, chatId) {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: "🧹 Очистить", callback_data: "sys_open:clean_pitches" },
+          { text: t(lang, "idx_btn_clean"), callback_data: "sys_open:clean_pitches" },
           { text: t(lang, "sys_btn_limits"), callback_data: "show_limits:open" },
         ],
         [
@@ -366,7 +366,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
   const trimmed = text.trim();
   const lang = await getUiLang(env);
 
-  if (trimmed === "🙈 Скрыть меню" || trimmed === "🙈 Скрыть кнопки" || trimmed === "🙈 Hide Buttons") {
+  if (getAllLocaleList("legacy_hide").includes(trimmed)) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       text: t(lang, "menu_hidden"),
@@ -376,7 +376,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed === "/start" || trimmed === "/help" || trimmed === "/menu" || trimmed === "❓ Помощь") {
+  if (trimmed === "/start" || trimmed === "/help" || trimmed === "/menu" || getAllLocaleList("legacy_help").includes(trimmed)) {
     await tgApi(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: getBotMenuCommands(lang) });
     const active = await getActiveBrand(env);
     const help = [
@@ -414,7 +414,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
   if (trimmed.startsWith("/tt_verify")) {
     const val = trimmed.replace(/^\/tt_verify(@\S+)?\s*/i, "").trim();
     if (!val) {
-      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "Формат: /tt_verify tiktok-developers-site-verification=...");
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_tt_verify_usage"));
       return;
     }
     await env.DB.prepare(
@@ -423,7 +423,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     )
       .bind(val)
       .run();
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, "✅ Код верификации TikTok сохранён! Теперь нажми Verify в TikTok.");
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_tt_verify_saved"));
     return;
   }
 
@@ -455,7 +455,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
   if (trimmed.startsWith("/clean_pitches")) {
     const active = await getActiveBrand(env);
     const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 2, includeStuck: true });
-    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено черновиков (signal_pitch → archived): ${cleaned}. Воронка чиста — Коля оценит.`);
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_clean_done", { n: cleaned }));
     return;
   }
 
@@ -537,12 +537,12 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed === "📁 Папки и музыка") {
+  if (getAllLocaleList("legacy_folders").includes(trimmed)) {
     await sendFoldersMessage(env, chatId);
     return;
   }
 
-  if (trimmed === "/limits" || trimmed === "📊 Лимиты") {
+  if (trimmed === "/limits" || getAllLocaleList("legacy_limits").includes(trimmed)) {
     const report = await buildLimitsReport(env);
     await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
@@ -555,7 +555,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed === "/backup" || trimmed === "💾 Бекап D1") {
+  if (trimmed === "/backup" || getAllLocaleList("legacy_backup").includes(trimmed)) {
     const active = await getActiveBrand(env);
     await dispatchWorkflow(env, RENDER_WORKFLOW, {
       brand: active,
@@ -568,7 +568,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     await sendText(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
-      "💾 Запустил резервный бекап Cloudflare D1 → <code>MediaLoop-OS/_SYSTEM/backups/</code> (~15 сек)."
+      t(lang, "idx_backup_started")
     );
     return;
   }
@@ -583,7 +583,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed === "/trash" || trimmed === "🗑 Мусорка") {
+  if (trimmed === "/trash" || getAllLocaleList("legacy_trash").includes(trimmed)) {
     await sendTrashList(env, chatId);
     return;
   }
@@ -613,7 +613,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed === "/status" || trimmed === "/morning" || trimmed === "📋 Статус" || trimmed === "☀️ Morning Page") {
+  if (trimmed === "/status" || trimmed === "/morning" || getAllLocaleList("legacy_status").includes(trimmed)) {
     await sendStatusMessage(env, chatId);
     return;
   }
@@ -712,20 +712,8 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     } else if (jobId === "tg_channel_help") {
       const active = await getActiveBrand(env);
       const tgCfg = await getTelegramChannelConfig(env, active).catch(() => null);
-      const curCh = tgCfg?.chat_id ? (tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id) : "не привязан";
-      await sendText(
-        env.TELEGRAM_BOT_TOKEN,
-        chatId,
-        [
-          `📢 Привязка Telegram-канала (бренд: ${active})`,
-          `Сейчас: ${curCh}`,
-          "",
-          "1. Добавь этого бота администратором в свой канал (с правом публикации сообщений).",
-          "2. Отправь сюда команду:",
-          "/set_tg_channel @твой_канал",
-          "(или числовой ID канала: /set_tg_channel -1001234567890)",
-        ].join("\n")
-      );
+      const curCh = tgCfg?.chat_id ? (tgCfg.username ? `@${tgCfg.username}` : tgCfg.chat_id) : t(lang, "idx_not_linked");
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_tg_ch_help", { brand: active, cur: curCh }));
     } else if (jobId === "backup") {
       const active = await getActiveBrand(env);
       await dispatchWorkflow(env, RENDER_WORKFLOW, {
@@ -736,15 +724,11 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
         mode: "d1_backup",
         tier: "t4",
       });
-      await sendText(
-        env.TELEGRAM_BOT_TOKEN,
-        chatId,
-        "💾 Запустил резервный бекап Cloudflare D1 → MediaLoop-OS/_SYSTEM/backups/ (~15 сек)."
-      );
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_backup_started"));
     } else if (jobId === "clean_pitches") {
       const active = await getActiveBrand(env);
       const cleaned = await cleanStalePitches(env, active, { maxAgeHours: 2, includeStuck: true });
-      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🧹 Очищено зависших и черновиков: ${cleaned}. Активная воронка чиста.`);
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_clean_cb_done", { n: cleaned }));
     } else if (jobId === "hide") {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
@@ -767,12 +751,14 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
   }
 
   if (action === "strategy_run") {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "🧠 Запускаю ИИ-Стратегию..." });
+    const lang = await getUiLang(env);
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_toast_strat") });
     await handleStrategyCommand(env, chatId);
     return;
   }
 
   if (action === "breakout_council") {
+    const lang = await getUiLang(env);
     const active = await getActiveBrand(env);
     const idxStr = String(jobId || "1").trim();
     const disp = await dispatchWorkflow(env, RENDER_WORKFLOW, {
@@ -783,16 +769,17 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
       mode: "breakout_council",
       tier: "t4",
     });
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `🏛 Разбираю прорыв #${idxStr}...` });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_toast_brk_c", { idx: idxStr }) });
     if (disp.ok) {
-      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `🏛 Запустил сфокусированный разбор прорыва #${idxStr} Советом 5 агентов (~20–30 сек)...`);
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_brk_c_sent", { idx: idxStr }));
     } else {
-      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, `⚠️ Не удалось запустить разбор прорыва: ${disp.error}`);
+      await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "idx_brk_c_fail", { err: disp.error }));
     }
     return;
   }
 
   if (action === "breakout_pitch") {
+    const lang = await getUiLang(env);
     const active = await getActiveBrand(env);
     const idx = Math.max(1, Number.parseInt(String(jobId || "1"), 10) || 1);
     const brkRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`breakouts:${active}`).first().catch(() => null);
@@ -800,18 +787,19 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     try { if (brkRow?.value) breakouts = JSON.parse(brkRow.value); } catch {}
     const target = Array.isArray(breakouts) ? breakouts[idx - 1] : null;
     if (!target) {
-      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "Прорыв не найден — обнови список" });
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_toast_brk_miss") });
       return;
     }
     const topicText = target.council_angle
-      ? `${target.council_angle}${target.council_hook ? ` (Хук: ${target.council_hook})` : ""}`
-      : `Адаптация прорывного ролика (${target.breakout_ratio || ""}x): ${target.title || ""}`;
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `⚡ Готовлю питч по прорыву #${idx}...` });
+      ? `${target.council_angle}${target.council_hook ? ` (Hook: ${target.council_hook})` : ""}`
+      : t(lang, "idx_brk_pitch_topic", { ratio: target.breakout_ratio || "", title: target.title || "" });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_toast_brk_p", { idx }) });
     await handleNewCommand(env, ctx, chatId, `/new ${topicText}`);
     return;
   }
 
   if (action === "radar_pitch") {
+    const lang = await getUiLang(env);
     const active = await getActiveBrand(env);
     const idx = Math.max(1, Number.parseInt(String(jobId || "1"), 10) || 1);
     const radRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`radar_preview:${active}`).first().catch(() => null);
@@ -819,13 +807,13 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     try { if (radRow?.value) items = JSON.parse(radRow.value); } catch {}
     const target = Array.isArray(items) ? items[idx - 1] : null;
     if (!target) {
-      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "Тема не найдена — запусти Радар" });
+      await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_toast_rad_miss") });
       return;
     }
-    const hookNote = target.hook ? ` (Хук: ${target.hook})` : "";
-    const adaptNote = target.adaptation ? ` | Угол: ${target.adaptation}` : "";
+    const hookNote = target.hook ? ` (Hook: ${target.hook})` : "";
+    const adaptNote = target.adaptation ? ` | Angle: ${target.adaptation}` : "";
     const topicText = `${target.title || ""}${hookNote}${adaptNote}`.trim();
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: `⚡ Готовлю питч по теме #${idx}...` });
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_toast_rad_p", { idx }) });
     await handleNewCommand(env, ctx, chatId, `/new ${topicText}`);
     return;
   }
@@ -883,7 +871,8 @@ async function handleCallback(env, ctx, callbackQuery, requestUrl = "") {
     return;
   }
   if (action === "queue_view") {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: "📅 Календарь" });
+    const lang = await getUiLang(env);
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: callbackQuery.id, text: t(lang, "idx_btn_calendar") });
     await sendCalendarView(env, chatId, "week");
     return;
   }
@@ -1397,11 +1386,12 @@ export default {
           `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
         ).bind(key, hourSlot).run();
-        await sendText(
-          env.TELEGRAM_BOT_TOKEN,
-          env.TELEGRAM_CHAT_ID,
-          `⚠️ <b>Сбой крона (${escapeHtml(phase)}):</b> <code>${escapeHtml(msg)}</code>`
-        );
+        const uiLang = await getUiLang(env);
+        await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+          chat_id: env.TELEGRAM_CHAT_ID,
+          text: t(uiLang, "idx_cron_err", { phase: escapeHtml(phase), msg: escapeHtml(msg) }),
+          parse_mode: "HTML",
+        });
       } catch {}
     };
 
