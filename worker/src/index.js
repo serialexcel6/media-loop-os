@@ -104,7 +104,28 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.5.5";
+const OS_VERSION = "6.5.6";
+function stripPreviewThumbB64(metaRaw) {
+  if (!metaRaw) return metaRaw;
+  if (typeof metaRaw === "string") {
+    if (!metaRaw.includes("preview_thumb_b64")) return metaRaw;
+    try {
+      const obj = JSON.parse(metaRaw);
+      if (obj && typeof obj === "object" && "preview_thumb_b64" in obj) {
+        delete obj.preview_thumb_b64;
+        return JSON.stringify(obj);
+      }
+    } catch {}
+    return metaRaw;
+  }
+  if (typeof metaRaw === "object" && "preview_thumb_b64" in metaRaw) {
+    const copy = { ...metaRaw };
+    delete copy.preview_thumb_b64;
+    return copy;
+  }
+  return metaRaw;
+}
+
 
 async function sendContentHub(env, chatId) {
   const active = await getActiveBrand(env);
@@ -1028,7 +1049,9 @@ export default {
         try {
           const res = await env.DB.prepare(`SELECT * FROM ${tbl} LIMIT ? OFFSET ?`).bind(rowLimit, rowOffset).all();
           let rows = res?.results || [];
-          if (tbl === "tiktok_accounts") {
+          if (tbl === "jobs") {
+            rows = rows.map((r) => (r && r.video_meta_json ? { ...r, video_meta_json: stripPreviewThumbB64(r.video_meta_json) } : r));
+          } else if (tbl === "tiktok_accounts") {
             rows = rows.map((r) => ({
               ...r,
               access_token: r.access_token ? "[REDACTED_IN_BACKUP]" : "",
@@ -1214,7 +1237,7 @@ export default {
           body.status || "pending_approval",
           body.telegram_message_id || null,
           JSON.stringify(body.script || {}),
-          JSON.stringify(body.video_meta || {})
+          JSON.stringify(stripPreviewThumbB64(body.video_meta) || {})
         )
         .run();
       return Response.json({ ok: true, job_id: body.job_id });

@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.5"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.5.6"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -663,6 +663,43 @@ test("v6.5.5 calendar manual video reminder includes both Master and NoMusic lin
     assert.ok(txt.includes("https://drive/master"));
     assert.ok(txt.includes("https://drive.google.com/file/d/LEGACY_CLEAN_ID/view"));
     assert.ok(txt.includes("только озвучка, без музыки"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+import { tavilySearch } from "../src/tavily.js";
+
+test("v6.5.6 tavilySearch does not increment usage on failed HTTP response and buildLimitsReport marks IG Secret", async () => {
+  const origFetch = globalThis.fetch;
+  let usageWrites = 0;
+  const db = {
+    prepare(sql) {
+      const q = String(sql || "");
+      return {
+        bind() { return this; },
+        async first() { return null; },
+        async all() { return { results: [] }; },
+        async run() {
+          if (/INSERT INTO settings/i.test(q)) usageWrites++;
+          return { meta: { changes: 1 } };
+        },
+      };
+    },
+  };
+  try {
+    globalThis.fetch = async () => new Response("err", { status: 500 });
+    const failRes = await tavilySearch({ DB: db, TAVILY_API_KEY: "k" }, "psychology trends");
+    assert.equal(failRes.ok, false);
+    assert.equal(usageWrites, 0);
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ results: [{ title: "Ok", url: "https://example.com", content: "c" }] }), { status: 200 });
+    const okRes = await tavilySearch({ DB: db, TAVILY_API_KEY: "k" }, "psychology trends");
+    assert.equal(okRes.ok, true);
+    assert.equal(usageWrites, 1);
+
+    const limText = await buildLimitsReport({ DB: db, INSTAGRAM_ACCESS_TOKEN: "ig_secret_tok" });
+    assert.ok(limText.includes("Secret активен"));
   } finally {
     globalThis.fetch = origFetch;
   }

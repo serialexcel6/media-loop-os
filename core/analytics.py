@@ -351,11 +351,11 @@ def build_self_learning_markdown(
         f"# Analytics & Self-Learning Snapshot — {brand_slug} ({today})",
         "",
         "## Channel Summary",
-        f"- YouTube Channel: {ch_summary.get('channel_title') or brand_slug} (Subscribers: {ch_summary.get('subscribers', 0)})",
+        f"- YouTube Channel: {_fix_mojibake(ch_summary.get('channel_title') or ch_summary.get('title') or brand_slug)} (Subscribers: {ch_summary.get('subscribers', 0)})",
     ]
     if tt_profile:
         lines.append(
-            f"- TikTok Profile: {tt_profile.get('display_name') or brand_slug} "
+            f"- TikTok Profile: {_fix_mojibake(tt_profile.get('display_name') or brand_slug)} "
             f"(Followers: {tt_profile.get('follower_count', 0)}, Videos: {tt_profile.get('video_count', 0)})"
         )
     lines.extend(
@@ -395,11 +395,11 @@ def build_self_learning_markdown(
         lines.extend(["", "## Audience Profile"])
         brief = format_audience_brief(audience_profile)
         if brief:
-            lines.append(f"- TikTok Studio: {brief}")
+            lines.append(f"- TikTok Studio: {_fix_mojibake(brief)}")
         if audience_profile.get("youtube_audience"):
             yt_brief = format_audience_brief(audience_profile["youtube_audience"])
             if yt_brief:
-                lines.append(f"- YouTube Analytics: {yt_brief}")
+                lines.append(f"- YouTube Analytics: {_fix_mojibake(yt_brief)}")
         if audience_profile.get("viewers_summary"):
             vs = audience_profile["viewers_summary"]
             lines.append(

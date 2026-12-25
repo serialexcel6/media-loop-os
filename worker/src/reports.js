@@ -139,8 +139,8 @@ export async function buildLimitsReport(env) {
     const daysLeft = expMs ? Math.max(0, Math.round((expMs - Date.now()) / 86400000)) : null;
     thTokenNote = daysLeft !== null ? `${daysLeft <= 7 ? "⚠️ " : ""}токен ${daysLeft}д` : "активен";
   }
-  let igTokenNote = "активен";
-  if (igCfg?.access_token && igCfg?.expires_at) {
+  let igTokenNote = igCfg?.from_env ? "Secret активен" : "активен";
+  if (igCfg?.access_token && !igCfg?.from_env && igCfg?.expires_at) {
     const expMs = Date.parse(igCfg.expires_at);
     if (Number.isFinite(expMs)) {
       const d = Math.max(0, Math.round((expMs - Date.now()) / 86400000));
@@ -683,7 +683,7 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
   } catch {}
   try {
     const igCfg = await getInstagramConfig(env, brand);
-    if (igCfg?.access_token && igCfg?.expires_at) {
+    if (igCfg?.access_token && !igCfg?.from_env && igCfg?.expires_at) {
       tokenChecks.push({ name: "Instagram", key: "alert_tok_ig", exp: igCfg.expires_at });
     }
   } catch {}

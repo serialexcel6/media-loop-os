@@ -823,13 +823,15 @@ def parse_brand_passport(raw_text: str, fallback_slug: str) -> dict[str, Any]:
         if not line:
             continue
         low = line.lower()
-        if "content pillars" in low or "рубрики" in low:
+        is_bullet = bool(re.match(r"^[-•*]\s+", line))
+        is_heading_like = (not is_bullet) and (line.startswith("#") or bool(re.match(r"^\d+\.\s+", line)) or len(line) <= 110)
+        if is_heading_like and ("content pillars" in low or "рубрики" in low):
             current_list_key = "content_pillars"
             continue
-        if "research" in low and ("source" in low or "news" in low or "источник" in low):
+        if is_heading_like and ("research" in low and ("source" in low or "news" in low or "источник" in low)):
             current_list_key = "research_sources"
             continue
-        if any(tok in low for tok in ("recurring cinema cast", "cinema cast", "recurring cast", "постоянный каст", "персонажи t5")):
+        if is_heading_like and any(tok in low for tok in ("recurring cinema cast", "cinema cast", "recurring cast", "постоянный каст", "персонажи t5")):
             current_list_key = "cast"
             continue
         if line.startswith("#") or re.match(r"^\d+\.\s+[A-ZА-Я]", line):

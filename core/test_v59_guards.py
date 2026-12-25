@@ -46,7 +46,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.5.5" in line for line in lines))
+        self.assertTrue(any("v6.5.6" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -534,6 +534,37 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertEqual(len(sent_msgs), 1)
         self.assertIn("https://d/master", sent_msgs[0])
         self.assertIn("https://d/nomusic", sent_msgs[0])
+
+
+    def test_v656_cast_parser_ignores_section6_bullets_and_mojibake_hygiene(self):
+        from core.gdrive import parse_brand_passport
+        from core.analytics import build_self_learning_markdown
+
+        passport = """# **6. Platforms, Formats, Weekly Conveyor & Distribution Matrix**
+- T4 — Two-Voice Dialogue Mini-Film with 2 recurring cast characters (01-BRAND/cast/).
+- T5 — Flagship Cinema Mini-Film (9:16, 50–90s).
+- Planned Horizontal YouTube (16:9): F1 (~2 min).
+- Platform Hashtag Rules (No #fyp, No Duplicates): TikTok & YouTube Shorts.
+
+# **8. Recurring Cinema Cast (01-BRAND/cast/ — Machine-Parsed for T4 & T5)**
+- Міра (mira) — 28yo woman. Refs: mira_face.jpg + mira_body.jpg. Voice: Despina.
+- Сергій (serhiy) — 34yo man. Refs: serhiy_face.jpg + serhiy_body.jpg. Voice: Enceladus.
+- Роман (roman) — 43yo man. Refs: roman_face.jpg + roman_body.jpg. Voice: Algieba.
+- Настя (nastya) — 28yo woman. Refs: nastya_face.jpg + nastya_body.jpg. Voice: Kore.
+"""
+        cfg = parse_brand_passport(passport, fallback_slug="channel-01-uk")
+        self.assertEqual([c["id"] for c in cfg["cast"]], ["mira", "serhiy", "roman", "nastya"])
+        self.assertEqual([c["voice"] for c in cfg["cast"]], ["Despina", "Enceladus", "Algieba", "Kore"])
+
+        md = build_self_learning_markdown(
+            "channel-01-uk",
+            "2026-12-25",
+            {"channel_title": "UA.DARKMIND", "subscribers": 22},
+            [{"platform": "tiktok", "title": "Тест", "views": 100, "likes": 10}],
+            tt_profile={"display_name": "UA.DARKMIND", "follower_count": 284, "video_count": 71},
+        )
+        self.assertIn("UA.DARKMIND", md)
+        self.assertIn("Saves: N/A (API unavailable)", md)
 
 if __name__ == "__main__":
     unittest.main()
