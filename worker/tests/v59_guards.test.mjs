@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.1"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.2"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern или Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -669,7 +669,7 @@ test("v6.5.5 calendar manual video reminder includes both Master and NoMusic lin
     const txt = String(tgMsgs[0].text || "");
     assert.ok(txt.includes("https://drive/master"));
     assert.ok(txt.includes("https://drive.google.com/file/d/LEGACY_CLEAN_ID/view"));
-    assert.ok(txt.includes("только озвучка, без музыки"));
+    assert.ok(txt.includes("voice only, no music") || txt.includes("только озвучка, без музыки"));
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -722,6 +722,7 @@ test("v6.6.0 Worker i18n locales & zero Cyrillic in 12 core Worker modules", () 
     "instagram.js", "threads.js", "tiktok.js", "brands.js",
     "queue.js", "signals.js", "reports.js",
     "pitch.js", "competitors.js", "index.js",
+    "vault.js",
   ];
   for (const fname of cleanModules) {
     const src = fs.readFileSync(new URL(`../src/${fname}`, import.meta.url), "utf8");
