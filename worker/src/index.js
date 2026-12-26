@@ -104,7 +104,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.6.4";
+const OS_VERSION = "6.6.5";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {

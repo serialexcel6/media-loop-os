@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.4"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.5"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern/Classic"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -742,4 +742,16 @@ test("v6.6.0 Worker i18n locales & zero Cyrillic in 12 core Worker modules", () 
   const sigUk = formatSignalCardHtml("j1", "demo", { title: "Hook", hook: "Test" }, 0, 3, "uk");
   assert.ok(sigEn.includes("Signal 1/3"));
   assert.notEqual(sigEn, sigUk);
+});
+
+test("v6.6.5: X is enforced as 1-post/day in isMainFeedSlot & IG auto-post reports missing assets", async () => {
+  const { isMainFeedSlot } = await import("../src/calendar.js");
+  assert.equal(isMainFeedSlot("x", "text"), true);
+  assert.equal(isMainFeedSlot("x", "image"), true);
+  assert.equal(isMainFeedSlot("x", "video"), true);
+  assert.equal(isMainFeedSlot("x", "thread"), true);
+  assert.equal(isMainFeedSlot("instagram", "stories"), false);
+  const { readFileSync } = await import("node:fs");
+  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  assert.ok(calSrc.includes("missing public 4:5 slide URLs for carousel"));
 });

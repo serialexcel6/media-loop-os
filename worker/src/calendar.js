@@ -89,6 +89,7 @@ export function isMainFeedSlot(platform, format) {
   const f = String(format || "").toLowerCase();
   if (p === "tiktok") return f === "video" || f === "carousel" || f === "photo";
   if (p === "instagram") return f === "reels" || f === "carousel" || f === "post";
+  if (p === "x") return f === "text" || f === "image" || f === "thread" || f === "video";
   return false;
 }
 
@@ -1803,7 +1804,7 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
           `DELETE FROM calendar_slots
            WHERE brand_slug = ? AND platform = ? AND status = 'empty' AND source = 'template'
            AND scheduled_utc >= ? AND scheduled_utc < ?
-           AND format IN ('video', 'carousel', 'photo', 'reels', 'post')`
+           AND format IN ('video', 'carousel', 'photo', 'reels', 'post', 'text', 'image', 'thread')`
         ).bind(brandSlug, plat, dStart, dEnd).run().catch(() => {});
       }
     }
@@ -2382,6 +2383,12 @@ export async function runCalendarReminders(env) {
             `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(s.slot_id).run();
           autoFailReason = String(dispatch?.error || "Instagram publish workflow error");
+        } else if (s.format === "carousel") {
+          autoFailReason = "missing public 4:5 slide URLs for carousel (pre-4:5 render)";
+        } else if (s.format === "post") {
+          autoFailReason = "missing public 4:5 URL for Instagram post";
+        } else if (s.format === "reels") {
+          autoFailReason = "video file not attached (empty job_id)";
         }
       }
     }
@@ -3287,6 +3294,14 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         usedManualYmds.add(placedYmd);
         if (isMainFeedSlot(step.platform, step.format)) {
           occupiedMainDays.add(`${step.platform}|${placedYmd}`);
+          const dStart = kyivYmdTimeToUtcIso(placedYmd, "00:00");
+          const dEnd = kyivYmdTimeToUtcIso(addDaysYmd(placedYmd, 1), "00:00");
+          await env.DB.prepare(
+            `DELETE FROM calendar_slots
+             WHERE brand_slug = ? AND platform = ? AND status = 'empty' AND source = 'template'
+             AND scheduled_utc >= ? AND scheduled_utc < ?
+             AND format IN ('video', 'carousel', 'photo', 'reels', 'post', 'text', 'image', 'thread')`
+          ).bind(brandSlug, step.platform, dStart, dEnd).run().catch(() => {});
         }
         minYmd = addDaysYmd(placedYmd, 1);
       }
