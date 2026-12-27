@@ -7,11 +7,13 @@ import html
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from core.http_retry import urlopen_with_retry
 from core.i18n import t
@@ -56,6 +58,65 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         raise RuntimeError(f"Worker API HTTP {exc.code}: {body[:400]}") from exc
 
 
+def _norm_title_key(raw: str) -> str:
+    cleaned = re.sub(r"\s*#\S+", "", str(raw or "").lower())
+    cleaned = re.sub(r"[^\w]+", "", cleaned, flags=re.UNICODE)
+    return cleaned[:24]
+
+
+def _already_live_on_platform(brand_slug: str, platform: str, candidate_titles: list[str]) -> str | None:
+    """Checks analytics_videos via Worker API to prevent re-uploading a video already live on the channel."""
+    keys = [k for k in (_norm_title_key(x) for x in candidate_titles) if len(k) >= 12]
+    if not keys:
+        return None
+    try:
+        qs = urllib.parse.urlencode({"brand": brand_slug, "platform": platform, "limit": 120})
+        resp = _worker_request("GET", f"/api/analytics/videos?{qs}")
+        videos = resp.get("videos") or []
+    except Exception as exc:
+        print(f"[publish] Live duplicate check skipped ({platform}): {exc}", flush=True)
+        return None
+    for v in videos:
+        v_title = str(v.get("title") or "").strip()
+        vk = _norm_title_key(v_title)
+        if len(vk) < 12:
+            continue
+        for k in keys:
+            if k == vk or k[:16] in vk or vk[:16] in k:
+                return v_title or str(v.get("video_id") or "live_video")
+    return None
+
+
+def _get_video_duration_sec(video_path: Path | None, video_meta: dict) -> float:
+    for key in ("duration_sec", "duration", "video_duration"):
+        val = video_meta.get(key)
+        if val is not None:
+            try:
+                f = float(val)
+                if f > 0:
+                    return f
+            except (TypeError, ValueError):
+                pass
+    if video_path and video_path.is_file() and shutil.which("ffprobe"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    str(video_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            val = float((res.stdout or "").strip())
+            if val > 0:
+                return val
+        except Exception:
+            pass
+    return 0.0
 
 
 def _publish_instagram_via_worker(
@@ -224,6 +285,11 @@ def main() -> int:
 
     is_static_t1 = tier in ("t1", "t1_1") and bool(video_meta.get("is_static_card") or video_meta.get("file_id_4x5") or video_meta.get("file_id_9x16"))
     brand_slug_pub = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
+    dedup_titles = [
+        str(script.get("title") or "").strip(),
+        str(script.get("youtube_title") or "").strip(),
+        str(job.get("topic") or "").strip(),
+    ]
 
     # --- STATIC CARD PATH (T1 / T1.1): Telegram 4:5 Photo + Threads 4:5 IMAGE + Dual Drive Kit ---
     if is_static_t1:
@@ -361,6 +427,7 @@ def main() -> int:
                         slot_outcomes["instagram"] = {"status": "published", "external_id": ig_mid}
                         st_ok = False
                         try:
+                            time.sleep(4)
                             st_res = _publish_instagram_via_worker(brand_slug_pub, "stories", media_url=pub_urls_4x5[0])
                             st_ok = bool(st_res.get("ok"))
                         except Exception as st_exc:
@@ -437,31 +504,36 @@ def main() -> int:
             if yt_privacy in ("manual", "off"):
                 manual_notes.append(t("pub_yt_manual"))
             elif yt_token and master_mp4:
-                try:
-                    yt_title = script.get("youtube_title") or script.get("title") or "Video"
-                    yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
-                    yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
-                    is_ai_video = tier in ("t3", "t4", "t5")
-                    eff_privacy = "unlisted" if yt_privacy in ("manual", "off") else yt_privacy
-                    yt_info = upload_youtube_short(
-                        access_token=yt_token,
-                        video_path=master_mp4,
-                        title=yt_title,
-                        description=yt_desc,
-                        tags=yt_tags,
-                        privacy_status=eff_privacy,
-                        contains_synthetic_media=is_ai_video,
-                    )
-                    yt_vid = str(yt_info.get("video_id") or yt_info.get("id") or "")
-                    yt_url = str(yt_info.get("url") or "")
-                    if yt_vid:
-                        external_ids["youtube_video_id"] = yt_vid
-                    if yt_url:
-                        external_ids["youtube_url"] = yt_url
-                    slot_outcomes["youtube"] = {"status": "published", "external_id": yt_vid, "external_url": yt_url}
-                    published_targets.append(f"✅ YouTube Shorts ({eff_privacy}): {yt_url}")
-                except Exception as exc:
-                    errors.append(("yt", f"YouTube Shorts: {exc}"))
+                live_yt = _already_live_on_platform(brand_slug_pub, "youtube", dedup_titles)
+                if live_yt:
+                    slot_outcomes["youtube"] = {"status": "published", "mode": "dedup_analytics"}
+                    manual_notes.append(f"YouTube Shorts: duplicate blocked (already live on channel: {live_yt[:60]})")
+                else:
+                    try:
+                        yt_title = script.get("youtube_title") or script.get("title") or "Video"
+                        yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
+                        yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
+                        is_ai_video = tier in ("t3", "t4", "t5")
+                        eff_privacy = "unlisted" if yt_privacy in ("manual", "off") else yt_privacy
+                        yt_info = upload_youtube_short(
+                            access_token=yt_token,
+                            video_path=master_mp4,
+                            title=yt_title,
+                            description=yt_desc,
+                            tags=yt_tags,
+                            privacy_status=eff_privacy,
+                            contains_synthetic_media=is_ai_video,
+                        )
+                        yt_vid = str(yt_info.get("video_id") or yt_info.get("id") or "")
+                        yt_url = str(yt_info.get("url") or "")
+                        if yt_vid:
+                            external_ids["youtube_video_id"] = yt_vid
+                        if yt_url:
+                            external_ids["youtube_url"] = yt_url
+                        slot_outcomes["youtube"] = {"status": "published", "external_id": yt_vid, "external_url": yt_url}
+                        published_targets.append(f"✅ YouTube Shorts ({eff_privacy}): {yt_url}")
+                    except Exception as exc:
+                        errors.append(("yt", f"YouTube Shorts: {exc}"))
             else:
                 errors.append(("yt", t("pub_yt_no_token")))
 
@@ -485,52 +557,56 @@ def main() -> int:
                         errors.append(("tt", f"TikTok Kit: {exc}"))
             else:
                 brand_slug = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
-
-                tt_uploaded = False
-                if master_mp4:
-                    try:
-                        tt_info = upload_video_to_tiktok_inbox(brand_slug, master_mp4)
-                        tt_uploaded = bool(tt_info.get("ok"))
-                        tt_st = str(tt_info.get("status") or "UNKNOWN")
-                        if tt_uploaded:
-                            tt_pid = str(tt_info.get("publish_id") or "")
-                            if tt_pid:
-                                external_ids["tiktok_publish_id"] = tt_pid
-                            slot_outcomes["tiktok"] = {"status": "published", "external_id": tt_pid, "mode": "inbox"}
-                            manual_notes.append(
-                                t("pub_tt_inbox_ok", mb=tt_info["size_mb"], st=tt_st)
+                live_tt = _already_live_on_platform(brand_slug, "tiktok", dedup_titles)
+                if live_tt:
+                    slot_outcomes["tiktok"] = {"status": "published", "mode": "dedup_analytics"}
+                    manual_notes.append(f"TikTok: duplicate blocked (already live on channel: {live_tt[:60]})")
+                else:
+                    tt_uploaded = False
+                    if master_mp4:
+                        try:
+                            tt_info = upload_video_to_tiktok_inbox(brand_slug, master_mp4)
+                            tt_uploaded = bool(tt_info.get("ok"))
+                            tt_st = str(tt_info.get("status") or "UNKNOWN")
+                            if tt_uploaded:
+                                tt_pid = str(tt_info.get("publish_id") or "")
+                                if tt_pid:
+                                    external_ids["tiktok_publish_id"] = tt_pid
+                                slot_outcomes["tiktok"] = {"status": "published", "external_id": tt_pid, "mode": "inbox"}
+                                manual_notes.append(
+                                    t("pub_tt_inbox_ok", mb=tt_info["size_mb"], st=tt_st)
+                                )
+                            else:
+                                errors.append(
+                                    ("tt", t("pub_tt_inbox_fail", st=tt_st, pid=tt_info.get("publish_id", "")))
+                                )
+                            # Send copy-ready caption + hashtags for 1-tap paste in TikTok
+                            seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
+                            tags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or []).strip()
+                            copy_text = "\n\n".join(x for x in (seo, tags) if x)
+                            if copy_text and tg_token and tg_chat:
+                                send_alert(
+                                    tg_token,
+                                    tg_chat,
+                                    t("pub_tt_caption_hdr", text=html.escape(copy_text)),
+                                    parse_mode="HTML",
+                                )
+                        except Exception as exc:
+                            errors.append(("tt", f"TikTok Drafts: {exc}"))
+                    if not tt_uploaded and not (only == "all" and video_meta.get("tiktok_kit_sent")):
+                        try:
+                            send_tiktok_publish_kit(
+                                bot_token=tg_token,
+                                chat_id=tg_chat,
+                                script=script,
+                                job_id=job_id,
+                                drive_url=tiktok_drive_url,
+                                is_carousel=False,
+                                nomusic_url=nomusic_drive_url,
                             )
-                        else:
-                            errors.append(
-                                ("tt", t("pub_tt_inbox_fail", st=tt_st, pid=tt_info.get("publish_id", "")))
-                            )
-                        # Send copy-ready caption + hashtags for 1-tap paste in TikTok
-                        seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
-                        tags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or []).strip()
-                        copy_text = "\n\n".join(x for x in (seo, tags) if x)
-                        if copy_text and tg_token and tg_chat:
-                            send_alert(
-                                tg_token,
-                                tg_chat,
-                                t("pub_tt_caption_hdr", text=html.escape(copy_text)),
-                                parse_mode="HTML",
-                            )
-                    except Exception as exc:
-                        errors.append(("tt", f"TikTok Drafts: {exc}"))
-                if not tt_uploaded and not (only == "all" and video_meta.get("tiktok_kit_sent")):
-                    try:
-                        send_tiktok_publish_kit(
-                            bot_token=tg_token,
-                            chat_id=tg_chat,
-                            script=script,
-                            job_id=job_id,
-                            drive_url=tiktok_drive_url,
-                            is_carousel=False,
-                            nomusic_url=nomusic_drive_url,
-                        )
-                        manual_notes.append(t("pub_tt_fallback_kit"))
-                    except Exception as exc:
-                        errors.append(("tt", f"TikTok Kit: {exc}"))
+                            manual_notes.append(t("pub_tt_fallback_kit"))
+                        except Exception as exc:
+                            errors.append(("tt", f"TikTok Kit: {exc}"))
         if only == "instagram" or (only == "all" and ig_mode == "auto"):
             if g_token and drive_file_id:
                 pub_vid_url, perm_id = make_file_public_video(g_token, drive_file_id)
@@ -549,18 +625,27 @@ def main() -> int:
                             external_ids["instagram_media_id"] = ig_mid
                         slot_outcomes["instagram"] = {"status": "published", "external_id": ig_mid}
                         st_ok = False
-                        try:
-                            st_res = _publish_instagram_via_worker(
-                                brand_slug_pub,
-                                "stories",
-                                media_url=pub_vid_url,
-                                is_video=True,
+                        dur_sec = _get_video_duration_sec(master_mp4, video_meta)
+                        if dur_sec > 59.0:
+                            manual_notes.append(
+                                f"IG Stories: skipped auto-repost ({int(round(dur_sec))}s > 60s Stories API limit; share Reels to Story manually)"
                             )
-                            st_ok = bool(st_res.get("ok"))
-                            if st_ok and (st_res.get("media_id") or st_res.get("id")):
-                                external_ids["instagram_story_id"] = str(st_res.get("media_id") or st_res.get("id"))
-                        except Exception as st_exc:
-                            manual_notes.append(t("pub_ig_stories_reels_warn", err=st_exc))
+                        else:
+                            try:
+                                time.sleep(5)
+                                st_res = _publish_instagram_via_worker(
+                                    brand_slug_pub,
+                                    "stories",
+                                    media_url=pub_vid_url,
+                                    is_video=True,
+                                )
+                                st_ok = bool(st_res.get("ok"))
+                                if st_ok and (st_res.get("media_id") or st_res.get("id")):
+                                    external_ids["instagram_story_id"] = str(st_res.get("media_id") or st_res.get("id"))
+                                elif not st_ok and st_res.get("error"):
+                                    manual_notes.append(t("pub_ig_stories_reels_warn", err=st_res.get("error")))
+                            except Exception as st_exc:
+                                manual_notes.append(t("pub_ig_stories_reels_warn", err=st_exc))
                         st_tag = t("pub_ig_stories_ok") if st_ok else t("pub_ig_no_stories")
                         published_targets.append(t("pub_ig_reels_ok", tag=st_tag))
                     else:
@@ -606,33 +691,23 @@ def main() -> int:
     reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
     send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
 
-    # Finalize any dispatched calendar_slots with confirmed external receipts (or revert to ready on error)
-    err_by_plat = {"tg": "telegram", "yt": "youtube", "tt": "tiktok", "ig": "instagram", "th": "threads"}
-    failed_plats = {err_by_plat[k]: msg for k, msg in errors if k in err_by_plat}
-    target_plats = [only] if only in ("telegram", "youtube", "tiktok", "instagram") else list(set(list(slot_outcomes.keys()) + list(failed_plats.keys())))
+    # Finalize ONLY confirmed/published calendar_slots.
+    # NEVER revert failed slots back to 'ready' with reminder_sent=0, as that causes infinite 5-min cron retry loops!
+    # Failed slots remain 'dispatched' (reminder_sent=1) and can be retried explicitly via the Telegram Retry button.
+    target_plats = [only] if only in ("telegram", "youtube", "tiktok", "instagram") else list(slot_outcomes.keys())
     for plat in target_plats:
         out = slot_outcomes.get(plat)
-        err_msg = failed_plats.get(plat, "")
-        if out:
-            payload_fin = {
-                "slot_id": slot_id,
-                "job_id": job_id,
-                "platform": plat,
-                "status": out.get("status", "published"),
-                "external_id": out.get("external_id", ""),
-                "external_url": out.get("external_url", ""),
-                "receipt": out,
-            }
-        elif err_msg:
-            payload_fin = {
-                "slot_id": slot_id,
-                "job_id": job_id,
-                "platform": plat,
-                "status": "ready",
-                "error": err_msg,
-            }
-        else:
+        if not out:
             continue
+        payload_fin = {
+            "slot_id": slot_id,
+            "job_id": job_id,
+            "platform": plat,
+            "status": out.get("status", "published"),
+            "external_id": out.get("external_id", ""),
+            "external_url": out.get("external_url", ""),
+            "receipt": out,
+        }
         try:
             _worker_request("POST", "/api/calendar/slots/finalize-by-job", payload_fin)
         except Exception as fin_exc:

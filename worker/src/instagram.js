@@ -1,8 +1,8 @@
 /**
  * MediaLoop OS — Instagram Platform API ($0 Insights + Publishing)
  * Supports BOTH:
- *  1) Instagram API with Unified Login (2026 default: graph.facebook.com/v27.0, System User token)
- *  2) Legacy Instagram API with Instagram Login (graph.instagram.com/v22.0, IGAA token)
+ * 1) Instagram API with Unified Login (2026 default: graph.facebook.com/v27.0, System User token)
+ * 2) Legacy Instagram API with Instagram Login (graph.instagram.com/v22.0, IGAA token)
  * Security: token is read strictly from Cloudflare Worker Secret `env.INSTAGRAM_ACCESS_TOKEN`
  * (never accepted via Telegram chat and never stored in D1).
  */
@@ -12,6 +12,19 @@ import { upsertAnalytics } from "./analytics.js";
 
 const IG_UNIFIED_BASE = "https://graph.facebook.com/v27.0";
 const IG_LEGACY_BASE = "https://graph.instagram.com/v22.0";
+
+function formatMetaError(data, fallback) {
+  const err = data?.error;
+  if (!err || typeof err !== "object") return String(fallback || "Instagram API error");
+  const parts = [];
+  if (err.message) parts.push(String(err.message));
+  const codes = [];
+  if (err.code !== undefined && err.code !== null) codes.push(`code=${err.code}`);
+  if (err.error_subcode !== undefined && err.error_subcode !== null) codes.push(`subcode=${err.error_subcode}`);
+  if (codes.length) parts.push(`(${codes.join(", ")})`);
+  if (err.error_user_msg) parts.push(String(err.error_user_msg));
+  return parts.join(" ").trim() || String(fallback || "Instagram API error");
+}
 
 export async function getInstagramConfig(env, brandSlug) {
   const envToken = String(env.INSTAGRAM_ACCESS_TOKEN || "").trim();
@@ -97,7 +110,7 @@ async function resolveInstagramAccount(token) {
           account_type: "unified",
         };
       }
-      if (data?.error?.message) errors.push(`Unified: ${data.error.message}`);
+      if (data?.error?.message) errors.push(`Unified: ${formatMetaError(data)}`);
     } catch (e) {
       errors.push(`Unified: ${String(e)}`);
     }
@@ -142,7 +155,7 @@ async function resolveInstagramAccount(token) {
         account_type: String(data.account_type || "pro"),
       };
     }
-    if (data?.error?.message) errors.push(`IG Login: ${data.error.message}`);
+    if (data?.error?.message) errors.push(`IG Login: ${formatMetaError(data)}`);
   } catch (e) {
     errors.push(`IG Login: ${String(e)}`);
   }
@@ -202,7 +215,7 @@ export async function syncInstagramAnalytics(env, brandSlug) {
   const meRes = await fetch(`${apiBase}/${profileTarget}?fields=${profileFields}&access_token=${encodeURIComponent(token)}`);
   const meData = await meRes.json().catch(() => ({}));
   if (!meRes.ok || meData?.error) {
-    return { ok: false, reason: String(meData?.error?.message || `HTTP ${meRes.status}`) };
+    return { ok: false, reason: formatMetaError(meData, `HTTP ${meRes.status}`) };
   }
 
   const username = String(meData.username || cfg.username || "").replace(/^@+/, "");
@@ -311,7 +324,7 @@ export async function finishInstagramContainer(env, brandSlug, containerId) {
   });
   const pubData = await pubRes.json().catch(() => ({}));
   if (!pubRes.ok || !pubData?.id) {
-    return { ok: false, error: String(pubData?.error?.message || `publish HTTP ${pubRes.status}`) };
+    return { ok: false, error: formatMetaError(pubData, `publish HTTP ${pubRes.status}`) };
   }
   return { ok: true, published: true, media_id: pubData.id };
 }
@@ -351,7 +364,7 @@ export async function publishInstagramMedia(
       });
       const cData = await cRes.json().catch(() => ({}));
       if (!cRes.ok || !cData?.id) {
-        return { ok: false, error: String(cData?.error?.message || `carousel item HTTP ${cRes.status}`) };
+        return { ok: false, error: formatMetaError(cData, `carousel item HTTP ${cRes.status}`) };
       }
       childIds.push(String(cData.id));
     }
@@ -368,7 +381,7 @@ export async function publishInstagramMedia(
     });
     const pData = await pRes.json().catch(() => ({}));
     if (!pRes.ok || !pData?.id) {
-      return { ok: false, error: String(pData?.error?.message || `carousel container HTTP ${pRes.status}`) };
+      return { ok: false, error: formatMetaError(pData, `carousel container HTTP ${pRes.status}`) };
     }
     containerId = String(pData.id);
   } else {
@@ -396,7 +409,7 @@ export async function publishInstagramMedia(
     });
     const createData = await createRes.json().catch(() => ({}));
     if (!createRes.ok || !createData?.id) {
-      return { ok: false, error: String(createData?.error?.message || `container HTTP ${createRes.status}`) };
+      return { ok: false, error: formatMetaError(createData, `container HTTP ${createRes.status}`) };
     }
     containerId = String(createData.id);
   }
@@ -432,7 +445,7 @@ export async function publishInstagramMedia(
   });
   const pubData = await pubRes.json().catch(() => ({}));
   if (!pubRes.ok || !pubData?.id) {
-    return { ok: false, error: String(pubData?.error?.message || `publish HTTP ${pubRes.status}`) };
+    return { ok: false, error: formatMetaError(pubData, `publish HTTP ${pubRes.status}`) };
   }
   return { ok: true, published: true, media_id: pubData.id, media_type: fmt.toUpperCase() };
 }

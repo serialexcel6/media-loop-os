@@ -91,7 +91,7 @@ def _plan_chunks(video_size: int) -> tuple[int, int]:
 def upload_video_to_tiktok_inbox(
     brand_slug: str,
     video_path: Path,
-    poll_timeout_sec: int = 35,
+    poll_timeout_sec: int = 90,
 ) -> dict[str, Any]:
     """Uploads an MP4 file directly into the creator's TikTok Inbox as a draft."""
     if not video_path.is_file():
@@ -163,9 +163,9 @@ def upload_video_to_tiktok_inbox(
     # Poll TikTok publish status until SEND_TO_USER_INBOX / PUBLISH_COMPLETE or timeout
     final_status = "PROCESSING_UPLOAD"
     fail_reason = ""
-    deadline = time.time() + max(5, poll_timeout_sec)
+    deadline = time.time() + max(10, poll_timeout_sec)
     while time.time() < deadline:
-        time.sleep(3)
+        time.sleep(4)
         try:
             st_resp = _tiktok_json_post(access_token, TIKTOK_STATUS_URL, {"publish_id": publish_id})
             st_data = st_resp.get("data") or {}
@@ -181,9 +181,18 @@ def upload_video_to_tiktok_inbox(
         raise RuntimeError(t("tt_err_rejected", reason=fail_reason or "FAILED"))
 
     confirmed = final_status in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE")
-    print(f"[tiktok:publish] Draft status={final_status} confirmed={confirmed} publish_id={publish_id}", flush=True)
+    # All video bytes were uploaded with 200/201/206 and TikTok issued a valid publish_id.
+    # If TikTok is still transcoding (PROCESSING_UPLOAD / PROCESSING_DOWNLOAD), treat as accepted
+    # so we do not trigger false error reports or duplicate 5-minute cron retries.
+    accepted_processing = bool(publish_id) and final_status in ("PROCESSING_UPLOAD", "PROCESSING_DOWNLOAD")
+    print(
+        f"[tiktok:publish] Draft status={final_status} confirmed={confirmed} accepted_processing={accepted_processing} publish_id={publish_id}",
+        flush=True,
+    )
     return {
-        "ok": confirmed,
+        "ok": confirmed or accepted_processing,
+        "confirmed": confirmed,
+        "accepted_processing": accepted_processing,
         "publish_id": publish_id,
         "status": final_status,
         "size_mb": round(video_size / (1024 * 1024), 2),
