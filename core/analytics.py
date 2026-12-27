@@ -137,23 +137,25 @@ def fetch_youtube_channel_videos(access_token: str, max_results: int = 30) -> tu
         stats = item.get("statistics") or {}
         cdet = item.get("contentDetails") or {}
         dur_sec = parse_iso8601_duration(str(cdet.get("duration", "")))
-        url = f"https://www.youtube.com/shorts/{vid}" if dur_sec <= 180 else f"https://www.youtube.com/watch?v={vid}"
-        videos.append(
-            {
-                "platform": "youtube",
-                "video_id": vid,
-                "title": str(snip.get("title", "")).strip(),
-                "url": url,
-                "published_at": str(snip.get("publishedAt", "")).strip() or None,
-                "duration_sec": dur_sec,
-                "views": int(stats.get("viewCount", 0) or 0),
-                "likes": int(stats.get("likeCount", 0) or 0),
-                "comments": int(stats.get("commentCount", 0) or 0),
-                "shares": 0,
-                "saves": 0,
-                "source": "api",
-            }
-        )
+        is_short = _is_youtube_short_video(vid, dur_sec)
+        url = f"https://www.youtube.com/shorts/{vid}" if is_short else f"https://www.youtube.com/watch?v={vid}"
+        item_obj: dict[str, Any] = {
+            "platform": "youtube",
+            "video_id": vid,
+            "title": str(snip.get("title", "")).strip(),
+            "url": url,
+            "published_at": str(snip.get("publishedAt", "")).strip() or None,
+            "duration_sec": dur_sec,
+            "views": int(stats.get("viewCount", 0) or 0),
+            "likes": int(stats.get("likeCount", 0) or 0),
+            "comments": int(stats.get("commentCount", 0) or 0),
+            "shares": 0,
+            "saves": 0,
+            "source": "api",
+        }
+        if not is_short:
+            item_obj["tier"] = "l1"
+        videos.append(item_obj)
 
     videos.sort(key=lambda x: (x["views"], x["likes"]), reverse=True)
     return channel_summary, videos
@@ -319,6 +321,51 @@ def _push_analytics_to_worker(payload: dict[str, Any]) -> dict[str, Any] | None:
         return json.loads(resp.read().decode("utf-8"))
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _is_youtube_short_video(video_id: str, dur_sec: int) -> bool:
+    """Determines whether a YouTube video is a Short or Long-Form (16:9 L1) via duration + /shorts/ redirect check."""
+    if dur_sec > 180:
+        return False
+    vid = str(video_id or "").strip()
+    if not vid:
+        return True
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        req = urllib.request.Request(
+            f"https://www.youtube.com/shorts/{vid}",
+            method="HEAD",
+            headers={"User-Agent": "Mozilla/5.0 (compatible; MediaLoopOS/1.0)"},
+        )
+        with opener.open(req, timeout=4) as resp:
+            return int(getattr(resp, "status", 200)) == 200
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            loc = str(exc.headers.get("Location") or "").lower()
+            if "/watch" in loc:
+                return False
+            if "/shorts/" in loc:
+                return True
+        return dur_sec <= 180
+    except Exception:
+        return dur_sec <= 180
+
+
+def _is_long_form_l1(v: dict[str, Any]) -> bool:
+    """Returns True if a video record represents a horizontal 16:9 YouTube Long-Form (L1) release."""
+    if str(v.get("tier") or "").strip().lower() == "l1":
+        return True
+    if str(v.get("platform") or "").strip().lower() == "youtube":
+        if "/watch?v=" in str(v.get("url") or "").lower():
+            return True
+        if float(v.get("duration_sec") or 0) > 180:
+            return True
+    return False
+
+
 def _fix_mojibake(text: str) -> str:
     """Repairs double-encoded UTF-8 emoji/symbols (e.g. TikTok 'ð\x9f§\xa0' -> '🧠') without altering valid Cyrillic."""
     s = str(text or "")
@@ -368,7 +415,9 @@ def build_self_learning_markdown(
             "## Top Performers (Winning Patterns for Future Signals & Scripts)",
         ]
     )
-    sorted_vids = sorted(videos, key=lambda x: (x.get("views", 0), x.get("likes", 0)), reverse=True)
+    l1_vids = [v for v in videos if _is_long_form_l1(v)]
+    short_vids = [v for v in videos if not _is_long_form_l1(v)]
+    sorted_vids = sorted(short_vids or videos, key=lambda x: (x.get("views", 0), x.get("likes", 0)), reverse=True)
     for i, v in enumerate(sorted_vids[:12], 1):
         views = v.get("views", 0)
         eng = round(((v.get("likes", 0) + v.get("comments", 0) + v.get("saves", 0)) / views) * 100, 2) if views > 0 else 0.0
@@ -391,6 +440,21 @@ def build_self_learning_markdown(
         for v in sorted_vids[-5:]:
             lines.append(
                 f"- [{v.get('platform', 'yt')}] {_fix_mojibake(v.get('title', ''))} — {v.get('views', 0)} views, {v.get('likes', 0)} likes"
+            )
+    if l1_vids:
+        lines.extend(["", "## Long-Form YouTube (L1 — 16:9)"])
+        for i, v in enumerate(sorted(l1_vids, key=lambda x: (x.get("views", 0), x.get("likes", 0)), reverse=True)[:8], 1):
+            views = v.get("views", 0)
+            eng = round(((v.get("likes", 0) + v.get("comments", 0) + v.get("saves", 0)) / views) * 100, 2) if views > 0 else 0.0
+            deep = []
+            if v.get("avg_watch_sec"):
+                deep.append(f"avg_watch={v['avg_watch_sec']}s")
+            if v.get("average_view_pct"):
+                deep.append(f"avg_pct={v['average_view_pct']}%")
+            deep_str = f" | {', '.join(deep)}" if deep else ""
+            lines.append(
+                f"{i}. **[youtube/L1] {_fix_mojibake(v.get('title', ''))}** — {views} views, {v.get('likes', 0)} likes "
+                f"({eng}% eng, {v.get('duration_sec', 0)}s{deep_str})"
             )
     if audience_profile:
         lines.extend(["", "## Audience Profile"])
@@ -477,14 +541,23 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     """Unified Stage 4.2.5 Sync: YouTube Data + YouTube Analytics API v2 + TikTok Display API v2 + Drive Inbox."""
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("GOOGLE_REFRESH_TOKEN")
-    g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
-
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ch_summary: dict[str, Any] = {}
     yt_videos: list[dict[str, Any]] = []
     yt_deep: dict[str, Any] = {"ok": False, "needs_scope": False, "enriched_count": 0, "yt_audience": {}}
     yt_warning = ""
+    g_token: str | None = None
+    yt_token: str | None = None
+    try:
+        g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
+    except Exception as exc:
+        print(f"[analytics] Google Drive OAuth warning (continuing without Drive): {exc}", flush=True)
+    try:
+        yt_token = get_google_access_token("YT_REFRESH_TOKEN") or g_token
+    except Exception as exc:
+        yt_warning = f"⚠️ YouTube OAuth error: {exc}"
+        print(f"[analytics] {yt_warning}", flush=True)
+        yt_token = g_token
 
     # 1. YouTube Data API v3 + YouTube Analytics API v2
     if yt_token:

@@ -502,6 +502,21 @@ export async function ensureCalendarTables(env) {
   _calTableReady = true;
 }
 
+export function clampYtTitle(raw, maxLen = 100, withShortsTag = true) {
+  const base = String(raw || "")
+    .replace(/\s*#shorts\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const suffix = withShortsTag ? " #shorts" : "";
+  const limit = Math.max(10, Number(maxLen || 100) - suffix.length);
+  if (!base) return suffix.trim();
+  if (base.length <= limit) return `${base}${suffix}`;
+  const cut = base.slice(0, limit).trim();
+  const lastSpace = cut.lastIndexOf(" ");
+  const clean = lastSpace > Math.floor(limit * 0.6) ? cut.slice(0, lastSpace).trim() : cut;
+  return `${clean.replace(/[,:;\-–—]+$/u, "").trim()}${suffix}`;
+}
+
 export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "", platform = "", status = "", externalId = "", externalUrl = "", receipt = null, error = "" } = {}) {
   await ensureCalendarTables(env);
   let targetSlot = null;
@@ -519,7 +534,9 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
   if (!["published", "ready", "manual_required", "failed"].includes(cleanStatus)) {
     return { ok: false, error: "invalid_status" };
   }
-  const dbStatus = cleanStatus === "published" ? "published" : "ready";
+  const dbStatus = cleanStatus === "published"
+    ? "published"
+    : (cleanStatus === "failed" || cleanStatus === "manual_required" ? "dispatched" : "ready");
   const receiptObj = {
     ...(receipt && typeof receipt === "object" ? receipt : {}),
     confirmed_status: cleanStatus,
@@ -534,7 +551,7 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
      WHERE slot_id = ?`
   ).bind(
     dbStatus,
-    dbStatus === "published" ? 1 : 0,
+    dbStatus === "published" || dbStatus === "dispatched" ? 1 : 0,
     String(externalId || targetSlot.external_id || ""),
     String(externalUrl || targetSlot.external_url || ""),
     JSON.stringify(receiptObj),
@@ -629,7 +646,7 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
     mExtra = String(script.first_comment || "").trim();
   } else {
     const ytTitleRaw = String(script.youtube_title || title).trim();
-    mBody = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
+    mBody = clampYtTitle(ytTitleRaw, 100, true);
     mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
   }
   const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
@@ -735,7 +752,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       mExtra = "";
     } else {
       const ytTitleRaw = String(script.youtube_title || title).trim();
-      mBody = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
+      mBody = clampYtTitle(ytTitleRaw, 100, true);
       mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
     }
     await bindScheduledJobToCalendar(env, brandSlug, j.job_id, meta.scheduled_utc, { skipSync: true });
@@ -1753,8 +1770,8 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
     };
 
     const slotTier = String(
-      s.target_tier ||
       (jid && jobTierMap.get(jid)) ||
+      s.target_tier ||
       (fmt === "text" || fmt === "stories" || (plat === "telegram" && fmt === "post") ? "t0" : "")
     ).toLowerCase();
     let placedUtc = "";
@@ -2059,23 +2076,30 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
       { text: t(lang, "cal_btn_regen"), callback_data: `cal_gen:${s.slot_id}` },
       { text: t(lang, "cal_btn_already_pub"), callback_data: `cal_done:${s.slot_id}` },
     ]);
-  } else if (s.status === "ready") {
+  } else if (s.status === "ready" || s.status === "dispatched") {
+    const isDispatched = s.status === "dispatched";
     const igModeCard = s.platform === "instagram"
       ? await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ig_publish_mode'`).first().catch(() => null)
       : null;
     const igCardAuto = String(igModeCard?.value || "").trim().toLowerCase() === "auto";
-    const igCardEligible = igCardAuto && !isStaticTier(s.target_tier) && (s.format === "carousel" || s.format === "post" || (s.format === "reels" && s.job_id));
-    if (((s.platform === "threads" || s.platform === "telegram") && s.body_text) || igCardEligible) {
-      const pLbl = s.platform === "threads" ? "Threads" : (s.platform === "instagram" ? "Instagram" : "Telegram");
+    const igCardEligible = (igCardAuto || isDispatched) && !isStaticTier(s.target_tier) && (s.format === "carousel" || s.format === "post" || (s.format === "reels" && s.job_id));
+    const ttCardEligible = s.platform === "tiktok" && s.format === "video" && Boolean(s.job_id) && !isCarouselTier(s.target_tier) && !isStaticTier(s.target_tier);
+    const ytCardEligible = s.platform === "youtube" && (s.format === "shorts" || s.format === "long") && Boolean(s.job_id) && !isStaticTier(s.target_tier) && !isCarouselTier(s.target_tier);
+    const tgCardEligible = s.platform === "telegram" && (Boolean(s.body_text) || (s.format === "video" && Boolean(s.job_id)));
+    const thCardEligible = s.platform === "threads" && Boolean(s.body_text);
+    if (thCardEligible || tgCardEligible || igCardEligible || ttCardEligible || ytCardEligible) {
+      const pLblMap = { threads: "Threads", instagram: "Instagram", telegram: "Telegram", tiktok: "TikTok", youtube: "YouTube" };
+      const pLbl = pLblMap[s.platform] || s.platform;
+      const btnKey = isDispatched ? "cal_btn_retry_pub" : "cal_btn_pub_to";
       kb.push([
-        { text: t(lang, "cal_btn_pub_to", { plat: pLbl }), callback_data: `cal_pub_now:${s.slot_id}` },
+        { text: t(lang, btnKey, { plat: pLbl }), callback_data: `cal_pub_now:${s.slot_id}` },
       ]);
     }
     kb.push([
       { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
       { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
     ]);
-    if (!isVideoFormat(s.platform, s.format)) {
+    if (!isDispatched && !isVideoFormat(s.platform, s.format)) {
       kb.push([{ text: t(lang, "cal_btn_regen_txt"), callback_data: `cal_gen:${s.slot_id}` }]);
     }
   }
@@ -2187,7 +2211,7 @@ export async function runCalendarReminders(env) {
       }
       const tgCfg = await getTelegramChannelConfig(env, s.brand_slug);
       if (!tgCfg?.chat_id) {
-        autoFailReason = "TG channel not set (/set_tg_channel)";
+        autoFailReason = t(lang, "cal_fail_tg_nolink");
       } else {
         const claim = await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready'`
@@ -2206,7 +2230,7 @@ export async function runCalendarReminders(env) {
             }));
             postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
           } else {
-            postRes = { ok: false, description: "missing public 4:5 slide URLs for carousel (text fallback blocked)" };
+            postRes = { ok: false, description: t(lang, "cal_fail_tg_car_url") };
           }
         } else if (tgNeedsPhoto) {
           if (linkedJobMeta.public_url_4x5) {
@@ -2217,7 +2241,7 @@ export async function runCalendarReminders(env) {
               parse_mode: "HTML",
             });
           } else {
-            postRes = { ok: false, description: "missing public 4:5 URL for T1 card (text fallback blocked)" };
+            postRes = { ok: false, description: t(lang, "cal_fail_tg_t1_url") };
           }
         } else {
           postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
@@ -2241,13 +2265,13 @@ export async function runCalendarReminders(env) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(s.slot_id).run();
-        autoFailReason = String(postRes?.description || "Telegram API error");
+        autoFailReason = String(postRes?.description || t(lang, "cal_fail_tg_api"));
       }
     }
 
     // 100% AUTO: Telegram Video (T3–T5 via stage2-publish.yml --only telegram)
     if (s.platform === "telegram" && s.format === "video" && tgAuto && !s.job_id) {
-      autoFailReason = "video file not attached (empty job_id)";
+      autoFailReason = t(lang, "cal_fail_no_vid");
     }
     if (s.platform === "telegram" && s.format === "video" && tgAuto && s.job_id) {
       const schedMs = Date.parse(s.scheduled_utc);
@@ -2261,6 +2285,7 @@ export async function runCalendarReminders(env) {
       const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
         job_id: s.job_id,
         only: "telegram",
+        slot_id: s.slot_id,
       });
       if (dispatch?.ok) {
         const dispReceipt = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
@@ -2277,7 +2302,7 @@ export async function runCalendarReminders(env) {
       await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
-      autoFailReason = String(dispatch?.error || "publish workflow dispatch error");
+      autoFailReason = String(dispatch?.error || t(lang, "cal_fail_wf_dispatch"));
     }
 
     // 100% AUTO: Instagram (Option B Hybrid — T2.1/T2.2 Carousels & Posts direct + Story repost; T3-T5 Reels via workflow; T1.1/T1.2 & T0 Stories stay manual)
@@ -2366,6 +2391,7 @@ export async function runCalendarReminders(env) {
           const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
             job_id: s.job_id,
             only: "instagram",
+            slot_id: s.slot_id,
           });
           if (dispatch?.ok) {
             const dispReceipt = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
@@ -2382,13 +2408,13 @@ export async function runCalendarReminders(env) {
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
           ).bind(s.slot_id).run();
-          autoFailReason = String(dispatch?.error || "Instagram publish workflow error");
+          autoFailReason = String(dispatch?.error || t(lang, "cal_fail_ig_wf"));
         } else if (s.format === "carousel") {
-          autoFailReason = "missing public 4:5 slide URLs for carousel (pre-4:5 render)";
+          autoFailReason = t(lang, "cal_fail_ig_car_url");
         } else if (s.format === "post") {
-          autoFailReason = "missing public 4:5 URL for Instagram post";
+          autoFailReason = t(lang, "cal_fail_ig_post_url");
         } else if (s.format === "reels") {
-          autoFailReason = "video file not attached (empty job_id)";
+          autoFailReason = t(lang, "cal_fail_no_vid");
         }
       }
     }
@@ -2427,7 +2453,7 @@ export async function runCalendarReminders(env) {
       await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
-      autoFailReason = String(thRes?.error || "Threads API error");
+      autoFailReason = String(thRes?.error || t(lang, "cal_fail_th_api"));
     }
 
     // 100% AUTO: TikTok Drafts (Inbox) for video slots when tiktok_publish_mode is inbox / inbox_draft
@@ -2445,6 +2471,7 @@ export async function runCalendarReminders(env) {
         const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
           job_id: s.job_id,
           only: "tiktok",
+          slot_id: s.slot_id,
         });
         if (dispatch?.ok) {
           const dispReceipt = JSON.stringify({ platform: "tiktok", mode: ttMode, stage: "dispatched", dispatched_at: new Date().toISOString() });
@@ -2461,7 +2488,7 @@ export async function runCalendarReminders(env) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(s.slot_id).run();
-        autoFailReason = String(dispatch?.error || "TikTok publish workflow error");
+        autoFailReason = String(dispatch?.error || t(lang, "cal_fail_tt_wf"));
       }
     }
 
@@ -2480,6 +2507,7 @@ export async function runCalendarReminders(env) {
         const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
           job_id: s.job_id,
           only: "youtube",
+          slot_id: s.slot_id,
         });
         if (dispatch?.ok) {
           const dispReceipt = JSON.stringify({ platform: "youtube", privacy: ytPriv, stage: "dispatched", dispatched_at: new Date().toISOString() });
@@ -2496,7 +2524,7 @@ export async function runCalendarReminders(env) {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(s.slot_id).run();
-        autoFailReason = String(dispatch?.error || "YouTube publish workflow error");
+        autoFailReason = String(dispatch?.error || t(lang, "cal_fail_yt_wf"));
       }
     }
 
@@ -2548,7 +2576,10 @@ export async function runCalendarReminders(env) {
     }
 
     const needsSeparateTitle = s.platform === "youtube" && (s.format === "shorts" || s.format === "long");
-    const effectiveBody = ensureSlotHashtags(s.platform, s.format, s.body_text, linkedJobScript);
+    const rawEffectiveBody = ensureSlotHashtags(s.platform, s.format, s.body_text, linkedJobScript);
+    const effectiveBody = s.platform === "youtube" && s.format === "shorts" && rawEffectiveBody
+      ? clampYtTitle(rawEffectiveBody, 100, true)
+      : rawEffectiveBody;
     if (effectiveBody) {
       let bodyLabel = t(lang, "cal_body_lbl_def");
       if (needsSeparateTitle) bodyLabel = t(lang, "cal_body_lbl_yt");
@@ -2577,130 +2608,131 @@ export async function runCalendarReminders(env) {
 
     const isAiVisual = String(linkedJobMeta.tier || "").toLowerCase() !== "t1" && String(linkedJobMeta.tier || "").toLowerCase() !== "t2";
     const aiLabel = isAiVisual ? t(lang, "cal_ai_on") : t(lang, "cal_ai_off");
+    const tgPostIsT1 = isStaticTier(linkedJobMeta.tier || s.target_tier);
     const checklistMap = {
-      "youtube/shorts": isStaticTier(linkedJobMeta.tier)
+      "youtube/shorts": isStaticTier(linkedJobMeta.tier || s.target_tier)
         ? [
-            "→ Download 9:16 PNG → YouTube '+' → Short → create 8s clip",
-            "→ Add calm trending YouTube sound (15–20%)",
-            "→ Paste title and description with hashtags",
-            `→ Audience: Not made for kids · Altered content (AI): ${aiLabel}`,
-            "→ After publish: pin 1st comment above",
+            t(lang, "cal_chk_yt_sh_s1"),
+            t(lang, "cal_chk_yt_sh_s2"),
+            t(lang, "cal_chk_yt_sh_s3"),
+            t(lang, "cal_chk_yt_sh_s4", { ai: aiLabel }),
+            t(lang, "cal_chk_yt_sh_s5"),
           ]
         : [
-            "→ Download Master MP4 (9:16) → YouTube '+' → Short",
-            "→ Thumbnail → pick the strongest hook frame",
-            "→ Paste title and description block with hashtags",
-            `→ Audience: Not made for kids · Altered content (AI): ${aiLabel}`,
-            "→ After publish: pin 1st comment above",
+            t(lang, "cal_chk_yt_sh_v1"),
+            t(lang, "cal_chk_yt_sh_v2"),
+            t(lang, "cal_chk_yt_sh_v3"),
+            t(lang, "cal_chk_yt_sh_s4", { ai: aiLabel }),
+            t(lang, "cal_chk_yt_sh_s5"),
           ],
       "youtube/post": effDriveUrl
         ? [
-            "→ Download 4:5 PNG (up to 5 slides) → YouTube '+' → Post",
-            "→ Paste question text (or poll) → Publish",
-            "→ Add 1st comment right away",
+            t(lang, "cal_chk_yt_p_f1"),
+            t(lang, "cal_chk_yt_p_f2"),
+            t(lang, "cal_chk_yt_p_f3"),
           ]
         : [
-            "→ YouTube '+' → Post: optionally attach a dark image or publish text poll",
-            "→ Paste question and options → Publish",
-            "→ Add 1st comment right away",
+            t(lang, "cal_chk_yt_p_t1"),
+            t(lang, "cal_chk_yt_p_t2"),
+            t(lang, "cal_chk_yt_p_f3"),
           ],
       "youtube/long": [
-        "→ Upload 16:9 video → thumbnail → paste title & chapters",
-        `→ Audience: Not made for kids · Altered content (AI): ${aiLabel}`,
+        t(lang, "cal_chk_yt_l1"),
+        t(lang, "cal_chk_yt_sh_s4", { ai: aiLabel }),
       ],
       "tiktok/photo": [
-        "→ Download 9:16 PNG → TikTok '+' → 8s clip or Photo Mode",
-        "→ Add native trending sound (15–20%) → paste caption + hashtags",
-        `→ More options: AI-generated content ${aiLabel} · High quality ON`,
-        "→ After publish: 1st comment + share to TikTok Story",
+        t(lang, "cal_chk_tt_ph1"),
+        t(lang, "cal_chk_tt_ph2"),
+        t(lang, "cal_chk_tt_ai_hq", { ai: aiLabel }),
+        t(lang, "cal_chk_tt_post"),
       ],
       "tiktok/video": [
-        "→ Download Clean MP4 (no music) → TikTok '+' → Upload",
-        "→ Add quiet trending sound (8–10%, keep voice clear)",
-        "→ Paste caption + hashtags in one block",
-        `→ More options: AI-generated content ${aiLabel} · High quality ON`,
-        "→ After publish: pin 1st comment + share to TikTok Story",
+        t(lang, "cal_chk_tt_v1"),
+        t(lang, "cal_chk_tt_v2"),
+        t(lang, "cal_chk_tt_v3"),
+        t(lang, "cal_chk_tt_ai_hq", { ai: aiLabel }),
+        t(lang, "cal_chk_tt_post"),
       ],
       "tiktok/carousel": [
-        "→ Download 5 slides 9:16 in order → TikTok '+' → Photo Mode",
-        "→ Add trending sound (15–20%) → paste caption + hashtags",
-        `→ More options: AI-generated content ${aiLabel}`,
-        "→ After publish: pin 1st comment + share to TikTok Story",
+        t(lang, "cal_chk_tt_c1"),
+        t(lang, "cal_chk_tt_c2"),
+        t(lang, "cal_chk_tt_ai", { ai: aiLabel }),
+        t(lang, "cal_chk_tt_post"),
       ],
       "tiktok/stories": [
-        "→ 1. Background: '+' → Story → dark #0E0F11 or noir photo",
-        "→ 2. Text: clean white font in middle third",
-        "→ 3. Sticker: Poll → paste question & 2 options",
-        "→ 4. Audio: quiet dark ambient/instrumental (10–15%) → Publish",
+        t(lang, "cal_chk_tt_st1"),
+        t(lang, "cal_chk_tt_st2"),
+        t(lang, "cal_chk_tt_st3"),
+        t(lang, "cal_chk_tt_st4"),
       ],
       "instagram/reels": [
-        "→ Download 9:16 file (8s PNG or Clean MP4) → Instagram '+' → Reels",
-        "→ Audio: trending IG sound (15% for PNG / 6–8% for voiced video)",
-        "→ Paste caption + hashtags · Share to Feed ON · 3 topics",
-        `→ Advanced: AI label ${aiLabel} · Upload at highest quality ON`,
-        "→ After publish: share to Stories + pin 1st comment",
+        t(lang, "cal_chk_ig_r1"),
+        t(lang, "cal_chk_ig_r2"),
+        t(lang, "cal_chk_ig_r3"),
+        t(lang, "cal_chk_ig_r4", { ai: aiLabel }),
+        t(lang, "cal_chk_ig_r5"),
       ],
       "instagram/carousel": [
-        "→ Download 5 slides 4:5 in order → Instagram '+' → Post (4:5)",
-        "→ Add native IG music + 3 topics",
-        `→ Paste caption + hashtags · AI label ${aiLabel}`,
-        "→ After publish: share slide 1 to Stories + 1st comment",
+        t(lang, "cal_chk_ig_c1"),
+        t(lang, "cal_chk_ig_c2"),
+        t(lang, "cal_chk_ig_ai", { ai: aiLabel }),
+        t(lang, "cal_chk_ig_c4"),
       ],
       "instagram/post": [
-        "→ Download 4:5 PNG → Instagram '+' → Post (4:5) + native IG music",
-        `→ Paste caption + hashtags · AI label ${aiLabel}`,
-        "→ After publish: share to Stories + 1st comment",
+        t(lang, "cal_chk_ig_p1"),
+        t(lang, "cal_chk_ig_ai", { ai: aiLabel }),
+        t(lang, "cal_chk_ig_p3"),
       ],
       "instagram/stories": [
-        "→ 1. Background: '+' → Story → dark #0E0F11 or noir photo",
-        "→ 2. Text: Modern/Classic white font in middle third",
-        "→ 3. Sticker: Poll → paste question & 2 options",
-        "→ 4. Music: quiet dark ambient/instrumental → tuck widget to corner",
+        t(lang, "cal_chk_tt_st1"),
+        t(lang, "cal_chk_ig_st2"),
+        t(lang, "cal_chk_tt_st3"),
+        t(lang, "cal_chk_ig_st4"),
       ],
       "x/image": [
-        "→ Download 4:5 PNG → X '+' → attach photo + paste short sharp post",
-        "→ Publish → add 1st reply to spark discussion",
+        t(lang, "cal_chk_x_i1"),
+        t(lang, "cal_chk_x_i2"),
       ],
       "x/thread": [
-        "→ Download 4:5 Cover only → X '+'",
-        "→ Attach cover to tweet 1 + split takeaways into 3–4 replies",
+        t(lang, "cal_chk_x_th1"),
+        t(lang, "cal_chk_x_th2"),
       ],
       "x/text": [
-        "→ X '+' → paste post (no links/hashtag spam) → add 1st reply",
+        t(lang, "cal_chk_x_t1"),
       ],
       "x/video": [
-        "→ Attach video → paste short post → put question in 1st reply",
+        t(lang, "cal_chk_x_v1"),
       ],
-      "telegram/post": [
-        "→ Open channel → paste text → publish",
-      ],
+      "telegram/post": tgPostIsT1
+        ? [t(lang, "cal_chk_tg_ph1")]
+        : [t(lang, "cal_chk_tg_p1")],
       "telegram/photo": [
-        "→ Attach 4:5 PNG + caption (no hashtags) → publish",
+        t(lang, "cal_chk_tg_ph1"),
       ],
       "telegram/carousel": [
-        "→ Attach 5 slides 4:5 as album + caption → publish",
+        t(lang, "cal_chk_tg_c1"),
       ],
       "telegram/video": [
-        "→ Attach Master MP4 + caption → publish",
+        t(lang, "cal_chk_tg_v1"),
       ],
       "threads/text": (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2)
         ? [
-            "→ Download 5 slides 4:5 above → Threads → attach carousel",
-            "→ Paste text (<=500 chars) → publish → add 1st reply",
+            t(lang, "cal_chk_th_c1"),
+            t(lang, "cal_chk_th_pub"),
           ]
         : linkedJobMeta.public_url_4x5
           ? [
-              "→ Download 4:5 PNG above → Threads → attach photo",
-              "→ Paste text (<=500 chars) → publish → add 1st reply",
+              t(lang, "cal_chk_th_ph1"),
+              t(lang, "cal_chk_th_pub"),
             ]
           : [
-              "→ Open Threads → paste text (<=500 chars) → add 1st reply",
+              t(lang, "cal_chk_th_t1"),
             ],
       "threads/image": [
-        "→ Attach 4:5 PNG + short discussion hook → publish",
+        t(lang, "cal_chk_th_i1"),
       ],
       "threads/carousel": [
-        "→ Attach 5 slides 4:5 + short discussion hook → publish",
+        t(lang, "cal_chk_th_ca1"),
       ],
     };
     const steps = checklistMap[`${s.platform}/${s.format}`];
@@ -2967,6 +2999,29 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       `SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug = ? AND platform = ? AND format = ? AND job_id != '' AND status != 'skipped'`
     ).bind(brandSlug, s.platform, s.format).all();
     const usedSet = new Set((usedRows?.results || []).map((r) => r.job_id));
+    const normKey = (raw) => String(raw || "").toLowerCase().replace(/\s*#\S+/g, "").replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24);
+    const liveKeys = [];
+    if (["youtube", "tiktok", "instagram"].includes(s.platform)) {
+      const liveRows = await env.DB.prepare(
+        `SELECT title FROM analytics_videos WHERE brand_slug = ? AND LOWER(platform) = ? ORDER BY published_at DESC LIMIT 150`
+      ).bind(brandSlug, s.platform).all().catch(() => ({ results: [] }));
+      for (const lr of liveRows?.results || []) {
+        const lk = normKey(lr.title);
+        if (lk.length >= 12) liveKeys.push(lk);
+      }
+    }
+    const isAlreadyLiveOnPlat = (jobRow) => {
+      if (!liveKeys.length) return false;
+      let scL = {};
+      try { scL = JSON.parse(jobRow.script_json || "{}"); } catch {}
+      const cands = [scL.title, scL.youtube_title, jobRow.topic].map(normKey).filter((k) => k.length >= 12);
+      for (const ck of cands) {
+        if (liveKeys.some((lk) => lk === ck || lk.includes(ck.slice(0, 16)) || ck.includes(lk.slice(0, 16)))) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     // Never suggest already-published legacy videos for YouTube Shorts (they were already uploaded to YT)
     const statusFilter = s.platform === "youtube" ? `('vaulted', 'scheduled')` : `('vaulted', 'scheduled', 'published')`;
@@ -2985,7 +3040,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         let m = {};
         try { m = JSON.parse(j.video_meta_json || "{}"); } catch {}
         if (!m.drive_url && !m.tiktok_drive_url && !m.drive_url_9x16 && !m.drive_url_4x5) return false;
-        if (usedSet.has(j.job_id)) return false;
+        if (usedSet.has(j.job_id) || isAlreadyLiveOnPlat(j)) return false;
         const tier = String(m.tier || "t3").toLowerCase();
         if (slotIsCarousel) return isCarouselTier(tier);
         if (slotIsStatic && !slotIsVideo) return isStaticTier(tier);
@@ -3072,15 +3127,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
         try { sc = JSON.parse(j.script_json || "{}"); } catch {}
         const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+        const jobTier = String(meta.tier || s.target_tier || "").trim().toLowerCase();
         const gen = await generateSlotContent(env, brandSlug, s, j);
         const title = String(sc.title || j.topic || gen.title || jobId).trim();
-        const rawBodyText = gen.ok && gen.body_text ? gen.body_text : (s.platform === "youtube" ? `${title} #shorts` : String(sc.tiktok_seo_caption || title));
+        const rawBodyText = s.platform === "youtube" && s.format === "shorts"
+          ? clampYtTitle(String(sc.youtube_title || title).trim(), 100, true)
+          : (gen.ok && gen.body_text ? gen.body_text : String(sc.tiktok_seo_caption || title));
         const bodyText = ensureSlotHashtags(s.platform, s.format, rawBodyText, sc);
-        const extraText = gen.ok ? gen.extra_text : String(sc.youtube_description || "");
+        const extraText = (gen.ok && gen.extra_text ? gen.extra_text : String(sc.youtube_description || "")).trim();
         await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
+          `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, target_tier = COALESCE(NULLIF(?, ''), target_tier), reminder_sent = 0, updated_at = datetime('now')
            WHERE slot_id = ?`
-        ).bind(jobId, title, bodyText, extraText, driveUrl, slotId).run();
+        ).bind(jobId, title, bodyText, extraText, driveUrl, jobTier, slotId).run();
         await sendSlotCard(env, chatId, slotId, msgId);
       } catch (err) {
         await sendText(token, chatId, t(lang, "cal_err_attach", { err: String(err).slice(0, 160) }));
@@ -3144,7 +3202,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
     const title = String(sc.title || j.topic || jobId).trim();
     const ytTitleRaw = String(sc.youtube_title || title).trim();
-    const ytTitle = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
+    const ytTitle = clampYtTitle(ytTitleRaw, 100, true);
     const ytDesc = String(sc.youtube_description || sc.tiktok_seo_caption || "").trim();
     const ttTags = Array.isArray(sc.tiktok_hashtags) ? sc.tiktok_hashtags.slice(0, 5).join(" ") : "";
     const ttCap = [String(sc.tiktok_seo_caption || sc.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
@@ -3425,7 +3483,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_pub_now") {
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
-    if (!s || !s.body_text) {
+    const isJobVideoDispatch = Boolean(s?.job_id) && (
+      (s?.platform === "tiktok" && s?.format === "video") ||
+      (s?.platform === "youtube" && (s?.format === "shorts" || s?.format === "long")) ||
+      (s?.platform === "instagram" && s?.format === "reels") ||
+      (s?.platform === "telegram" && s?.format === "video")
+    );
+    if (!s || (!s.body_text && !isJobVideoDispatch)) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_txt_missing") });
       return true;
     }
@@ -3452,7 +3516,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_pub_ig") });
       if (s.format === "reels" && s.job_id) {
-        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "instagram" });
+        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "instagram", slot_id: s.slot_id });
         if (disp?.ok) {
           const dispRec = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(`UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`).bind(dispRec, s.slot_id).run();
@@ -3535,7 +3599,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_pub_tg") });
       if (s.format === "video" && s.job_id) {
-        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "telegram" });
+        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "telegram", slot_id: s.slot_id });
         if (disp?.ok) {
           const dispRec = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
@@ -3572,6 +3636,36 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(prevSt, s.slot_id).run();
         await sendText(token, chatId, t(lang, "cal_err_tg_api", { err: res?.description || "API error" }));
+      }
+      return true;
+    }
+    if ((s.platform === "tiktok" && s.format === "video" && s.job_id) || (s.platform === "youtube" && (s.format === "shorts" || s.format === "long") && s.job_id)) {
+      const prevSt = String(s.status || "ready");
+      const claim = await env.DB.prepare(
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status NOT IN ('publishing', 'published')`
+      ).bind(s.slot_id).run();
+      if (!(claim?.meta?.changes > 0)) {
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
+        return true;
+      }
+      const isTt = s.platform === "tiktok";
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, isTt ? "cal_toast_pub_tt" : "cal_toast_pub_yt") });
+      const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+        job_id: s.job_id,
+        only: s.platform,
+        slot_id: s.slot_id,
+      });
+      if (disp?.ok) {
+        const dispRec = JSON.stringify({ platform: s.platform, stage: "dispatched", dispatched_at: new Date().toISOString() });
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
+        ).bind(dispRec, s.slot_id).run();
+        await sendText(token, chatId, t(lang, isTt ? "cal_s2_tt" : "cal_s2_yt", { title: s.title || s.slot_id }));
+      } else {
+        await env.DB.prepare(
+          `UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
+        ).bind(prevSt, s.slot_id).run();
+        await sendText(token, chatId, t(lang, isTt ? "cal_err_tt_wf" : "cal_err_yt_wf", { err: disp?.error || "workflow error" }));
       }
       return true;
     }

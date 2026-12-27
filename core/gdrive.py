@@ -114,6 +114,12 @@ def get_google_access_token(refresh_token_env: str = "GOOGLE_REFRESH_TOKEN") -> 
         return str(data["access_token"])
     except urllib.error.HTTPError as exc:
         err = exc.read().decode("utf-8", errors="replace")
+        if refresh_env_key != "GOOGLE_REFRESH_TOKEN" and exc.code in (400, 401):
+            print(
+                f"[gdrive] Warning: {refresh_env_key} refresh failed (HTTP {exc.code}); returning None for fallback.",
+                flush=True,
+            )
+            return None
         raise RuntimeError(f"Google OAuth token refresh HTTP {exc.code}: {err[:400]}") from exc
 
 

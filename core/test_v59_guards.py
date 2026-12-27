@@ -48,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.6.6" in line for line in lines))
+        self.assertTrue(any("v6.7.0" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -641,6 +641,50 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertNotEqual(t("th_btn_approve", lang="en"), t("th_btn_approve", lang="ru"))
         self.assertGreaterEqual(len(get_all_locale_map("voice_aliases")), 6)
         self.assertGreaterEqual(len(get_all_locale_list("csv_cols", "views")), 4)
+
+
+    def test_v670_oauth_fallback_and_l1_separation(self) -> None:
+        from core.analytics import build_self_learning_markdown, _is_long_form_l1
+        from core.strategist import _run_retention_diagnostics
+
+        l1_v = {
+            "platform": "youtube",
+            "video_id": "abc123L1",
+            "title": "Deep Psychology Film 16:9",
+            "url": "https://www.youtube.com/watch?v=abc123L1",
+            "duration_sec": 197,
+            "views": 420,
+            "likes": 35,
+            "comments": 6,
+            "avg_watch_sec": 98.5,
+            "average_view_pct": 50.0,
+            "tier": "l1",
+        }
+        sh_v = {
+            "platform": "youtube",
+            "video_id": "sh999",
+            "title": "Short Hook Test",
+            "url": "https://www.youtube.com/shorts/sh999",
+            "duration_sec": 18,
+            "views": 1800,
+            "likes": 40,
+            "comments": 2,
+            "avg_watch_sec": 19.0,
+        }
+        self.assertTrue(_is_long_form_l1(l1_v))
+        self.assertFalse(_is_long_form_l1(sh_v))
+
+        md = build_self_learning_markdown("channel-01-uk", "2026-12-27", {"title": "TEST", "subscribers": 26}, [l1_v, sh_v])
+        self.assertIn("## Long-Form YouTube (L1 — 16:9)", md)
+        self.assertIn("[youtube/L1]", md)
+
+        diag = _run_retention_diagnostics([l1_v, sh_v])
+        self.assertEqual(diag["sample_size"], 1)
+        self.assertNotIn("65s+", diag["avg_views_by_duration_bucket"])
+        self.assertEqual(len(diag.get("long_form_l1") or []), 1)
+
+        gd_src = (Path(__file__).resolve().parent / "gdrive.py").read_text(encoding="utf-8")
+        self.assertIn('refresh_env_key != "GOOGLE_REFRESH_TOKEN"', gd_src)
 
 if __name__ == "__main__":
     unittest.main()

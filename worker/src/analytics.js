@@ -38,6 +38,16 @@ export function getTodayConveyorHint(now = new Date(), lang = "en") {
   };
 }
 
+export function isLongFormL1(row) {
+  if (!row || typeof row !== "object") return false;
+  if (String(row.tier || "").trim().toLowerCase() === "l1") return true;
+  if (String(row.platform || "").trim().toLowerCase() === "youtube") {
+    if (String(row.url || "").toLowerCase().includes("/watch?v=")) return true;
+    if (Number(row.duration_sec || 0) > 180) return true;
+  }
+  return false;
+}
+
 function safeParseJson(raw, fallback = {}) {
   if (!raw) return fallback;
   if (typeof raw === "object") return raw;
@@ -198,7 +208,8 @@ export async function upsertAnalytics(env, payload) {
     const normTitle = String(v.title || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 48);
     const matchedJob = jobMetaByVid.get(videoId) || (normTitle ? jobMetaByTitle.get(normTitle) : null);
     const resolvedVoice = String(v.voice || existing?.voice || matchedJob?.voice || "").trim();
-    const resolvedTier = String(v.tier || existing?.tier || matchedJob?.tier || "").trim().toLowerCase();
+    const autoL1Tier = (platform === "youtube" && (Number(v.duration_sec || 0) > 180 || String(v.url || "").toLowerCase().includes("/watch?v="))) ? "l1" : "";
+    const resolvedTier = String(v.tier || existing?.tier || matchedJob?.tier || autoL1Tier || "").trim().toLowerCase();
 
     batchStmts.push(env.DB.prepare(
       `INSERT INTO analytics_videos (
@@ -447,6 +458,8 @@ async function getRecent14DayHooksBlock(env, brandSlug) {
       `SELECT title, platform, views, likes, saves, full_watch_rate, published_at, updated_at
        FROM analytics_videos
        WHERE brand_slug = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-14 days')
+         AND LOWER(COALESCE(tier, '')) != 'l1'
+         AND NOT (LOWER(COALESCE(platform, '')) = 'youtube' AND (COALESCE(duration_sec, 0) > 180 OR LOWER(COALESCE(url, '')) LIKE '%/watch?v=%'))
        ORDER BY views DESC LIMIT 30`
     ).bind(brandSlug).all();
     let windowLabel = "14d";
@@ -456,6 +469,8 @@ async function getRecent14DayHooksBlock(env, brandSlug) {
         `SELECT title, platform, views, likes, saves, full_watch_rate, published_at, updated_at
          FROM analytics_videos
          WHERE brand_slug = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-30 days')
+           AND LOWER(COALESCE(tier, '')) != 'l1'
+           AND NOT (LOWER(COALESCE(platform, '')) = 'youtube' AND (COALESCE(duration_sec, 0) > 180 OR LOWER(COALESCE(url, '')) LIKE '%/watch?v=%'))
          ORDER BY views DESC LIMIT 30`
       ).bind(brandSlug).all();
       windowLabel = "30d";
@@ -507,7 +522,10 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
     return "No live analytics synced yet. Rely on the Brand Passport patterns.";
   }
 
-  const top6 = rows.slice(0, 6);
+  const l1Rows = rows.filter((r) => isLongFormL1(r));
+  const shortRows = rows.filter((r) => !isLongFormL1(r));
+  const perfRows = shortRows.length ? shortRows : rows;
+  const top6 = perfRows.slice(0, 6);
   const recentTitles = rows.map((r) => `- [${r.platform}] ${String(r.title || "").trim()}`).slice(0, 18);
   const topLines = top6.map((r, i) => {
     const eng =
@@ -524,8 +542,18 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
     ...topLines,
   ];
 
-  if (rows.length >= 8) {
-    const bottom3 = rows.slice(-3);
+  if (l1Rows.length) {
+    blocks.push(
+      "Long-Form YouTube (L1 — 16:9, evaluated separately from Shorts):",
+      ...l1Rows.slice(0, 4).map(
+        (r) =>
+          `- "${String(r.title || "").slice(0, 80)}" (youtube/L1, ${Number(r.duration_sec || 0)}s) — ${r.views} views, ${r.likes} likes${formatDeepMetricsTag(r)}`
+      )
+    );
+  }
+
+  if (perfRows.length >= 8) {
+    const bottom3 = perfRows.slice(-3);
     blocks.push(
       "Lower Performers (avoid similar weak hooks / drop-off patterns):",
       ...bottom3.map(
@@ -1034,15 +1062,18 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
 
   if (tab !== "overview" && byPlat[tab]) {
     const pm = platMeta[tab];
-    const list = byPlat[tab];
-    const st = summarizePlatform(list);
+    const rawList = byPlat[tab];
+    const ytL1List = tab === "youtube" ? rawList.filter((r) => isLongFormL1(r)) : [];
+    const list = tab === "youtube" && ytL1List.length ? rawList.filter((r) => !isLongFormL1(r)) : rawList;
+    const summaryBase = list.length ? list : rawList;
+    const st = summarizePlatform(summaryBase);
     const subsPart = pm.subs !== null ? `👥 <b>${fmtN(pm.subs, lang)}</b>` : t(lang, "an_not_conn");
     const handlePart = pm.handle ? ` (${escapeHtml(pm.handle)})` : "";
 
     const blocks = [];
     blocks.push(`${pm.icon} <b>${pm.name}${handlePart}</b>\n${t(lang, "an_subs_lbl", { val: subsPart })}`);
 
-    if (!list.length) {
+    if (!rawList.length) {
       blocks.push(t(lang, "an_plat_empty"));
       return blocks.join("\n\n");
     }
@@ -1067,7 +1098,29 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
     }
     blocks.push(sumLines.join("\n"));
 
-    const recent = [...list]
+    if (tab === "youtube" && ytL1List.length) {
+      const stL1 = summarizePlatform(ytL1List);
+      const l1Lines = [
+        t(lang, "an_yt_l1_hdr", { n: stL1.count }),
+        t(lang, "an_views_line", { views: fmtN(stL1.views, lang), avg: fmtN(stL1.avgViews, lang) }),
+      ];
+      if (stL1.avgWatch > 0 || stL1.avgFw > 0) {
+        const l1W = [];
+        if (stL1.avgWatch > 0) l1W.push(t(lang, "an_ret_avg", { n: stL1.avgWatch }));
+        if (stL1.avgFw > 0) l1W.push(t(lang, "an_ret_full", { n: stL1.avgFw }));
+        l1Lines.push(t(lang, "an_ret_line", { parts: l1W.join(" · ") }));
+      }
+      const latestL1 = [...ytL1List].sort((a, b) => (Date.parse(b.published_at || 0) || 0) - (Date.parse(a.published_at || 0) || 0)).slice(0, 3);
+      for (const lr of latestL1) {
+        const lRet = safeParseJson(lr.retention_json, {});
+        const pctTag = Number(lRet.average_view_pct) > 0 ? ` · ${t(lang, "an_avg_short", { n: Math.round(lRet.average_view_pct) })}` : "";
+        const wTag = Number(lr.avg_watch_sec) > 0 ? ` · ⏱ ${Math.round(lr.avg_watch_sec)}s` : "";
+        l1Lines.push(`• ${fmtTitleLink(lr, 5, 34, lang)} — <b>${fmtN(lr.views, lang)}</b>${wTag}${pctTag}`);
+      }
+      blocks.push(l1Lines.join("\n"));
+    }
+
+    const recent = [...summaryBase]
       .sort((a, b) => (Date.parse(b.published_at || 0) || 0) - (Date.parse(a.published_at || 0) || 0))
       .slice(0, 5);
     const recLines = [t(lang, "an_recent_hdr")];
@@ -1088,7 +1141,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
     }
     blocks.push(recLines.join("\n"));
 
-    const top3 = list.slice(0, 3);
+    const top3 = summaryBase.slice(0, 3);
     const topLines = [t(lang, "an_top3_hdr")];
     top3.forEach((r, i) => {
       const lk = Number(r.likes) > 0 ? ` · ❤️ ${fmtN(r.likes, lang)}` : "";

@@ -424,11 +424,23 @@ def run_breakout_hunter(brand_slug: str) -> int:
     return 0
 
 
+def _is_long_form_l1(v: dict[str, Any]) -> bool:
+    if str(v.get("tier") or "").strip().lower() == "l1":
+        return True
+    if str(v.get("platform") or "").strip().lower() == "youtube":
+        if "/watch?v=" in str(v.get("url") or "").lower():
+            return True
+        if float(v.get("duration_sec") or 0) > 180:
+            return True
+    return False
+
+
 def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
-    """Computes YouTube Studio / TikTok Analytics-style retention, save/share ratios, and duration buckets."""
+    """Computes YouTube Studio / TikTok Analytics-style retention, save/share ratios, and duration buckets (excluding L1 16:9 from Shorts buckets)."""
     if not videos:
         return {"sample_size": 0, "note": "No published video telemetry yet — rely on competitor outliers & breakouts."}
     enriched = []
+    long_form_l1 = []
     buckets: dict[str, list[int]] = {"<25s": [], "25-45s": [], "45-65s": [], "65s+": []}
     for v in videos:
         views = max(1, int(v.get("views") or 0))
@@ -440,32 +452,41 @@ def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
         likes = int(v.get("likes") or 0)
         comments = int(v.get("comments") or 0)
         eng_vel = round(((likes + comments * 2 + shares * 3 + saves * 4) / views) * 100, 2)
-        if dur > 0:
-            if dur < 25: buckets["<25s"].append(views)
-            elif dur <= 45: buckets["25-45s"].append(views)
-            elif dur <= 65: buckets["45-65s"].append(views)
-            else: buckets["65s+"].append(views)
-        enriched.append({
+        entry = {
             "platform": v.get("platform"),
+            "tier": str(v.get("tier") or "").strip().lower() or None,
             "title": _fix_mojibake(str(v.get("title") or ""))[:65],
             "views": int(v.get("views") or 0),
             "duration_sec": int(dur) if dur else None,
+            "avg_watch_sec": round(avg_w, 1) if avg_w > 0 else None,
             "avg_pct_viewed": pct_viewed,
             "full_watch_rate": v.get("full_watch_rate"),
             "save_rate_pct": round((saves / views) * 100, 2) if saves > 0 else None,
             "share_rate_pct": round((shares / views) * 100, 2) if shares > 0 else None,
             "engagement_velocity": eng_vel,
-        })
+        }
+        if _is_long_form_l1(v):
+            long_form_l1.append(entry)
+            continue
+        if dur > 0:
+            if dur < 25: buckets["<25s"].append(views)
+            elif dur <= 45: buckets["25-45s"].append(views)
+            elif dur <= 65: buckets["45-65s"].append(views)
+            else: buckets["65s+"].append(views)
+        enriched.append(entry)
     bucket_avg = {k: int(sum(vals) / len(vals)) for k, vals in buckets.items() if vals}
     by_views = sorted(enriched, key=lambda x: x["views"], reverse=True)
     by_eng = sorted(enriched, key=lambda x: x["engagement_velocity"], reverse=True)
-    return {
+    out: dict[str, Any] = {
         "sample_size": len(enriched),
         "avg_views_by_duration_bucket": bucket_avg,
         "top_by_views": by_views[:5],
         "top_by_engagement_velocity": by_eng[:4],
         "weakest_by_views": by_views[-3:] if len(by_views) >= 6 else [],
     }
+    if long_form_l1:
+        out["long_form_l1"] = sorted(long_form_l1, key=lambda x: x["views"], reverse=True)[:5]
+    return out
 
 
 def _run_funnel_audit_tool(recent_jobs: list[dict[str, Any]], videos: list[dict[str, Any]]) -> dict[str, Any]:
@@ -502,8 +523,22 @@ def _fetch_recent_yt_comments(yt_token: str | None, videos: list[dict[str, Any]]
     if not yt_token or not videos:
         return []
     yt_vids = [v for v in videos if str(v.get("platform") or "").lower() == "youtube" and v.get("video_id")]
+    l1_yt = sorted(
+        [v for v in yt_vids if _is_long_form_l1(v)],
+        key=lambda x: str(x.get("published_at") or ""),
+        reverse=True,
+    )
+    selected_vids: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for v in l1_yt[:1] + yt_vids:
+        vid_k = str(v.get("video_id") or "").strip()
+        if vid_k and vid_k not in seen_ids:
+            seen_ids.add(vid_k)
+            selected_vids.append(v)
+        if len(selected_vids) >= max_videos:
+            break
     comments: list[dict[str, str]] = []
-    for v in yt_vids[:max_videos]:
+    for v in selected_vids:
         vid = str(v.get("video_id") or "").strip()
         if not vid:
             continue

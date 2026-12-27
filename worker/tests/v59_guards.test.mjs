@@ -76,8 +76,8 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.6.6"'));
-  assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("Modern/Classic"));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.0"'));
+  assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
   assert.ok(igSrc.includes("export async function finishInstagramContainer") && igSrc.includes('media_type: "CAROUSEL"'));
@@ -753,5 +753,36 @@ test("v6.6.5: X is enforced as 1-post/day in isMainFeedSlot & IG auto-post repor
   assert.equal(isMainFeedSlot("instagram", "stories"), false);
   const { readFileSync } = await import("node:fs");
   const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
-  assert.ok(calSrc.includes("missing public 4:5 slide URLs for carousel"));
+  assert.ok(calSrc.includes("cal_fail_ig_car_url"));
+});
+
+test("v6.7.0: slot_id dispatch, clampYtTitle, L1 separation, localized checklists & cal_pub_now TT/YT", async () => {
+  const { clampYtTitle } = await import("../src/calendar.js");
+  const { isLongFormL1 } = await import("../src/analytics.js");
+  const en = (await import("../src/locales/en.js")).default;
+  const ru = (await import("../src/locales/ru.js")).default;
+  const uk = (await import("../src/locales/uk.js")).default;
+
+  const longTitle = "Very long YouTube Shorts title that exceeds one hundred characters easily when combined with hashtags and extra words for testing truncation";
+  const clamped = clampYtTitle(longTitle, 100, true);
+  assert.ok(clamped.length <= 100, `Expected <=100 chars, got ${clamped.length}`);
+  assert.ok(clamped.endsWith("#shorts"), `Expected #shorts suffix: ${clamped}`);
+  assert.equal(clampYtTitle("Short title #shorts", 100, true), "Short title #shorts");
+
+  assert.equal(isLongFormL1({ platform: "youtube", duration_sec: 197, url: "https://www.youtube.com/watch?v=abc" }), true);
+  assert.equal(isLongFormL1({ platform: "youtube", duration_sec: 18, url: "https://www.youtube.com/shorts/xyz" }), false);
+  assert.equal(isLongFormL1({ platform: "tiktok", duration_sec: 220, tier: "t5" }), false);
+  assert.equal(isLongFormL1({ platform: "youtube", duration_sec: 90, tier: "l1" }), true);
+
+  const { readFileSync } = await import("node:fs");
+  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const slotIdCount = (calSrc.match(/slot_id:\s*s\.slot_id/g) || []).length;
+  assert.ok(slotIdCount >= 7, `Expected >=7 slot_id dispatches in calendar.js, got ${slotIdCount}`);
+  assert.ok(calSrc.includes("cal_btn_retry_pub"));
+  assert.ok(calSrc.includes("cal_chk_yt_sh_s1"));
+  assert.ok(!calSrc.includes("→ Download 9:16 PNG → YouTube"), "Hardcoded English checklist must be localized");
+
+  for (const k of ["cal_fail_ig_car_url", "cal_chk_yt_sh_s1", "cal_btn_retry_pub", "an_yt_l1_hdr"]) {
+    assert.ok(en[k] && ru[k] && uk[k], `Missing locale key ${k}`);
+  }
 });
