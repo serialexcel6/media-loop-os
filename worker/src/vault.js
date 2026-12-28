@@ -193,7 +193,7 @@ export async function sendVaultList(env, chatId, editMsgId = null) {
     `UPDATE jobs SET status = 'published', updated_at = datetime('now')
      WHERE status IN ('vaulted', 'scheduled')
      AND EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status = 'published')
-     AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing'))`
+     AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched'))`
   ).run().catch(() => {});
 
   const brandSlug = await getActiveBrand(env);
@@ -206,7 +206,7 @@ export async function sendVaultList(env, chatId, editMsgId = null) {
       `SELECT COUNT(*) AS cnt FROM jobs j
        WHERE j.status = 'vaulted'
        AND (j.brand_slug = ? OR j.brand_slug IS NULL OR j.brand_slug = '')
-       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))`
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched', 'published'))`
     ).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
     env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
     env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
@@ -270,7 +270,7 @@ export async function sendVaultTab(env, chatId, tab, editMsgId = null) {
         `SELECT * FROM jobs j
          WHERE j.status = 'vaulted'
          AND (j.brand_slug = ? OR j.brand_slug IS NULL OR j.brand_slug = '')
-         AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))
+         AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched', 'published'))
          ORDER BY j.updated_at DESC LIMIT 10`
       ).bind(brandSlug).all();
 
