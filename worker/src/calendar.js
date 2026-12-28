@@ -1945,6 +1945,18 @@ export async function repackUnpublishedCalendar(env, brandSlug) {
   return { moved, keptPublished };
 }
 
+function slotAction(action, id, back) {
+  const base = `${action}:${id}`;
+  const data = `${base}|${back}`;
+  return new TextEncoder().encode(data).length <= 64 ? data : base;
+}
+
+function slotLocation(arg) {
+  const [id, from] = String(arg).split("|");
+  const back = /^(today|week|gaps|later)~\d{1,6}$/.test(from) ? from : "today";
+  return { id, back };
+}
+
 export async function sendCalendarView(env, chatId, tab = "today", editMsgId = null) {
   const lang = await getUiLang(env);
   const brandSlug = await getActiveBrand(env);
@@ -1953,7 +1965,6 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   const now = new Date();
   const todayYmd = getKyivParts(now).ymd;
   const startTodayUtc = kyivYmdTimeToUtcIso(todayYmd, "00:00");
-  const endWeekUtc = kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 7), "23:59");
 
   let text = "";
   const kb = [];
@@ -2014,80 +2025,69 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       kb.push([dayBtn(5), dayBtn(6), dayBtn(7)]);
     }
   } else {
+    const match = /^(today|week|gaps|later)(?:~(\d{1,6}))?$/.exec(String(tab));
+    tab = match?.[1] || "today";
+    const pageSize = 8;
+    const weekEnd = kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 7), "00:00");
+    const end = tab === "today" ? kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 1), "00:00") : weekEnd;
+    const range = tab === "later"
+      ? "scheduled_utc >= ? AND status != 'empty'"
+      : "scheduled_utc >= ? AND scheduled_utc < ?";
+    const where = `brand_slug = ? AND status != 'skipped' AND ${range}` +
+      (tab === "gaps" ? " AND status IN ('empty','draft')" : "");
+    const args = tab === "later" ? [brandSlug, weekEnd] : [brandSlug, startTodayUtc, end];
+    const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM calendar_slots WHERE ${where}`).bind(...args).first();
+    const pages = Math.max(1, Math.ceil(count.n / pageSize));
+    const page = Math.min(Number(match?.[2] || 0), pages - 1);
     const rows = await env.DB.prepare(
-      `SELECT * FROM calendar_slots
-       WHERE brand_slug = ? AND status != 'skipped' AND scheduled_utc >= ? AND scheduled_utc <= ?
-       ORDER BY scheduled_utc ASC LIMIT 40`
-    ).bind(brandSlug, startTodayUtc, endWeekUtc).all();
-    const all = rows?.results || [];
-
-    let filtered = all;
-    let header = "";
-    if (tab === "today") {
-      filtered = all.filter((s) => getKyivParts(new Date(s.scheduled_utc)).ymd === todayYmd);
-      header = t(lang, "cal_today_hdr", { dow: getKyivParts(now).dowLabel, ddmm: getKyivParts(now).ddmm });
-    } else if (tab === "gaps") {
-      filtered = all.filter((s) => s.status === "empty" || s.status === "draft");
-      header = t(lang, "cal_gaps_hdr", { n: filtered.length });
-    } else {
-      header = t(lang, "cal_week_hdr", { n: all.length });
-    }
-
-    const lines = [header, ""];
-    if (!filtered.length) {
-      lines.push(
-        tab === "gaps"
-          ? t(lang, "cal_all_filled")
-          : t(lang, "cal_no_slots")
-      );
-    } else {
-      let lastDay = "";
-      let charLen = header.length + 80;
-      const titleLimit = tab === "today" ? 34 : 24;
-      for (const s of filtered.slice(0, 40)) {
-        const kp = getKyivParts(new Date(s.scheduled_utc));
-        const st = statusIcon(s.status);
-        const tag = formatSlotTag(s.platform, s.format, s.target_tier || "");
-        const titlePart = s.title ? ` — ${escapeHtml(trimShort(s.title, titleLimit))}` : ` — ${t(lang, "cal_empty_lbl")}`;
-        const rowLine = `${st} <b>${kp.hhmm}</b> · ${tag}${titlePart}`;
-        const dayHeaderLen = tab !== "today" && kp.ymd !== lastDay ? 22 : 0;
-        if (charLen + dayHeaderLen + rowLine.length > 3750) break;
-        if (tab !== "today" && kp.ymd !== lastDay) {
-          if (lastDay) lines.push("");
-          lines.push(`<b>${kp.dowLabel} ${kp.ddmm}</b>`);
-          lastDay = kp.ymd;
-          charLen += dayHeaderLen;
-        }
-        lines.push(rowLine);
-        charLen += rowLine.length + 1;
+      `SELECT slot_id, scheduled_utc, status, platform, format, title, target_tier
+       FROM calendar_slots WHERE ${where}
+       ORDER BY scheduled_utc, slot_id LIMIT ? OFFSET ?`
+    ).bind(...args, pageSize, page * pageSize).all();
+    const visible = rows.results;
+    const header = tab === "today"
+      ? t(lang, "cal_today_hdr", { dow: getKyivParts(now).dowLabel, ddmm: getKyivParts(now).ddmm })
+      : t(lang, `cal_${tab}_hdr`, { n: count.n });
+    const lines = [header + (pages > 1 ? ` · ${page + 1}/${pages}` : ""), ""];
+    if (!visible.length) lines.push(t(lang, tab === "gaps" ? "cal_all_filled" : "cal_no_slots"));
+    let lastDay = "";
+    let buttons = [];
+    for (const [index, s] of visible.entries()) {
+      const kp = getKyivParts(new Date(s.scheduled_utc));
+      if (tab !== "today" && kp.ymd !== lastDay) {
+        if (lastDay) lines.push("");
+        lines.push(`<b>${kp.dowLabel} ${kp.ddmm}</b>`);
+        lastDay = kp.ymd;
       }
-      lines.push("", t(lang, "cal_legend"));
+      const tag = formatSlotTag(s.platform, s.format, s.target_tier || "");
+      const title = s.title ? escapeHtml(trimShort(s.title.replace(/\s+/g, " "), 34)) : t(lang, "cal_empty_lbl");
+      const pos = index + 1;
+      lines.push(`${pos}. ${statusIcon(s.status)} <b>${kp.hhmm}</b> · ${tag} — ${title}`);
+      const name = PLATFORMS[s.platform]?.short || s.platform;
+      buttons.push({
+        text: `${pos}. ${statusIcon(s.status)} ${kp.hhmm} ${name}`,
+        callback_data: slotAction("cal_open", s.slot_id, `${tab}~${page}`),
+      });
+      if (buttons.length === 2) {
+        kb.push(buttons);
+        buttons = [];
+      }
     }
+    if (buttons.length) kb.push(buttons);
+    if (visible.length) lines.push("", t(lang, "cal_legend"));
     text = lines.join("\n");
-
-    const hasGaps = all.some((s) => s.status === "empty" || s.status === "draft");
-    if (hasGaps) {
-      kb.push([{ text: t(lang, "cal_btn_fill_next"), callback_data: "cal_fill_next:0" }]);
+    const nav = [];
+    if (page > 0) nav.push({ text: `‹ ${page}/${pages}`, callback_data: `cal_view:${tab}~${page - 1}` });
+    if (page + 1 < pages) nav.push({ text: `${page + 2}/${pages} ›`, callback_data: `cal_view:${tab}~${page + 1}` });
+    if (nav.length) kb.push(nav);
+    if (tab === "week") {
+      const later = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM calendar_slots WHERE brand_slug = ? AND scheduled_utc >= ? AND status NOT IN ('skipped','empty')`
+      ).bind(brandSlug, weekEnd).first();
+      if (later.n) kb.push([{ text: t(lang, "cal_later", { n: later.n }), callback_data: "cal_view:later" }]);
     }
-    // Clickable slot buttons: all slots for Today (up to 12), active upcoming slots for 7d/Gaps (up to 10)
-    const activeOnlyWeek = tab === "week" ? filtered.filter((s) => s.status !== "published") : filtered;
-    const pickable = tab === "today"
-      ? filtered.slice(0, 12)
-      : (activeOnlyWeek.length ? activeOnlyWeek : filtered).slice(0, 10);
-    for (let i = 0; i < pickable.length; i += 2) {
-      const row = [];
-      for (const s of pickable.slice(i, i + 2)) {
-        const kp = getKyivParts(new Date(s.scheduled_utc));
-        const p = PLATFORMS[s.platform] || { short: s.platform };
-        const f = FORMAT_LABELS[s.format] || s.format;
-        const label =
-          tab === "today"
-            ? `${statusIcon(s.status)} ${kp.hhmm} ${p.short} ${f}`
-            : `${statusIcon(s.status)} ${kp.dowLabel} ${kp.hhmm} ${p.short}`;
-        row.push({ text: trimShort(label, 28), callback_data: `cal_open:${s.slot_id}` });
-      }
-      kb.push(row);
-    }
+    const gap = visible.find(s => s.status === "empty" || s.status === "draft");
+    if (gap) kb.push([{ text: t(lang, "cal_btn_fill_next"), callback_data: slotAction("cal_open", gap.slot_id, `${tab}~${page}`) }]);
   }
 
   // Navigation bar
@@ -2125,7 +2125,7 @@ function canDispatchSlot(slot) {
   }
 }
 
-async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
+async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today") {
   const lang = await getUiLang(env);
   await ensureCalendarTables(env);
   const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
@@ -2218,8 +2218,8 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null) {
   }
   const canDelete = ["empty", "ready", "draft"].includes(s.status);
   kb.push([
-    ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: `cal_del:${s.slot_id}` }] : []),
-    { text: t(lang, "cal_btn_back_cal"), callback_data: "cal_view:today" },
+    ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: slotAction("cal_del", s.slot_id, back) }] : []),
+    { text: t(lang, "cal_btn_back_cal"), callback_data: `cal_view:${back}` },
   ]);
 
   const payload = {
@@ -2911,7 +2911,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_open") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
-    await sendSlotCard(env, chatId, arg, msgId);
+    const { id, back } = slotLocation(arg);
+    await sendSlotCard(env, chatId, id, msgId, back);
     return true;
   }
 
@@ -3927,13 +3928,14 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_del") {
+    const { id, back } = slotLocation(arg);
     // Keep a cancellation marker so template sync cannot regenerate this occurrence.
     const [cancelled] = await env.DB.batch([
       env.DB.prepare(
         `UPDATE calendar_slots SET status = 'skipped', source = 'cancelled',
           reminder_sent = 1, updated_at = datetime('now')
          WHERE slot_id = ? AND brand_slug = ? AND status IN ('empty', 'ready', 'draft')`
-      ).bind(arg, brandSlug),
+      ).bind(id, brandSlug),
       env.DB.prepare(
         `UPDATE jobs SET status = 'vaulted',
            video_meta_json = json_remove(COALESCE(NULLIF(video_meta_json, ''), '{}'), '$.scheduled_utc', '$.manual_reminder_sent'),
@@ -3942,11 +3944,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
            AND job_id = (SELECT job_id FROM calendar_slots
                          WHERE slot_id = ? AND brand_slug = ? AND source = 'cancelled' AND status = 'skipped' AND job_id != '')
            AND NOT EXISTS (SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id AND status != 'skipped')`
-      ).bind(brandSlug, arg, brandSlug),
+      ).bind(brandSlug, id, brandSlug),
     ]);
     const key = cancelled.meta?.changes ? "cal_toast_deleted" : "cal_slot_missing";
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, key) });
-    await sendCalendarView(env, chatId, "today", msgId);
+    await sendCalendarView(env, chatId, back, msgId);
     return true;
   }
 

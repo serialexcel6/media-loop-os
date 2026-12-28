@@ -306,3 +306,64 @@ test('clear job removes only pending rows and resets the legacy schedule', async
   assert.equal(jobStatus(env), 'vaulted');
   assert.ok(!snapshot(env).some(s => s.job_id === 'j'));
 });
+
+async function screen(env, name, arg) {
+  const start = globalThis.fetch.mock.calls.length;
+  await action(env, name, arg);
+  const messages = globalThis.fetch.mock.calls.slice(start).map(c => JSON.parse(c.arguments[1].body));
+  const reply = messages.find(m => m.reply_markup);
+  assert.ok(reply, 'Telegram screen was rendered');
+  const buttons = reply.reply_markup.inline_keyboard.flat();
+  for (const b of buttons) assert.ok(Buffer.byteLength(b.callback_data) <= 64);
+  assert.ok(reply.text.length < 4096);
+  return { text: reply.text, actions: buttons.map(b => b.callback_data) };
+}
+test('all 49 weekly occurrences have an accessible card, including the last page', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T02:00:00Z') });
+  await sync(env);
+  const expected = snapshot(env).map(s => s.slot_id).sort();
+  assert.equal(expected.length, 49);
+  const ids = [];
+  for (let page = 0; page < 7; page++) {
+    const view = await screen(env,'cal_view', 'week~' + page);
+    const links = [...new Set(view.actions.filter(x => x.startsWith('cal_open:')))];
+    assert.equal(links.length, page === 6 ? 1 : 8);
+    assert.equal(view.actions.includes('cal_view:week~' + (page + 1)), page < 6);
+    for (const url of links) ids.push(url.slice(9).split('|')[0]);
+    if (page === 6) {
+      const card = await screen(env,'cal_open',links[0].slice(9));
+      assert.ok(card.actions.includes('cal_view:week~6'));
+    }
+  }
+  assert.deepEqual(ids.sort(), expected);
+});
+test('later posts are outside seven Kyiv days but reachable, and gaps are filtered before paging', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T02:00:00Z') });
+  await sync(env);
+  env.sql.exec(`UPDATE calendar_slots SET status='published';
+    UPDATE calendar_slots SET status='draft',title='FindMe' WHERE scheduled_utc=(SELECT max(scheduled_utc) FROM calendar_slots);
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,title,status)
+      VALUES ('after','default','2027-01-04T22:00:00.000Z','youtube','shorts','Beyond','ready')`);
+  const week = await screen(env, 'cal_view', 'week');
+  assert.ok(week.actions.includes('cal_view:later'));
+  assert.match(week.text, /49/);
+  const gaps = await screen(env, 'cal_view', 'gaps');
+  assert.match(gaps.text, /FindMe/);
+  assert.doesNotMatch(gaps.text, /Beyond/);
+  assert.match((await screen(env, 'cal_view', 'later')).text, /Beyond/);
+});
+test('cancel from the final page stays in the week and returns to a valid page', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T02:00:00Z') });
+  await sync(env);
+  const last = await screen(env, 'cal_view', 'week~6');
+  const open = last.actions.find(x => x.startsWith('cal_open:'));
+  const card = await screen(env, 'cal_open', open.slice(9));
+  const cancel = card.actions.find(x => x.startsWith('cal_del:'));
+  const updated = await screen(env, 'cal_del', cancel.slice(8));
+  assert.match(updated.text, /6\/6/);
+  assert.ok(updated.actions.includes('cal_view:week~4'));
+  assert.ok(!updated.actions.includes(open));
+});
