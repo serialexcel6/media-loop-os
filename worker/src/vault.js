@@ -516,7 +516,8 @@ async function sendManualPublishReminder(env, j, meta, manualTargets) {
 export async function runScheduledPublications(env) {
   const lang = await getUiLang(env);
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'scheduled'`
+    `SELECT * FROM jobs WHERE status = 'scheduled'
+     AND NOT EXISTS (SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id)`
   ).all();
   const list = (rows?.results || []).sort((a, b) => {
     let ta = Number.POSITIVE_INFINITY;
@@ -544,12 +545,7 @@ export async function runScheduledPublications(env) {
     if (Number.isNaN(targetMs)) continue;
 
     if (manualTargets.length > 0 && !meta.manual_reminder_sent && targetMs <= nowMs + 5 * 60_000 + 30_000) {
-      const trackedInCal = await env.DB.prepare(
-        `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND status IN ('ready', 'publishing', 'published') LIMIT 1`
-      ).bind(j.job_id).first().catch(() => null);
-      if (!trackedInCal) {
-        await sendManualPublishReminder(env, j, meta, manualTargets);
-      }
+      await sendManualPublishReminder(env, j, meta, manualTargets);
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
         `UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
@@ -560,17 +556,11 @@ export async function runScheduledPublications(env) {
       continue;
     }
 
-    const hasCalSlot = await env.DB.prepare(
-      `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND status IN ('ready', 'dispatched', 'publishing', 'published') LIMIT 1`
-    ).bind(j.job_id).first().catch(() => null);
-    if (hasCalSlot) {
-      continue;
-    }
-
     if (targetMs > nowMs + 60_000) continue;
 
     const claim = await env.DB.prepare(
-      `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status = 'scheduled'`
+      `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status = 'scheduled'
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id)`
     ).bind(j.job_id).run();
     if (!(claim?.meta?.changes > 0)) continue;
 

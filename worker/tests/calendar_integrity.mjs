@@ -16,7 +16,7 @@ const finalize = (env, status) => finalizeCalendarSlotResult(env, { slotId: 'yt'
 const jobStatus = env => env.sql.prepare("SELECT status FROM jobs WHERE job_id='j'").get().status;
 const slot = (env, id) => env.sql.prepare("SELECT * FROM calendar_slots WHERE slot_id=?").get(id);
 
-function setup(t) {
+export function setup(t) {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, result: true }));
   const sql = new DatabaseSync(':memory:');
   t.after(() => sql.close());
@@ -366,4 +366,50 @@ test('cancel from the final page stays in the week and returns to a valid page',
   assert.match(updated.text, /6\/6/);
   assert.ok(updated.actions.includes('cal_view:week~4'));
   assert.ok(!updated.actions.includes(open));
+});
+
+test('Stage 2 cannot close another platform or reopen a completed job', async t => {
+  const { default: app } = await import('../src/index.js');
+  const env = setup(t);
+  env.WORKER_API_SECRET = 'local';
+  addJob(env);
+  add(env,'yt','published');
+  add(env,'tt','dispatched','tiktok');
+  async function report(status, external_ids) {
+    const res = await app.fetch(new Request('https://worker.test/api/jobs/j/status', {
+      method:'POST', headers:{'X-Worker-Secret':'local','Content-Type':'application/json'},
+      body:JSON.stringify({status,external_ids}),
+    }),env,{});
+    assert.equal(res.status,200);
+    return (await res.json()).status;
+  }
+  assert.equal(await report('published',{youtube_video_id:'first'}),'scheduled');
+  await action(env,'cal_done','tt');
+  assert.equal(await report('scheduled',{tiktok_publish_id:'second'}),'published');
+  const meta = JSON.parse(env.sql.prepare("SELECT video_meta_json FROM jobs WHERE job_id='j'").get().video_meta_json);
+  assert.equal(meta.publish_receipts.youtube_video_id,'first');
+  assert.equal(meta.publish_receipts.tiktok_publish_id,'second');
+  assert.equal(meta.tier,'t3');
+});
+test('legacy scheduler never dispatches all platforms for a calendar draft', async t => {
+  const {runScheduledPublications} = await import('../src/vault.js');
+  const env = setup(t);
+  const count = mockPublisher(env);
+  addJob(env);
+  add(env,'tt','draft','tiktok');
+  env.sql.exec("UPDATE jobs SET video_meta_json=json_object('scheduled_utc','2020-01-01T00:00:00Z','manual_reminder_sent',1)");
+  await runScheduledPublications(env);
+  assert.equal(count(),0);
+  assert.equal(jobStatus(env),'scheduled');
+});
+test('morning briefing after template 9 includes both Threads times and seven daily posts', async t => {
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:00Z')});
+  env.sql.exec("UPDATE settings SET value='9' WHERE key='calendar_tpl_ver_default'");
+  // A cold instance has no in-memory timestamp for this active brand.
+  env.sql.exec("UPDATE settings SET value='sample' WHERE key='active_brand'; UPDATE settings SET key='calendar_tpl_ver_sample' WHERE key='calendar_tpl_ver_default'");
+  const msg = await buildMorningPage(env);
+  for (const time of ['11:30','19:00','19:25','19:30','19:35','19:40','20:30']) assert.ok(msg.includes(time),time);
+  assert.equal(env.sql.prepare("SELECT value FROM settings WHERE key='calendar_tpl_ver_sample'").get().value,'10');
 });

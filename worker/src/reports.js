@@ -1,4 +1,4 @@
-import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary } from "./calendar.js";
+import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, statusIcon } from "./calendar.js";
 /**
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
@@ -214,7 +214,7 @@ export async function buildMorningPage(env, trendScout = null) {
   const pubJobs24hRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first().catch(() => null);
-  const pub24h = Number(pubSlots24hRow?.cnt || 0) > 0
+  const pub24h = pubSlots24hRow?.cnt != null
     ? Number(pubSlots24hRow.cnt)
     : Math.max(Number(pubJobs24hRow?.cnt || 0), Number(statusMap.published || 0));
 
@@ -246,7 +246,7 @@ export async function buildMorningPage(env, trendScout = null) {
     const cal = await getCalendarDigestSummary(env, activeBrand);
     lines.push("", t(uiLang, "rep_mp_today_hdr"));
     if (cal.todaySlots.length > 0) {
-      for (const s of cal.todaySlots.slice(0, 6)) {
+      for (const s of cal.todaySlots.slice(0, 12)) {
         const dt = new Date(s.scheduled_utc);
         const hm = new Intl.DateTimeFormat("en-GB", {
           timeZone: "Europe/Kyiv",
@@ -256,7 +256,7 @@ export async function buildMorningPage(env, trendScout = null) {
         }).format(dt);
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
         const f = FORMAT_LABELS[s.format] || s.format;
-        const st = s.status === "published" ? "✅" : s.status === "ready" ? "🟢" : s.status === "draft" ? "🟡" : "🔴";
+        const st = statusIcon(s.status);
         const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);
       }

@@ -1256,29 +1256,34 @@ export default {
         return Response.json({ ok: false, error: "valid status is required" }, { status: 400 });
       }
       const targetJobId = statusMatch[1];
-      let updRes;
-      if (body.external_ids && typeof body.external_ids === "object" && Object.keys(body.external_ids).length) {
-        const curJob = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
-        if (!curJob) return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
-        let meta = {};
-        try { meta = JSON.parse(curJob.video_meta_json || "{}"); } catch {}
-        const prevReceipts = (meta.publish_receipts && typeof meta.publish_receipts === "object") ? meta.publish_receipts : {};
-        meta.publish_receipts = { ...prevReceipts, ...body.external_ids, updated_at: new Date().toISOString() };
-        for (const k of ["youtube_video_id", "youtube_url", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
-          if (body.external_ids[k]) meta[k] = String(body.external_ids[k]);
+      // Stage 2 reports one platform at a time. Update receipts and the job
+      // together so a late platform result cannot close an unfinished job.
+      const external = body.external_ids && typeof body.external_ids === "object" && !Array.isArray(body.external_ids)
+        ? body.external_ids : {};
+      const patch = {};
+      if (Object.keys(external).length) {
+        patch.publish_receipts = { ...external, updated_at: new Date().toISOString() };
+        for (const key of ["youtube_video_id", "youtube_url", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
+          if (external[key]) patch[key] = String(external[key]);
         }
-        updRes = await env.DB.prepare(`UPDATE jobs SET status = ?, video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`)
-          .bind(nextStatus, JSON.stringify(meta), targetJobId)
-          .run();
-      } else {
-        updRes = await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
-          .bind(nextStatus, targetJobId)
-          .run();
       }
-      if (!(updRes?.meta?.changes > 0)) {
-        return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
-      }
-      return Response.json({ ok: true, status: nextStatus, changes: updRes.meta.changes });
+      const updated = await env.DB.prepare(
+        `UPDATE jobs SET status = CASE
+           WHEN ?1 IN ('scheduled','vaulted','published') AND EXISTS (
+             SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id
+              AND status IN ('draft','ready','publishing','dispatched')
+           ) THEN 'scheduled'
+           WHEN ?1 IN ('scheduled','vaulted') AND EXISTS (
+             SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id AND status = 'published'
+           ) THEN 'published'
+           ELSE ?1 END,
+         video_meta_json = CASE WHEN ?2 IS NULL THEN video_meta_json
+           ELSE json_patch(COALESCE(NULLIF(video_meta_json,''),'{}'), ?2) END,
+         updated_at = datetime('now')
+         WHERE job_id = ?3 RETURNING status`
+      ).bind(nextStatus, patch.publish_receipts ? JSON.stringify(patch) : null, targetJobId).first();
+      if (!updated) return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
+      return Response.json({ ok: true, status: updated.status, changes: 1 });
     }
 
     if (request.method === "POST" && url.pathname === "/api/interruptions") {

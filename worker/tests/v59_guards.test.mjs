@@ -1,4 +1,4 @@
-import "./calendar_integrity.mjs";
+import { setup as setupCalendarDb } from "./calendar_integrity.mjs";
 import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -277,9 +277,10 @@ test("v6.5.0 getYoutubePrivacy & getTikTokPublishMode fail closed to manual on D
   assert.equal(await getTikTokPublishMode({ DB: brokenDb }), "manual");
 });
 
-test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (404), merges external_ids", async () => {
-  const db = createMockDb({ jobs: { j1: { job_id: "j1", status: "publishing", video_meta_json: "{}" } } });
-  const env = { DB: db, WORKER_API_SECRET: "sec123" };
+test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (404), merges external_ids", async t => {
+  const env = setupCalendarDb(t);
+  env.WORKER_API_SECRET = "sec123";
+  env.sql.exec("INSERT INTO jobs(job_id, brand_slug, topic, status, video_meta_json) VALUES ('j1','default','test','publishing','{}')");
   const r400 = await workerApp.fetch(new Request("https://w.test/api/jobs/j1/status", {
     method: "POST", headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" }, body: JSON.stringify({}),
   }), env, {});
@@ -293,7 +294,7 @@ test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (40
     body: JSON.stringify({ status: "published", external_ids: { youtube_video_id: "yt_abc" } }),
   }), env, {});
   assert.equal(r200.status, 200);
-  assert.equal(JSON.parse(db._state.jobs.get("j1").video_meta_json).youtube_video_id, "yt_abc");
+  assert.equal(JSON.parse(env.sql.prepare("SELECT video_meta_json FROM jobs WHERE job_id='j1'").get().video_meta_json).youtube_video_id, "yt_abc");
 });
 
 test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispatches, stale approve blocked, update_id deduped", async () => {

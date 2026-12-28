@@ -378,7 +378,7 @@ function clampXText(raw, maxLen = 268) {
   return (lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trim() + "…";
 }
 
-function statusIcon(status) {
+export function statusIcon(status) {
   if (status === "published") return "✅";
   if (status === "dispatched" || status === "publishing") return "⏳";
   if (status === "ready") return "🟢";
@@ -3520,7 +3520,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
     
 
-    if (earliestUtc && String(j.status || "") !== "published") {
+    if (earliestUtc) {
       meta.scheduled_utc = earliestUtc;
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
