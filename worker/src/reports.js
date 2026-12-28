@@ -208,6 +208,15 @@ export async function buildMorningPage(env, trendScout = null) {
 
   const statusMap = {};
   for (const r of counts?.results || []) statusMap[r.status] = Number(r.cnt || 0);
+  const pubSlots24hRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+  ).bind(activeBrand).first().catch(() => null);
+  const pubJobs24hRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+  ).bind(activeBrand).first().catch(() => null);
+  const pub24h = Number(pubSlots24hRow?.cnt || 0) > 0
+    ? Number(pubSlots24hRow.cnt)
+    : Math.max(Number(pubJobs24hRow?.cnt || 0), Number(statusMap.published || 0));
 
   let analyticsLine = t(uiLang, "rep_mp_an_auto");
   try {
@@ -278,14 +287,15 @@ export async function buildMorningPage(env, trendScout = null) {
     t(uiLang, "rep_mp_pulse_hdr"),
     analyticsLine,
     t(uiLang, "rep_mp_vault", { ready: readyRow?.cnt || 0, ideas: ideaRow?.cnt || 0 }),
-    t(uiLang, "rep_mp_24h", { pub: statusMap.published || 0 })
+    t(uiLang, "rep_mp_24h", { pub: pub24h })
   );
 
   // Block 3: Morning Trend Scout (only when scout ran)
-  if (trendScout && (trendScout.trend_summary_ru || (trendScout.ideas && trendScout.ideas.length > 0))) {
+  const scoutSummary = String(trendScout?.trend_summary || trendScout?.trend_summary_ru || "").trim();
+  if (trendScout && (scoutSummary || (trendScout.ideas && trendScout.ideas.length > 0))) {
     lines.push("", t(uiLang, "rep_mp_scout_hdr"));
-    if (trendScout.trend_summary_ru) {
-      lines.push(escapeHtml(trendScout.trend_summary_ru));
+    if (scoutSummary) {
+      lines.push(escapeHtml(scoutSummary));
     }
     if (trendScout.ideas && trendScout.ideas.length > 0) {
       lines.push(t(uiLang, "rep_mp_added_ideas"));

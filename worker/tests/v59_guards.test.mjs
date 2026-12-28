@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.0"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.1"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -785,4 +785,43 @@ test("v6.7.0: slot_id dispatch, clampYtTitle, L1 separation, localized checklist
   for (const k of ["cal_fail_ig_car_url", "cal_chk_yt_sh_s1", "cal_btn_retry_pub", "an_yt_l1_hdr"]) {
     assert.ok(en[k] && ru[k] && uk[k], `Missing locale key ${k}`);
   }
+});
+
+test("v6.7.1: morning briefing 24h published counter uses calendar_slots & Trend Scout follows ui_lang", async () => {
+  const { buildMorningPage } = await import("../src/reports.js");
+  const { readFileSync } = await import("node:fs");
+  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  assert.ok(!calSrc.includes("1-2 concise Russian sentences"), "runMorningTrendScout must not hardcode Russian");
+  assert.ok(calSrc.includes("const scoutRepLang = langPromptName(scoutUiLang)"));
+
+  const fakeEnv = {
+    DB: {
+      prepare(sql) {
+        return {
+          bind() { return this; },
+          async first() {
+            if (sql.includes("key = 'ui_lang'")) return { value: "uk" };
+            if (sql.includes("key = 'active_brand'")) return { value: "brand-demo" };
+            if (sql.includes("FROM calendar_slots WHERE status = 'published'")) return { cnt: 6 };
+            if (sql.includes("status = 'vaulted'")) return { cnt: 1 };
+            if (sql.includes("status = 'idea'")) return { cnt: 12 };
+            if (sql.includes("SUM(views)")) return { vids: 100, v: 50000, l: 1000 };
+            if (sql.includes("ORDER BY views DESC LIMIT 1")) return { title: "Demo Top", views: 10000 };
+            return null;
+          },
+          async all() {
+            if (sql.includes("GROUP BY status")) return { results: [] };
+            return { results: [] };
+          },
+        };
+      },
+    },
+  };
+  const out = await buildMorningPage(fakeEnv, {
+    ok: true,
+    trend_summary: "У тренді короткі побутові сцени про особисті межі.",
+    ideas: [{ title: "Тестова ідея" }],
+  });
+  assert.ok(out.includes("6"), `Expected 24h published count 6 in briefing:\n${out}`);
+  assert.ok(out.includes("У тренді короткі побутові сцени"), "Expected localized trend_summary in briefing");
 });

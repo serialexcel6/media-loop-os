@@ -104,7 +104,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.7.0";
+const OS_VERSION = "6.7.1";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -284,13 +284,13 @@ async function deliverMorningBriefing(env, opts = {}) {
   // Cap Trend Scout at 12s so slow Gemini Free Tier never kills the Worker cron
   const trendScout = await Promise.race([
     runMorningTrendScout(env, active).catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve({ ok: false, trend_summary_ru: "", ideas: [] }), 12000)),
+    new Promise((resolve) => setTimeout(() => resolve({ ok: false, trend_summary: "", ideas: [] }), 12000)),
   ]);
 
   const lang = await getUiLang(env);
   let summary = "";
   try {
-    summary = await buildMorningPage(env, trendScout || { ok: false, trend_summary_ru: "", ideas: [] });
+    summary = await buildMorningPage(env, trendScout || { ok: false, trend_summary: "", ideas: [] });
   } catch (err) {
     console.error("[morning] buildMorningPage error:", String(err));
     summary = t(lang, "idx_morning_fallback", { ver: OS_VERSION });

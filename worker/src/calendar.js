@@ -6,7 +6,7 @@ import { getRecentTopicTitles } from "./signals.js";
 import { getTelegramChannelConfig } from "./analytics.js";
 import { publishThreadsPost } from "./threads.js";
 import { publishInstagramMedia } from "./instagram.js";
-import { fmtNum, getUiLang, t } from "./i18n.js";
+import { fmtNum, getUiLang, langPromptName, t } from "./i18n.js";
 
 const KYIV_TZ = "Europe/Kyiv";
 
@@ -1200,6 +1200,8 @@ async function getRecentAllTopics(env, brandSlug) {
 }
 
 export async function runMorningTrendScout(env, brandSlug) {
+  const scoutUiLang = await getUiLang(env);
+  const scoutRepLang = langPromptName(scoutUiLang);
   const profile = await getBrandProfile(env, brandSlug);
   const recentTopics = await getRecentAllTopics(env, brandSlug);
   const topVids = await env.DB.prepare(
@@ -1225,45 +1227,47 @@ ${avoidStr}
 Task: Identify 2 fresh, high-retention trending angles/topics right now that fit this exact brand and audience.
 Return ONLY valid JSON:
 {
-  "trend_summary_ru": "1-2 concise Russian sentences summarizing what trend/pattern is hot right now for this niche",
+  "trend_summary": "1-2 concise sentences strictly in ${scoutRepLang} summarizing what trend/pattern is hot right now for this niche",
   "ideas": [
     {
       "title": "Compelling topic title in ${lang} (6-11 words)",
       "hook": "Opening 3-second hook in ${lang}",
-      "why_hot_ru": "1 short Russian sentence why this angle will perform well"
+      "why_hot": "1 short sentence strictly in ${scoutRepLang} why this angle will perform well"
     },
     {
       "title": "Second distinct topic title in ${lang}",
       "hook": "Opening 3-second hook in ${lang}",
-      "why_hot_ru": "1 short Russian sentence why this angle will perform well"
+      "why_hot": "1 short sentence strictly in ${scoutRepLang} why this angle will perform well"
     }
   ]
 }`;
 
   const res = await callGeminiJson(env, prompt, 900);
   if (!res.ok || !Array.isArray(res.data?.ideas)) {
-    return { ok: false, trend_summary_ru: "", ideas: [] };
+    return { ok: false, trend_summary: "", ideas: [] };
   }
   const saved = [];
   for (const idea of res.data.ideas.slice(0, 2)) {
     const title = String(idea?.title || "").trim();
     if (!title) continue;
     const jobId = `idea_${makeJobId().slice(-10)}${Math.random().toString(36).slice(2, 4)}`;
+    const whyHot = String(idea?.why_hot || idea?.why_hot_ru || "").trim();
     const scriptObj = {
       title,
       hook: String(idea?.hook || "").trim(),
-      why_hot_ru: String(idea?.why_hot_ru || "").trim(),
+      why_hot: whyHot,
       source: "morning_trend_scout",
     };
     await env.DB.prepare(
       `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, script_json, video_meta_json, updated_at)
        VALUES (?, ?, ?, ?, 'idea', ?, '{}', datetime('now'))`
     ).bind(jobId, brandSlug, title, profile?.default_voice || "Algenib", JSON.stringify(scriptObj)).run();
-    saved.push({ job_id: jobId, title, why_hot_ru: scriptObj.why_hot_ru });
+    saved.push({ job_id: jobId, title, why_hot: whyHot });
   }
+  const trendSummary = String(res.data.trend_summary || res.data.trend_summary_ru || "").trim();
   return {
     ok: true,
-    trend_summary_ru: String(res.data.trend_summary_ru || "").trim(),
+    trend_summary: trendSummary,
     ideas: saved,
   };
 }
