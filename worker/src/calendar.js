@@ -41,7 +41,7 @@ export const FORMAT_LABELS = {
 
 const DOW_LABELS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-const TEMPLATE_VERSION = 9;
+const TEMPLATE_VERSION = 10;
 
 export function prettyTier(tier) {
   const t = String(tier || "").trim().toLowerCase();
@@ -146,47 +146,46 @@ export function resolveAssetForSlot(meta = {}, platform = "", format = "", lang 
 }
 
 const DEFAULT_TEMPLATE = [
-  // Calendar 2.2 Tiered Matrix (Kyiv Evening Wave: 19:25 TT · 19:30 IG · 19:35 YT Shorts · 19:40 X · 19:45 Alternating T0 Stories)
+  // Calendar 2.3 Matrix (Kyiv Wave: 11:30 TH AM · 19:00 TG · 19:25 TT · 19:30 IG · 19:35 YT Shorts · 19:40 X Text · 20:30 TH PM)
   // Internal tier codes -> UI labels: t1=T1.1, t1_1=T1.2, t2=T2.1, t2_1=T2.2, t3=T3, t4=T4, t5_alt=biweekly T5/T4, t0=T0
   // TikTok (7/wk): 1x T1.1, 1x T1.2, 1x T2.1, 1x T2.2, 1x T3, 1x T4, 1x T5* (strict 1 main post/day)
   // Instagram (7/wk): 1x T1.1, 1x T1.2, 1x T2.1, 1x T2.2, 1x T3, 1x T4, 1x T5* (strict 1 main post/day)
   // YouTube Shorts (7/wk): 2x T1.1, 2x T1.2, 1x T3, 1x T4, 1x T5* (no YT Community posts, no carousels)
-  // Stories (19:45): alternating TT Stories [T0] (Mon/Wed/Fri) & IG Stories [T0] (Tue/Thu/Sun)
-  // Autopilot: Telegram (all tiers + T0 posts) & Threads (2x/day T0 + T1.1/T1.2/T2.1/T2.2)
+  // X (7/wk): pure human text T0 at 19:40 (manual reminder with pre-generated text)
+  // Autopilot: Telegram (7/7 daily T0 + all media crossposts + YT L1 links) & Threads (2x/day human T0: 11:30 & 20:30)
 
   // Monday
+  { id: "mon_tg", dow: 1, time: "19:00", platform: "telegram", format: "post", tier: "t0", enabled: true },
   { id: "mon_tt", dow: 1, time: "19:25", platform: "tiktok", format: "video", tier: "t3", enabled: true },
   { id: "mon_ig", dow: 1, time: "19:30", platform: "instagram", format: "reels", tier: "t1_1", enabled: true },
   { id: "mon_yt", dow: 1, time: "19:35", platform: "youtube", format: "shorts", tier: "t1", enabled: true },
   { id: "mon_x", dow: 1, time: "19:40", platform: "x", format: "text", tier: "t0", enabled: true },
-  { id: "mon_tt_st", dow: 1, time: "19:45", platform: "tiktok", format: "stories", tier: "t0", enabled: true },
   // Tuesday
   { id: "tue_tg", dow: 2, time: "19:00", platform: "telegram", format: "post", tier: "t0", enabled: true },
   { id: "tue_tt_car", dow: 2, time: "19:25", platform: "tiktok", format: "carousel", tier: "t2", enabled: true },
   { id: "tue_ig", dow: 2, time: "19:30", platform: "instagram", format: "reels", tier: "t3", enabled: true },
   { id: "tue_yt", dow: 2, time: "19:35", platform: "youtube", format: "shorts", tier: "t1_1", enabled: true },
-  { id: "tue_x", dow: 2, time: "19:40", platform: "x", format: "image", tier: "t1", enabled: true },
-  { id: "tue_ig_st", dow: 2, time: "19:45", platform: "instagram", format: "stories", tier: "t0", enabled: true },
+  { id: "tue_x", dow: 2, time: "19:40", platform: "x", format: "text", tier: "t0", enabled: true },
   // Wednesday
+  { id: "wed_tg", dow: 3, time: "19:00", platform: "telegram", format: "post", tier: "t0", enabled: true },
   { id: "wed_tt", dow: 3, time: "19:25", platform: "tiktok", format: "photo", tier: "t1", enabled: true },
   { id: "wed_ig_car", dow: 3, time: "19:30", platform: "instagram", format: "carousel", tier: "t2", enabled: true },
   { id: "wed_yt", dow: 3, time: "19:35", platform: "youtube", format: "shorts", tier: "t3", enabled: true },
   { id: "wed_x", dow: 3, time: "19:40", platform: "x", format: "text", tier: "t0", enabled: true },
-  { id: "wed_tt_st", dow: 3, time: "19:45", platform: "tiktok", format: "stories", tier: "t0", enabled: true },
   // Thursday
   { id: "thu_tg", dow: 4, time: "19:00", platform: "telegram", format: "post", tier: "t0", enabled: true },
   { id: "thu_tt", dow: 4, time: "19:25", platform: "tiktok", format: "video", tier: "t4", enabled: true },
   { id: "thu_ig", dow: 4, time: "19:30", platform: "instagram", format: "reels", tier: "t1", enabled: true },
   { id: "thu_yt", dow: 4, time: "19:35", platform: "youtube", format: "shorts", tier: "t1", enabled: true },
   { id: "thu_x", dow: 4, time: "19:40", platform: "x", format: "text", tier: "t0", enabled: true },
-  { id: "thu_ig_st", dow: 4, time: "19:45", platform: "instagram", format: "stories", tier: "t0", enabled: true },
   // Friday
+  { id: "fri_tg", dow: 5, time: "19:00", platform: "telegram", format: "post", tier: "t0", enabled: true },
   { id: "fri_tt_car", dow: 5, time: "19:25", platform: "tiktok", format: "carousel", tier: "t2_1", enabled: true },
   { id: "fri_ig", dow: 5, time: "19:30", platform: "instagram", format: "reels", tier: "t4", enabled: true },
   { id: "fri_yt", dow: 5, time: "19:35", platform: "youtube", format: "shorts", tier: "t1_1", enabled: true },
-  { id: "fri_x", dow: 5, time: "19:40", platform: "x", format: "image", tier: "t1_1", enabled: true },
-  { id: "fri_tt_st", dow: 5, time: "19:45", platform: "tiktok", format: "stories", tier: "t0", enabled: true },
+  { id: "fri_x", dow: 5, time: "19:40", platform: "x", format: "text", tier: "t0", enabled: true },
   // Saturday
+  { id: "sat_tg", dow: 6, time: "19:00", platform: "telegram", format: "post", tier: "t0", enabled: true },
   { id: "sat_tt", dow: 6, time: "19:25", platform: "tiktok", format: "photo", tier: "t1_1", enabled: true },
   { id: "sat_ig_car", dow: 6, time: "19:30", platform: "instagram", format: "carousel", tier: "t2_1", enabled: true },
   { id: "sat_yt", dow: 6, time: "19:35", platform: "youtube", format: "shorts", tier: "t4", enabled: true },
@@ -196,9 +195,8 @@ const DEFAULT_TEMPLATE = [
   { id: "sun_tt", dow: 7, time: "19:25", platform: "tiktok", format: "video", tier: "t5_alt", enabled: true },
   { id: "sun_ig", dow: 7, time: "19:30", platform: "instagram", format: "reels", tier: "t5_alt", enabled: true },
   { id: "sun_yt", dow: 7, time: "19:35", platform: "youtube", format: "shorts", tier: "t5_alt", enabled: true },
-  { id: "sun_x", dow: 7, time: "19:40", platform: "x", format: "video", tier: "t5_alt", enabled: true },
-  { id: "sun_ig_st", dow: 7, time: "19:45", platform: "instagram", format: "stories", tier: "t0", enabled: true },
-  // Daily Threads Autopilot (2x/day T0)
+  { id: "sun_x", dow: 7, time: "19:40", platform: "x", format: "text", tier: "t0", enabled: true },
+  // Daily Threads Autopilot (2x/day T0: 11:30 reflection from yesterday's IG + 20:30 question from today's IG)
   { id: "mon_th_am", dow: 1, time: "11:30", platform: "threads", format: "text", tier: "t0", enabled: true },
   { id: "mon_th_pm", dow: 1, time: "20:30", platform: "threads", format: "text", tier: "t0", enabled: true },
   { id: "tue_th_am", dow: 2, time: "11:30", platform: "threads", format: "text", tier: "t0", enabled: true },
@@ -843,6 +841,16 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND (source = 'template' OR (platform = 'youtube' AND format = 'post')) AND scheduled_utc >= ?`
     ).bind(brandSlug, now.toISOString()).run().catch(() => {});
   }
+  if (curVer < 10) {
+    // v6.7.4: upgrade to Calendar 2.3 (daily TG 7/7, 2x Threads 11:30 & 20:30, X text 7/7, remove empty 19:45 manual Stories)
+    await saveCalendarTemplate(env, brandSlug, DEFAULT_TEMPLATE.map((x) => ({ ...x })));
+    await env.DB.prepare(
+      `DELETE FROM calendar_slots
+       WHERE brand_slug = ? AND status = 'empty'
+         AND (source = 'template' OR format = 'stories' OR (platform = 'x' AND format IN ('image', 'video')))
+         AND scheduled_utc >= ?`
+    ).bind(brandSlug, now.toISOString()).run().catch(() => {});
+  }
   if (curVer < TEMPLATE_VERSION) {
     await env.DB.prepare(
       `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
@@ -871,12 +879,21 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
     const probeUtc = kyivYmdTimeToUtcIso(ymd, "12:00");
     const dow = getKyivParts(new Date(probeUtc)).dow;
     const daySlots = byDay.get(ymd) || [];
+    const sameDayTplCount = (plat, fmt) =>
+      tpl.filter((x) => x.enabled && x.dow === dow && x.platform === plat && x.format === fmt).length;
 
     for (const ds of daySlots) {
       if (ds.status === "empty" && ds.source === "template") {
-        const hasFilled = daySlots.some(
-          (o) => o.slot_id !== ds.slot_id && o.platform === ds.platform && o.format === ds.format && o.status !== "empty"
-        );
+        const multiSameDay = sameDayTplCount(ds.platform, ds.format) > 1;
+        const dsMs = Date.parse(ds.scheduled_utc || "") || 0;
+        const hasFilled = daySlots.some((o) => {
+          if (o.slot_id === ds.slot_id || o.status === "empty") return false;
+          if (o.platform !== ds.platform || o.format !== ds.format) return false;
+          if (!multiSameDay) return true;
+          if (o.template_key && ds.template_key && o.template_key === ds.template_key) return true;
+          const oMs = Date.parse(o.scheduled_utc || "") || 0;
+          return Math.abs(oMs - dsMs) < 2 * 3600_000;
+        });
         if (hasFilled) {
           batchStmts.push(env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ?`).bind(ds.slot_id));
         }
@@ -888,10 +905,14 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       const schedUtc = kyivYmdTimeToUtcIso(ymd, item.time);
       if (schedUtc < expireCutoff) continue;
       const tKey = `${ymd}|${item.platform}|${item.format}|${item.time}`;
+      const multiSameDay = sameDayTplCount(item.platform, item.format) > 1;
+      const itemMs = Date.parse(schedUtc) || 0;
       const alreadyCovered = daySlots.some(
         (o) =>
           o.template_key === tKey ||
-          (o.platform === item.platform && o.format === item.format) ||
+          (o.platform === item.platform &&
+            o.format === item.format &&
+            (!multiSameDay || Math.abs((Date.parse(o.scheduled_utc || "") || 0) - itemMs) < 2 * 3600_000)) ||
           (isMainFeedSlot(item.platform, item.format) && o.platform === item.platform && isMainFeedSlot(o.platform, o.format))
       );
       if (alreadyCovered) continue;
@@ -904,12 +925,54 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
            VALUES (?, ?, ?, ?, ?, 'empty', 'template', ?, ?)`
         ).bind(slotId, brandSlug, schedUtc, item.platform, item.format, tKey, effTier)
       );
-      daySlots.push({ slot_id: slotId, platform: item.platform, format: item.format, status: "empty", source: "template", template_key: tKey });
+      daySlots.push({
+        slot_id: slotId,
+        scheduled_utc: schedUtc,
+        platform: item.platform,
+        format: item.format,
+        status: "empty",
+        source: "template",
+        template_key: tKey,
+      });
     }
   }
   if (batchStmts.length > 0) {
     await env.DB.batch(batchStmts);
   }
+  // 4. Auto-schedule Telegram link announcement for any fresh YouTube L1 (16:9) long-form video not yet crossposted
+  try {
+    const l1Rows = await env.DB.prepare(
+      `SELECT video_id, title FROM analytics_videos
+       WHERE brand_slug = ? AND LOWER(platform) = 'youtube' AND LOWER(tier) = 'l1'
+         AND COALESCE(published_at, updated_at) >= datetime('now', '-7 days')
+       ORDER BY COALESCE(published_at, updated_at) DESC LIMIT 3`
+    ).bind(brandSlug).all().catch(() => ({ results: [] }));
+    for (const v of l1Rows?.results || []) {
+      const vid = String(v.video_id || "").trim();
+      if (!vid) continue;
+      const l1Key = `yt_l1_tg|${vid}`;
+      const existsL1 = await env.DB.prepare(
+        `SELECT slot_id FROM calendar_slots
+         WHERE brand_slug = ? AND platform = 'telegram'
+           AND (template_key = ? OR body_text LIKE ?)
+         LIMIT 1`
+      ).bind(brandSlug, l1Key, `%${vid}%`).first().catch(() => null);
+      if (existsL1) continue;
+      let targetYmd = todayKyiv;
+      let candUtc = kyivYmdTimeToUtcIso(targetYmd, "18:00");
+      if (candUtc <= now.toISOString()) {
+        targetYmd = addDaysYmd(targetYmd, 1);
+        candUtc = kyivYmdTimeToUtcIso(targetYmd, "18:00");
+      }
+      const cleanTitle = String(v.title || "YouTube").replace(/\s+/g, " ").trim().slice(0, 140);
+      const bodyTxt = `<b>${escapeHtml(cleanTitle)}</b>\n\nhttps://youtu.be/${vid}`;
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO calendar_slots
+         (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, template_key, target_tier)
+         VALUES (?, ?, ?, 'telegram', 'post', 'ready', '', ?, ?, '', '', 'yt_l1_crosspost', ?, 'l1')`
+      ).bind(makeSlotId(), brandSlug, candUtc, cleanTitle, bodyTxt, l1Key).run().catch(() => {});
+    }
+  } catch {}
   _lastSyncTs.set(brandSlug, Date.now());
 }
 
@@ -1438,6 +1501,10 @@ async function generateSlotContent(env, brandSlug, slot, sourceJob = null) {
   const recentTopics = await getRecentAllTopics(env, brandSlug);
 
   let sourceBlock = "";
+  let igAnchorRef = null;
+  const slotKyivParts = getKyivParts(slot?.scheduled_utc ? new Date(slot.scheduled_utc) : new Date());
+  const isEveningThreads = slot?.platform === "threads" && Number(slotKyivParts.hour || 0) >= 16;
+
   if (sourceJob) {
     let sc = {};
     try { sc = JSON.parse(sourceJob.script_json || "{}"); } catch {}
@@ -1465,19 +1532,53 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
         if (recentPlatOpenings.length >= 18) break;
       }
     }
+    if (slot.platform === "threads" && slot.format === "text") {
+      const igTargetYmd = isEveningThreads ? slotKyivParts.ymd : addDaysYmd(slotKyivParts.ymd, -1);
+      const igStartUtc = kyivYmdTimeToUtcIso(igTargetYmd, "00:00");
+      const igEndUtc = kyivYmdTimeToUtcIso(addDaysYmd(igTargetYmd, 1), "00:00");
+      igAnchorRef = await env.DB.prepare(
+        `SELECT title, body_text FROM calendar_slots
+         WHERE brand_slug = ? AND platform = 'instagram' AND format IN ('reels', 'carousel', 'post')
+           AND status IN ('published', 'ready', 'dispatched') AND scheduled_utc >= ? AND scheduled_utc < ?
+         ORDER BY scheduled_utc DESC LIMIT 1`
+      ).bind(brandSlug, igStartUtc, igEndUtc).first().catch(() => null);
+      if (!igAnchorRef) {
+        const fbStartUtc = kyivYmdTimeToUtcIso(addDaysYmd(igTargetYmd, -2), "00:00");
+        igAnchorRef = await env.DB.prepare(
+          `SELECT title, body_text FROM calendar_slots
+           WHERE brand_slug = ? AND platform = 'instagram' AND format IN ('reels', 'carousel', 'post')
+             AND status IN ('published', 'ready', 'dispatched') AND scheduled_utc >= ? AND scheduled_utc < ?
+           ORDER BY scheduled_utc DESC LIMIT 1`
+        ).bind(brandSlug, fbStartUtc, igEndUtc).first().catch(() => null);
+      }
+    }
     const mergedAvoid = [...recentPlatOpenings, ...recentTopics].slice(0, 32);
-    sourceBlock = `Pick a COMPLETELY fresh, high-engagement topic & opening phrase. NEVER repeat, paraphrase, or reuse any opening from this recent list:\n${mergedAvoid.map((t) => `- ${t}`).join("\n") || "(none)"}`;
+    const avoidBlock = `NEVER repeat, paraphrase, or reuse any opening from this recent list:\n${mergedAvoid.map((t) => `- ${t}`).join("\n") || "(none)"}`;
+    if (igAnchorRef && (igAnchorRef.title || igAnchorRef.body_text)) {
+      const igTheme = String(igAnchorRef.title || "").trim();
+      const igExcerpt = String(igAnchorRef.body_text || "").replace(/#\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 260);
+      const anchorRole = isEveningThreads
+        ? "TODAY'S Instagram evening post — turn this exact real-life theme into a blunt, provocative question or awkward everyday dilemma from a fresh angle (do NOT mention Instagram, Reels, videos, or copy lines)"
+        : "YESTERDAY'S Instagram evening post — write a casual next-day personal reflection or blunt everyday observation continuing the same theme (do NOT mention Instagram, Reels, videos, or copy lines)";
+      sourceBlock = `COHESIVE CHANNEL ANCHOR (${anchorRole}):\nTheme: ${igTheme}\nContext: ${igExcerpt}\n\n${avoidBlock}`;
+    } else {
+      sourceBlock = `Pick a COMPLETELY fresh, relatable everyday tension & opening phrase. ${avoidBlock}`;
+    }
   }
 
+  const threadsHumanSpec = isEveningThreads
+    ? `Write ONE short, raw, human provocative question or real-life dilemma for Threads in ${lang} (STRICTLY 80-240 characters total, 1-3 short casual lines like a quick note typed on a phone). Consistently address the reader with informal singular you. ZERO hashtags, ZERO links, ZERO emojis spam, ZERO preaching or smart-sounding coaching/psychology buzzwords (FORBIDDEN: academic terms, definitions, aphorisms, "mechanism", "pattern", "manipulation", "personal boundaries", "toxicity", "self-regulation"). Just a blunt real-life situation + direct question that makes people want to argue or answer honestly in replies.`
+    : `Write ONE short, raw, human everyday reflection for Threads in ${lang} (STRICTLY 80-240 characters total, 2-3 short casual lines like a quick thought typed on a phone). Consistently address the reader with informal singular you. ZERO hashtags, ZERO links, ZERO emojis spam, ZERO preaching or smart-sounding coaching/psychology buzzwords (FORBIDDEN: academic terms, definitions, aphorisms, "mechanism", "pattern", "manipulation", "personal boundaries", "toxicity", "self-regulation"). Share one honest, slightly blunt observation from ordinary life and end with a simple, natural question.`;
+
   const formatSpecs = {
-    "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang} consistently addressing the reader with informal singular you across BOTH the main post and extra_text (never switch to formal plural you). STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
+    "x/text": `Write ONE short, raw, human reflection or provocative question for X (Twitter) in ${lang} consistently addressing the reader with informal singular you across BOTH the main post and extra_text (never switch to formal plural you). STRICTLY 80-240 characters total including spaces and line breaks (hard limit 260). ZERO hashtags, ZERO links, ZERO "link in bio", ZERO preaching or smart-sounding coaching/psychology buzzwords (no academic terms, definitions, or aphorisms — sound like a real person tweeting a blunt thought from their phone). Put a short casual follow-up question in extra_text (for first reply).`,
     "telegram/post": `Write an editorial, visually clean Telegram channel post in ${lang} (STRICTLY 550-850 characters total so it fits cleanly under a photo caption) using ONLY safe Telegram HTML tags (<b>, <i>, <blockquote>) sparingly and organically:
 1) Line 1: a sharp bold headline/thesis wrapped in <b>...</b> (also works as a push-notification preview, max 85 chars).
 2) 2-3 crisp, airy paragraphs (2 sentences each) with at most 1-2 short key phrases highlighted in <b> or <i> (never bold whole paragraphs, no emoji clutter).
 3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest insight, law, or aphorism of the post (1-2 sentences).
 4) Final line: a short, natural closing question in <i>...</i> to invite comments.
 5) In extra_text, put ONLY a 2-4 word English visual search query for a moody, atmospheric stock photo matching the brand's aesthetic and this post's theme (e.g. "dark minimalist marble shadow" or "moody silhouette window rain").`,
-    "threads/text": `Write ONE conversational, reply-provoking T0 Threads post in ${lang} consistently addressing the reader with informal singular you. STRICTLY <= 460 characters total. Open with a sharp recognizable everyday phrase or tension (ZERO academic jargon), deliver 1 concrete insight, end with a polarizing discussion question. Max 0-1 hashtags, no links.`,
+    "threads/text": threadsHumanSpec,
     "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
     "instagram/stories": `Write ONE fast, unique T0 interactive Instagram Story in ${lang} (NOT repeating a main feed post, 30 sec to publish on a dark background): 1 sharp everyday thought or psychological dilemma (<=140 chars) + 1 native Poll sticker question with 2 contrasting options (A / B). Put the poll question & 2 options in extra_text.`,
     "tiktok/stories": `Write ONE fast, unique T0 interactive TikTok Story in ${lang} (NOT repeating a main feed post, 30 sec to publish): 1 sharp everyday thought or tension (<=130 chars) + 1 short native Poll/Question sticker prompt with 2 options in extra_text.`,
@@ -1498,7 +1599,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 
   const intelBlock = await getLiveIntelligenceContext(env, brandSlug);
   const todayYmd = getKyivParts(new Date()).ymd;
-  const isTrendPlatform = !sourceJob && (slot.platform === "threads" || slot.platform === "x");
+  const isTrendPlatform = !sourceJob && !igAnchorRef && (slot.platform === "threads" || slot.platform === "x");
   const trendInstruction = isTrendPlatform
     ? `\nLIVE TREND ANCHOR (${todayYmd}): Use Google Search to check what people are actively discussing or debating TODAY (${todayYmd}) in this brand's niche/language, and anchor this post to a fresh, timely real-world observation or cultural tension (never dry news reporting — always filtered through the brand's unique voice).`
     : "";
@@ -1529,7 +1630,7 @@ Return ONLY valid JSON (no markdown fences, no commentary):
   if (slot.platform === "x" && (slot.format === "text" || slot.format === "video")) {
     bodyOut = clampXText(bodyOut, 268);
   } else if (slot.platform === "threads") {
-    bodyOut = clampXText(bodyOut, 490);
+    bodyOut = clampXText(bodyOut, slot.format === "text" ? 300 : 490);
   }
   return {
     ok: true,
@@ -2185,7 +2286,7 @@ export async function runCalendarReminders(env) {
     const shouldAutoFill =
       (es.platform === "threads" && thAuto) ||
       (es.platform === "telegram" && tgAuto) ||
-      (es.platform === "x" && xAuto);
+      (es.platform === "x" && es.format === "text");
     if (!shouldAutoFill) continue;
     const claimGen = await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty'`
@@ -3284,17 +3385,14 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     let plan = [];
     if (isCard) {
       plan = [
-        { platform: "telegram", format: "photo", fallbackTime: "19:00", body: tgCap, extra: "", sameDayAuto: true },
-        { platform: "threads", format: "image", fallbackTime: tplTime("threads", "text", "11:30"), body: thCap, extra: "", sameDayAuto: true },
+        { platform: "telegram", format: "photo", fallbackTime: "19:15", body: tgCap, extra: "", sameDayAuto: true },
         { platform: "tiktok", format: "photo", fallbackTime: tplTime("tiktok", "photo", "19:25"), body: ttCap, extra: firstComment },
         { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
         { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
-        { platform: "x", format: "image", fallbackTime: tplTime("x", "image", "19:40"), body: xCap, extra: firstComment },
       ];
     } else if (isCar) {
       plan = [
-        { platform: "telegram", format: "carousel", fallbackTime: "19:00", body: tgCap, extra: "", sameDayAuto: true },
-        { platform: "threads", format: "carousel", fallbackTime: tplTime("threads", "text", "11:30"), body: thCap, extra: "", sameDayAuto: true },
+        { platform: "telegram", format: "carousel", fallbackTime: "19:15", body: tgCap, extra: "", sameDayAuto: true },
         { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "19:25"), body: ttCap, extra: firstComment },
         { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "19:30"), body: igCap, extra: firstComment },
       ];
@@ -3305,9 +3403,6 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
         { platform: "telegram", format: "video", fallbackTime: "19:30", body: tgCap, extra: "", sameDayAuto: true },
       ];
-      if (tier === "t5" || tier === "t4") {
-        plan.push({ platform: "x", format: "video", fallbackTime: tplTime("x", "video", "19:40"), body: xCap, extra: firstComment });
-      }
     }
 
     const now = new Date();

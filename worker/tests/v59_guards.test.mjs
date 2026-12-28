@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.3"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.4"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -86,10 +86,10 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(calSrc.includes("export async function computeTierPerformance"));
   assert.ok(calSrc.includes('callback_data: "cal_tierstats:preview"'));
   assert.ok(calSrc.includes("export function prettyTier"));
-  assert.ok(calSrc.includes('id: "mon_tt_st"') && calSrc.includes('id: "tue_ig_st"'));
+  assert.ok(calSrc.includes('id: "mon_tg"') && calSrc.includes('id: "mon_th_pm"'));
   assert.ok(pitchSrc.includes("p_btn_t1_1") && pitchSrc.includes("p_btn_t1_2") && pitchSrc.includes("p_btn_t2_1") && pitchSrc.includes("p_btn_t2_2"));
   assert.ok(calSrc.includes("skipLegacyMigrate: true"));
-  assert.ok(calSrc.includes("const TEMPLATE_VERSION = 9;"));
+  assert.ok(calSrc.includes("const TEMPLATE_VERSION = 10;"));
   assert.ok(calSrc.includes("export function isMainFeedSlot"));
   assert.ok(calSrc.includes("export async function repackUnpublishedCalendar"));
   assert.ok(calSrc.includes('callback_data: "cal_repack:preview"'));
@@ -847,4 +847,65 @@ test("v6.7.3: IG AI label + cover/thumb_offset fallback, conditional YT checklis
   assert.ok(igSrc.includes('params.set("cover_url"'));
   assert.ok(calSrc.includes("hasFirstCmt"));
   assert.ok(calSrc.includes("informal singular you across BOTH the main post and extra_text"));
+});
+
+test("v6.7.4: Calendar 2.3 (TG 7/7 + L1 crosspost, Threads 11:30 & 20:30 both materialized, X pure text, human tone)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  assert.ok(calSrc.includes("const TEMPLATE_VERSION = 10;"));
+  assert.ok(calSrc.includes("sameDayTplCount"));
+  assert.ok(calSrc.includes("igAnchorRef"));
+  assert.ok(calSrc.includes("yt_l1_crosspost"));
+  assert.ok(calSrc.includes("STRICTLY 80-240 characters"));
+  // Verify template block has 7 telegram/post, 14 threads/text, 7 x/text, and 0 manual stories
+  const tplMatch = calSrc.match(/const DEFAULT_TEMPLATE = \[([\s\S]*?)\n\];/);
+  assert.ok(tplMatch, "DEFAULT_TEMPLATE block must exist");
+  const tplBody = tplMatch[1];
+  assert.equal((tplBody.match(/platform:\s*"telegram",\s*format:\s*"post"/g) || []).length, 7);
+  assert.equal((tplBody.match(/platform:\s*"threads",\s*format:\s*"text"/g) || []).length, 14);
+  assert.equal((tplBody.match(/platform:\s*"x",\s*format:\s*"text"/g) || []).length, 7);
+  assert.equal((tplBody.match(/format:\s*"stories"/g) || []).length, 0);
+  assert.equal((tplBody.match(/platform:\s*"x",\s*format:\s*"(image|video)"/g) || []).length, 0);
+
+  // Behavioral check: syncCalendarWindow materializes BOTH 11:30 and 20:30 threads/text on the same day
+  const { syncCalendarWindow } = await import("../src/calendar.js");
+  const inserted = [];
+  const fakeEnv = {
+    DB: {
+      prepare(sql) {
+        return {
+          bind(...args) {
+            return {
+              sql,
+              args,
+              async run() { return { meta: { changes: 0 } }; },
+              async first() {
+                if (/FROM settings WHERE key = 'calendar_tpl_ver_/i.test(sql)) return { value: "10" };
+                return null;
+              },
+              async all() { return { results: [] }; },
+            };
+          },
+          async run() { return { meta: { changes: 0 } }; },
+          async first() { return null; },
+          async all() { return { results: [] }; },
+        };
+      },
+      async batch(stmts) {
+        for (const st of stmts) {
+          if (/INSERT OR IGNORE INTO calendar_slots/i.test(st.sql || "")) {
+            inserted.push({ platform: st.args[3], format: st.args[4], tKey: st.args[5] });
+          }
+        }
+        return [];
+      },
+    },
+  };
+  await syncCalendarWindow(fakeEnv, "test-brand-v674", { force: true, skipLegacyMigrate: true });
+  const thSlots = inserted.filter((x) => x.platform === "threads" && x.format === "text");
+  const amCount = thSlots.filter((x) => String(x.tKey).endsWith("|11:30")).length;
+  const pmCount = thSlots.filter((x) => String(x.tKey).endsWith("|20:30")).length;
+  assert.ok(amCount >= 6 && pmCount >= 6, `Expected both 11:30 (${amCount}) and 20:30 (${pmCount}) Threads slots across 7d window`);
+  const tgSlots = inserted.filter((x) => x.platform === "telegram" && x.format === "post");
+  assert.ok(tgSlots.length >= 6, `Expected daily Telegram posts (${tgSlots.length})`);
 });
