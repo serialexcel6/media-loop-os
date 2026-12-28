@@ -104,7 +104,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.7.2";
+const OS_VERSION = "6.7.3";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -996,6 +996,9 @@ export default {
         caption: String(body.caption || ""),
         isVideo: Boolean(body.is_video),
         asyncContainer: Boolean(body.async_container),
+        isAiGenerated: Boolean(body.is_ai_generated),
+        coverUrl: String(body.cover_url || ""),
+        thumbOffset: body.thumb_offset !== undefined && body.thumb_offset !== null ? Number(body.thumb_offset) : null,
       });
       return Response.json(res, { status: res.ok ? 200 : 400 });
     }

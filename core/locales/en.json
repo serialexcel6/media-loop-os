@@ -1,9 +1,18 @@
 {
   "_lang_name": "English",
   "_lang_prompt_name": "English",
-  "passport_pillars": ["content pillars"],
-  "passport_research": ["source", "news"],
-  "passport_cast": ["recurring cinema cast", "cinema cast", "recurring cast"],
+  "passport_pillars": [
+    "content pillars"
+  ],
+  "passport_research": [
+    "source",
+    "news"
+  ],
+  "passport_cast": [
+    "recurring cinema cast",
+    "cinema cast",
+    "recurring cast"
+  ],
   "voice_aliases": {
     "male": "Algenib",
     "man": "Algenib",
@@ -11,28 +20,96 @@
     "woman": "Kore"
   },
   "whisper_hallucinations": [
-    "yeah", "yep", "yes", "okay", "ok", "thanks", "thank", "watching",
-    "subscribe", "subtitle", "subtitles", "amara", "org"
+    "yeah",
+    "yep",
+    "yes",
+    "okay",
+    "ok",
+    "thanks",
+    "thank",
+    "watching",
+    "subscribe",
+    "subtitle",
+    "subtitles",
+    "amara",
+    "org"
   ],
-  "num_k_suffixes": ["k"],
-  "num_m_suffixes": ["m"],
-  "dur_h_units": ["h", "hr"],
-  "dur_m_units": ["m", "min"],
-  "dur_s_units": ["s", "sec"],
+  "num_k_suffixes": [
+    "k"
+  ],
+  "num_m_suffixes": [
+    "m"
+  ],
+  "dur_h_units": [
+    "h",
+    "hr"
+  ],
+  "dur_m_units": [
+    "m",
+    "min"
+  ],
+  "dur_s_units": [
+    "s",
+    "sec"
+  ],
   "csv_cols": {
-    "title": ["video title", "title", "caption", "description"],
-    "url": ["video link", "link", "url"],
-    "views": ["total views", "video views", "views"],
-    "likes": ["total likes", "likes"],
-    "comments": ["total comments", "comments"],
-    "shares": ["total shares", "shares"],
-    "saves": ["favorites", "saves", "bookmarks"],
-    "reach": ["reached audience", "reach"],
-    "avg_watch": ["average watch time", "avg watch time"],
-    "total_watch": ["total play time", "total watch time"],
-    "full_watch": ["watched full video", "full video"],
-    "duration": ["duration"],
-    "date": ["post time", "date", "published"]
+    "title": [
+      "video title",
+      "title",
+      "caption",
+      "description"
+    ],
+    "url": [
+      "video link",
+      "link",
+      "url"
+    ],
+    "views": [
+      "total views",
+      "video views",
+      "views"
+    ],
+    "likes": [
+      "total likes",
+      "likes"
+    ],
+    "comments": [
+      "total comments",
+      "comments"
+    ],
+    "shares": [
+      "total shares",
+      "shares"
+    ],
+    "saves": [
+      "favorites",
+      "saves",
+      "bookmarks"
+    ],
+    "reach": [
+      "reached audience",
+      "reach"
+    ],
+    "avg_watch": [
+      "average watch time",
+      "avg watch time"
+    ],
+    "total_watch": [
+      "total play time",
+      "total watch time"
+    ],
+    "full_watch": [
+      "watched full video",
+      "full video"
+    ],
+    "duration": [
+      "duration"
+    ],
+    "date": [
+      "post time",
+      "date",
+      "published"
+    ]
   },
   "comp_no_comps": "No competitors tracked yet for {brand}. Tap «Discover Competitors» inside 🕵️ Competitors.",
   "comp_scan_title": "✅ Competitor analysis ready ({brand})",
@@ -306,5 +383,9 @@
   "cr_ass_flash": "unreadable subtitle flash ({short}/{total} words <=0.08s, run {run})",
   "cr_ass_lost": "missing subtitle words ({actual} of {expected})",
   "cr_ass_cutoff": "subtitles cut off at {end:.1f}s of {dur:.1f}s",
-  "cr_ass_crit": "Critical subtitle defect ({issues})."
+  "cr_ass_crit": "Critical subtitle defect ({issues}).",
+  "pub_btn_mark_done": "✅ Published",
+  "pub_ig_stories_too_long": "IG Stories: skipped auto-repost ({sec}s > 60s Stories API limit; share Reels to Story manually)",
+  "pub_tt_dup_blocked": "TikTok: duplicate blocked (already live on channel: {title})",
+  "pub_yt_dup_blocked": "YouTube Shorts: duplicate blocked (already live on channel: {title})"
 }

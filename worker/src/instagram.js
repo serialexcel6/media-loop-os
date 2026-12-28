@@ -332,7 +332,7 @@ export async function finishInstagramContainer(env, brandSlug, containerId) {
 export async function publishInstagramMedia(
   env,
   brandSlug,
-  { format = "reels", mediaUrl = "", mediaUrls = [], caption = "", isVideo = false, asyncContainer = false } = {}
+  { format = "reels", mediaUrl = "", mediaUrls = [], caption = "", isVideo = false, asyncContainer = false, isAiGenerated = false, coverUrl = "", thumbOffset = null } = {}
 ) {
   const ready = await _ensureIgReadyConfig(env, brandSlug);
   if (!ready.ok) return ready;
@@ -396,6 +396,12 @@ export async function publishInstagramMedia(
       params.set("media_type", "REELS");
       params.set("video_url", targetUrl);
       params.set("share_to_feed", "true");
+      const cleanCover = /^https:\/\//i.test(String(coverUrl || "").trim()) ? String(coverUrl).trim() : "";
+      if (cleanCover) {
+        params.set("cover_url", cleanCover);
+      } else if (thumbOffset !== null && thumbOffset !== undefined && Number.isFinite(Number(thumbOffset)) && Number(thumbOffset) >= 0) {
+        params.set("thumb_offset", String(Math.round(Number(thumbOffset))));
+      }
     } else if (fmt === "stories") {
       params.set("media_type", "STORIES");
       if (treatAsVideo) params.set("video_url", targetUrl);
@@ -403,11 +409,23 @@ export async function publishInstagramMedia(
     } else {
       params.set("image_url", targetUrl);
     }
-    const createRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
+    if (isAiGenerated) {
+      params.set("is_ai_generated", "true");
+    }
+    let createRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
       method: "POST",
       body: params,
     });
-    const createData = await createRes.json().catch(() => ({}));
+    let createData = await createRes.json().catch(() => ({}));
+    if ((!createRes.ok || !createData?.id) && isAiGenerated) {
+      // Safe fallback: if Meta rejects is_ai_generated on this endpoint/app, retry without breaking publish
+      params.delete("is_ai_generated");
+      createRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
+        method: "POST",
+        body: params,
+      });
+      createData = await createRes.json().catch(() => ({}));
+    }
     if (!createRes.ok || !createData?.id) {
       return { ok: false, error: formatMetaError(createData, `container HTTP ${createRes.status}`) };
     }

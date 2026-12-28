@@ -127,6 +127,9 @@ def _publish_instagram_via_worker(
     media_urls: list[str] | None = None,
     is_video: bool = False,
     max_wait_sec: int = 90,
+    is_ai_generated: bool = False,
+    cover_url: str = "",
+    thumb_offset: int | None = None,
 ) -> dict:
     """Calls Cloudflare Worker /api/instagram/publish + polls /api/instagram/finish until Meta finishes transcoding."""
     payload: dict = {
@@ -140,6 +143,12 @@ def _publish_instagram_via_worker(
         payload["media_url"] = media_url
     if media_urls:
         payload["media_urls"] = media_urls
+    if is_ai_generated:
+        payload["is_ai_generated"] = True
+    if cover_url:
+        payload["cover_url"] = cover_url
+    if thumb_offset is not None and thumb_offset >= 0:
+        payload["thumb_offset"] = int(thumb_offset)
     res = _worker_request("POST", "/api/instagram/publish", payload)
     if not res.get("ok"):
         return res
@@ -507,7 +516,7 @@ def main() -> int:
                 live_yt = _already_live_on_platform(brand_slug_pub, "youtube", dedup_titles)
                 if live_yt:
                     slot_outcomes["youtube"] = {"status": "published", "mode": "dedup_analytics"}
-                    manual_notes.append(f"YouTube Shorts: duplicate blocked (already live on channel: {live_yt[:60]})")
+                    manual_notes.append(t("pub_yt_dup_blocked", title=live_yt[:60]))
                 else:
                     try:
                         yt_title = script.get("youtube_title") or script.get("title") or "Video"
@@ -560,7 +569,7 @@ def main() -> int:
                 live_tt = _already_live_on_platform(brand_slug, "tiktok", dedup_titles)
                 if live_tt:
                     slot_outcomes["tiktok"] = {"status": "published", "mode": "dedup_analytics"}
-                    manual_notes.append(f"TikTok: duplicate blocked (already live on channel: {live_tt[:60]})")
+                    manual_notes.append(t("pub_tt_dup_blocked", title=live_tt[:60]))
                 else:
                     tt_uploaded = False
                     if master_mp4:
@@ -572,7 +581,7 @@ def main() -> int:
                                 tt_pid = str(tt_info.get("publish_id") or "")
                                 if tt_pid:
                                     external_ids["tiktok_publish_id"] = tt_pid
-                                slot_outcomes["tiktok"] = {"status": "published", "external_id": tt_pid, "mode": "inbox"}
+                                slot_outcomes["tiktok"] = {"status": "manual_required", "external_id": tt_pid, "mode": "inbox"}
                                 manual_notes.append(
                                     t("pub_tt_inbox_ok", mb=tt_info["size_mb"], st=tt_st)
                                 )
@@ -612,12 +621,21 @@ def main() -> int:
                 pub_vid_url, perm_id = make_file_public_video(g_token, drive_file_id)
                 try:
                     ig_cap = _build_ig_caption(script)
+                    dur_sec = _get_video_duration_sec(master_mp4, video_meta)
+                    ig_is_ai = tier in ("t3", "t4", "t5", "t1_2", "t2_2")
+                    ig_cover = str(video_meta.get("cover_url") or video_meta.get("public_url_9x16") or "").strip()
+                    if not ig_cover.lower().startswith("https://"):
+                        ig_cover = ""
+                    ig_thumb_ms = int(min(2000, max(500, dur_sec * 150))) if dur_sec > 0 else 2000
                     ig_res = _publish_instagram_via_worker(
                         brand_slug_pub,
                         "reels",
                         caption=ig_cap,
                         media_url=pub_vid_url,
                         is_video=True,
+                        is_ai_generated=ig_is_ai,
+                        cover_url=ig_cover,
+                        thumb_offset=ig_thumb_ms,
                     )
                     if ig_res.get("ok"):
                         ig_mid = str(ig_res.get("media_id") or ig_res.get("id") or "")
@@ -625,11 +643,8 @@ def main() -> int:
                             external_ids["instagram_media_id"] = ig_mid
                         slot_outcomes["instagram"] = {"status": "published", "external_id": ig_mid}
                         st_ok = False
-                        dur_sec = _get_video_duration_sec(master_mp4, video_meta)
                         if dur_sec > 59.0:
-                            manual_notes.append(
-                                f"IG Stories: skipped auto-repost ({int(round(dur_sec))}s > 60s Stories API limit; share Reels to Story manually)"
-                            )
+                            manual_notes.append(t("pub_ig_stories_too_long", sec=int(round(dur_sec))))
                         else:
                             try:
                                 time.sleep(5)
@@ -675,6 +690,8 @@ def main() -> int:
     for plat_key, _ in errors:
         if plat_key in label_map:
             retry_buttons.append([{"text": label_map[plat_key], "callback_data": f"retry_{plat_key}:{job_id}"}])
+    if slot_id and slot_outcomes.get("tiktok", {}).get("mode") == "inbox" and not any(k == "tt" for k, _ in errors):
+        retry_buttons.append([{"text": t("pub_btn_mark_done"), "callback_data": f"cal_done:{slot_id}"}])
 
     if errors:
         try:

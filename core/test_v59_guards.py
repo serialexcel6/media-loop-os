@@ -48,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.7.2" in line for line in lines))
+        self.assertTrue(any("v6.7.3" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -687,6 +687,11 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertEqual(diag["youtube_shorts_with_watch_time"], 1)
         st_src = (Path(__file__).resolve().parent / "strategist.py").read_text(encoding="utf-8")
         self.assertIn("SINGLE static PNG cards", st_src)
+        pub_src = (Path(__file__).resolve().parent / "publish.py").read_text(encoding="utf-8")
+        self.assertIn("pub_btn_mark_done", pub_src)
+        self.assertIn("pub_ig_stories_too_long", pub_src)
+        self.assertIn("is_ai_generated=ig_is_ai", pub_src)
+        self.assertIn("thumb_offset=ig_thumb_ms", pub_src)
         gd_src = (Path(__file__).resolve().parent / "gdrive.py").read_text(encoding="utf-8")
         self.assertIn('refresh_env_key != "GOOGLE_REFRESH_TOKEN"', gd_src)
 

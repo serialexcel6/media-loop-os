@@ -1470,7 +1470,7 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
   }
 
   const formatSpecs = {
-    "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang}. STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
+    "x/text": `Write ONE sharp, reply-provoking X (Twitter) post in ${lang} consistently addressing the reader with informal singular you across BOTH the main post and extra_text (never switch to formal plural you). STRICTLY <= 260 characters total including spaces and line breaks (hard limit 280). No hashtag spam, no links, no "link in bio". Strong first line. Put a short follow-up question/CTA in extra_text (for first reply).`,
     "telegram/post": `Write an editorial, visually clean Telegram channel post in ${lang} (STRICTLY 550-850 characters total so it fits cleanly under a photo caption) using ONLY safe Telegram HTML tags (<b>, <i>, <blockquote>) sparingly and organically:
 1) Line 1: a sharp bold headline/thesis wrapped in <b>...</b> (also works as a push-notification preview, max 85 chars).
 2) 2-3 crisp, airy paragraphs (2 sentences each) with at most 1-2 short key phrases highlighted in <b> or <i> (never bold whole paragraphs, no emoji clutter).
@@ -2650,6 +2650,7 @@ export async function runCalendarReminders(env) {
     const isAiVisual = String(linkedJobMeta.tier || "").toLowerCase() !== "t1" && String(linkedJobMeta.tier || "").toLowerCase() !== "t2";
     const aiLabel = isAiVisual ? t(lang, "cal_ai_on") : t(lang, "cal_ai_off");
     const tgPostIsT1 = isStaticTier(linkedJobMeta.tier || s.target_tier);
+    const hasFirstCmt = Boolean(firstCommentFallback || String(s.extra_text || "").trim());
     const checklistMap = {
       "youtube/shorts": isStaticTier(linkedJobMeta.tier || s.target_tier)
         ? [
@@ -2657,14 +2658,14 @@ export async function runCalendarReminders(env) {
             t(lang, "cal_chk_yt_sh_s2"),
             t(lang, "cal_chk_yt_sh_s3"),
             t(lang, "cal_chk_yt_sh_s4", { ai: aiLabel }),
-            t(lang, "cal_chk_yt_sh_s5"),
+            ...(hasFirstCmt ? [t(lang, "cal_chk_yt_sh_s5")] : []),
           ]
         : [
             t(lang, "cal_chk_yt_sh_v1"),
             t(lang, "cal_chk_yt_sh_v2"),
             t(lang, "cal_chk_yt_sh_v3"),
             t(lang, "cal_chk_yt_sh_s4", { ai: aiLabel }),
-            t(lang, "cal_chk_yt_sh_s5"),
+            ...(hasFirstCmt ? [t(lang, "cal_chk_yt_sh_s5")] : []),
           ],
       "youtube/post": effDriveUrl
         ? [

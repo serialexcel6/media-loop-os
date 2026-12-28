@@ -1,33 +1,85 @@
 {
   "_lang_name": "Українська",
   "_lang_prompt_name": "Ukrainian",
-  "passport_pillars": ["рубрики"],
-  "passport_research": ["джерел"],
-  "passport_cast": ["постійний каст", "персонажі t5"],
+  "passport_pillars": [
+    "рубрики"
+  ],
+  "passport_research": [
+    "джерел"
+  ],
+  "passport_cast": [
+    "постійний каст",
+    "персонажі t5"
+  ],
   "voice_aliases": {
     "чоловік": "Algenib",
     "жінка": "Kore"
   },
-  "whisper_hallucinations": ["субтитри", "підписуйтесь", "дякую"],
-  "num_k_suffixes": ["тис.", "тис"],
-  "num_m_suffixes": ["млн", "млн."],
-  "dur_h_units": ["год"],
-  "dur_m_units": ["хв"],
-  "dur_s_units": ["с", "сек"],
+  "whisper_hallucinations": [
+    "субтитри",
+    "підписуйтесь",
+    "дякую"
+  ],
+  "num_k_suffixes": [
+    "тис.",
+    "тис"
+  ],
+  "num_m_suffixes": [
+    "млн",
+    "млн."
+  ],
+  "dur_h_units": [
+    "год"
+  ],
+  "dur_m_units": [
+    "хв"
+  ],
+  "dur_s_units": [
+    "с",
+    "сек"
+  ],
   "csv_cols": {
-    "title": ["назва", "опис"],
-    "url": ["посилання"],
-    "views": ["перегляди"],
-    "likes": ["лайки", "вподобання"],
-    "comments": ["коментарі"],
-    "shares": ["поширення"],
-    "saves": ["збереження"],
-    "reach": ["охоплення"],
-    "avg_watch": ["середній час"],
-    "total_watch": ["загальний час"],
-    "full_watch": ["повний перегляд"],
-    "duration": ["тривалість"],
-    "date": ["дата"]
+    "title": [
+      "назва",
+      "опис"
+    ],
+    "url": [
+      "посилання"
+    ],
+    "views": [
+      "перегляди"
+    ],
+    "likes": [
+      "лайки",
+      "вподобання"
+    ],
+    "comments": [
+      "коментарі"
+    ],
+    "shares": [
+      "поширення"
+    ],
+    "saves": [
+      "збереження"
+    ],
+    "reach": [
+      "охоплення"
+    ],
+    "avg_watch": [
+      "середній час"
+    ],
+    "total_watch": [
+      "загальний час"
+    ],
+    "full_watch": [
+      "повний перегляд"
+    ],
+    "duration": [
+      "тривалість"
+    ],
+    "date": [
+      "дата"
+    ]
   },
   "comp_no_comps": "Для {brand} ще немає конкурентів. Натисни «🔎 Знайти ще» в розділі 🕵️ Конкуренти.",
   "comp_scan_title": "✅ Аналіз конкурентів готовий ({brand})",
@@ -301,5 +353,9 @@
   "cr_ass_flash": "нечитабельне миготіння субтитрів ({short}/{total} слів <=0.08с, підряд {run})",
   "cr_ass_lost": "втрачено частину тексту в субтитрах ({actual} із {expected} слів)",
   "cr_ass_cutoff": "субтитри обриваються на {end:.1f}с із {dur:.1f}с",
-  "cr_ass_crit": "Критичний брак субтитрів ({issues})."
+  "cr_ass_crit": "Критичний брак субтитрів ({issues}).",
+  "pub_btn_mark_done": "✅ Опубліковано",
+  "pub_ig_stories_too_long": "IG Stories: авто-репост пропущено ({sec}с > 60с ліміту Stories API — поділись Reels у Story вручну)",
+  "pub_tt_dup_blocked": "TikTok: дубль заблоковано (вже є на каналі: {title})",
+  "pub_yt_dup_blocked": "YouTube Shorts: дубль заблоковано (вже є на каналі: {title})"
 }
