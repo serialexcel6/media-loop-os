@@ -76,7 +76,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.1"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.2"'));
   assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -824,4 +824,15 @@ test("v6.7.1: morning briefing 24h published counter uses calendar_slots & Trend
   });
   assert.ok(out.includes("6"), `Expected 24h published count 6 in briefing:\n${out}`);
   assert.ok(out.includes("У тренді короткі побутові сцени"), "Expected localized trend_summary in briefing");
+});
+
+test("v6.7.2: playbook dynamic i18n, anti-dup openings & cal_pick_vid media_missing/receipt guard", async () => {
+  const { readFileSync } = await import("node:fs");
+  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  assert.ok(!calSrc.includes("(in Russian,"), "runWeeklyPlaybookUpdate must not hardcode Russian");
+  assert.ok(!calSrc.includes("2 concise Russian sentences"), "playbook summary must use pbRepLang");
+  assert.ok(calSrc.includes("recentPlatOpenings"));
+  assert.ok(calSrc.includes("isDupAuto"));
+  assert.ok(calSrc.includes("m.media_missing || m.broken_link"));
+  assert.ok(calSrc.includes("hasExternalReceiptForPlat"));
 });

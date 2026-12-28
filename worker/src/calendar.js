@@ -1284,6 +1284,8 @@ export async function getBrandPlaybook(env, brandSlug) {
 }
 
 export async function runWeeklyPlaybookUpdate(env, brandSlug) {
+  const pbUiLang = await getUiLang(env);
+  const pbRepLang = langPromptName(pbUiLang);
   const profile = await getBrandProfile(env, brandSlug);
   const brandName = profile?.display_name || brandSlug;
   const lang = profile?.language || "uk";
@@ -1334,11 +1336,11 @@ ${outliers || "(none yet)"}
 
 Return ONLY valid JSON:
 {
-  "winning_hooks": ["3-4 concrete hook formulas that win across platforms (in Russian, <=90 chars each)"],
-  "winning_topics": ["3-4 proven topic clusters to double down on (in Russian, <=90 chars each)"],
-  "avoid_patterns": ["2-3 specific weak patterns/angles to avoid (in Russian, <=90 chars each)"],
-  "cross_platform_bridges": ["2-3 specific ideas on turning text/Threads/TG winners into Shorts/Reels or vice versa (in Russian, <=100 chars each)"],
-  "summary_ru": "2 concise Russian sentences summarizing the core strategic shift for next week"
+  "winning_hooks": ["3-4 concrete hook formulas that win across platforms (strictly in ${pbRepLang}, <=90 chars each)"],
+  "winning_topics": ["3-4 proven topic clusters to double down on (strictly in ${pbRepLang}, <=90 chars each)"],
+  "avoid_patterns": ["2-3 specific weak patterns/angles to avoid (strictly in ${pbRepLang}, <=90 chars each)"],
+  "cross_platform_bridges": ["2-3 specific ideas on turning text/Threads/TG winners into Shorts/Reels or vice versa (strictly in ${pbRepLang}, <=100 chars each)"],
+  "summary": "2 concise sentences strictly in ${pbRepLang} summarizing the core strategic shift for next week"
 }`;
 
   const res = await callGeminiJson(env, prompt, 1100);
@@ -1351,7 +1353,8 @@ Return ONLY valid JSON:
     winning_topics: Array.isArray(res.data.winning_topics) ? res.data.winning_topics.slice(0, 4) : [],
     avoid_patterns: Array.isArray(res.data.avoid_patterns) ? res.data.avoid_patterns.slice(0, 3) : [],
     cross_platform_bridges: Array.isArray(res.data.cross_platform_bridges) ? res.data.cross_platform_bridges.slice(0, 3) : [],
-    summary_ru: String(res.data.summary_ru || "").trim(),
+    summary: String(res.data.summary || res.data.summary_ru || "").trim(),
+    summary_ru: String(res.data.summary || res.data.summary_ru || "").trim(),
     updated_at: new Date().toISOString(),
   };
 
@@ -1443,7 +1446,27 @@ Title: ${sc.title || sourceJob.topic}
 Hook: ${sc.hook || ""}
 Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_description || "").slice(0, 900)}`;
   } else {
-    sourceBlock = `Pick a fresh, high-engagement topic NOT in this recent list:\n${recentTopics.map((t) => `- ${t}`).join("\n") || "(none)"}`;
+    let recentPlatOpenings = [];
+    if (["threads", "telegram", "x"].includes(String(slot.platform || "").toLowerCase())) {
+      const platAv = await env.DB.prepare(
+        `SELECT title FROM analytics_videos WHERE brand_slug = ? AND LOWER(platform) = ? ORDER BY published_at DESC LIMIT 18`
+      ).bind(brandSlug, String(slot.platform || "").toLowerCase()).all().catch(() => ({ results: [] }));
+      const platSlots = await env.DB.prepare(
+        `SELECT title, body_text FROM calendar_slots WHERE brand_slug = ? AND LOWER(platform) = ? AND status IN ('published', 'ready') ORDER BY scheduled_utc DESC LIMIT 14`
+      ).bind(brandSlug, String(slot.platform || "").toLowerCase()).all().catch(() => ({ results: [] }));
+      const seenOp = new Set();
+      for (const r of [...(platAv?.results || []), ...(platSlots?.results || [])]) {
+        const snippet = String(r.title || r.body_text || "").replace(/\s+/g, " ").trim().slice(0, 72);
+        const norm = snippet.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 20);
+        if (snippet.length >= 10 && norm && !seenOp.has(norm)) {
+          seenOp.add(norm);
+          recentPlatOpenings.push(snippet);
+        }
+        if (recentPlatOpenings.length >= 18) break;
+      }
+    }
+    const mergedAvoid = [...recentPlatOpenings, ...recentTopics].slice(0, 32);
+    sourceBlock = `Pick a COMPLETELY fresh, high-engagement topic & opening phrase. NEVER repeat, paraphrase, or reuse any opening from this recent list:\n${mergedAvoid.map((t) => `- ${t}`).join("\n") || "(none)"}`;
   }
 
   const formatSpecs = {
@@ -2170,7 +2193,21 @@ export async function runCalendarReminders(env) {
     if (!(claimGen?.meta?.changes > 0)) continue;
     try {
       const gen = await generateSlotContent(env, es.brand_slug, es, null);
+      const normOp = (txt) => String(txt || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24);
+      let isDupAuto = false;
       if (gen.ok && gen.body_text) {
+        const gKey = normOp(gen.body_text);
+        if (gKey.length >= 16) {
+          const prevPlat = await env.DB.prepare(
+            `SELECT title FROM analytics_videos WHERE brand_slug = ? AND LOWER(platform) = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-14 days') LIMIT 40`
+          ).bind(es.brand_slug, es.platform).all().catch(() => ({ results: [] }));
+          isDupAuto = (prevPlat?.results || []).some((pr) => {
+            const pk = normOp(pr.title);
+            return pk.length >= 16 && (pk === gKey || pk.includes(gKey.slice(0, 18)) || gKey.includes(pk.slice(0, 18)));
+          });
+        }
+      }
+      if (gen.ok && gen.body_text && !isDupAuto) {
         await env.DB.prepare(
           `UPDATE calendar_slots
            SET status = 'ready', title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
@@ -2201,7 +2238,7 @@ export async function runCalendarReminders(env) {
     let linkedJobScript = {};
     if (s.job_id) {
       try {
-        const jr = await env.DB.prepare(`SELECT script_json, video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
+        const jr = await env.DB.prepare(`SELECT status, script_json, video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
         if (jr?.video_meta_json) linkedJobMeta = JSON.parse(jr.video_meta_json);
         if (jr?.script_json) linkedJobScript = JSON.parse(jr.script_json);
       } catch {}
@@ -3014,7 +3051,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         if (lk.length >= 12) liveKeys.push(lk);
       }
     }
+    const hasExternalReceiptForPlat = (metaObj, plat) => {
+      if (!metaObj || typeof metaObj !== "object") return false;
+      if (plat === "youtube" && metaObj.youtube_video_id) return true;
+      if (plat === "tiktok" && metaObj.tiktok_publish_id) return true;
+      if (plat === "instagram" && metaObj.instagram_media_id) return true;
+      if (plat === "threads" && metaObj.threads_post_id) return true;
+      return false;
+    };
     const isAlreadyLiveOnPlat = (jobRow) => {
+      let mL = {};
+      try { mL = JSON.parse(jobRow.video_meta_json || "{}"); } catch {}
+      if (hasExternalReceiptForPlat(mL, s.platform)) return true;
       if (!liveKeys.length) return false;
       let scL = {};
       try { scL = JSON.parse(jobRow.script_json || "{}"); } catch {}
@@ -3043,6 +3091,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       .filter((j) => {
         let m = {};
         try { m = JSON.parse(j.video_meta_json || "{}"); } catch {}
+        if (m.media_missing || m.broken_link) return false;
         if (!m.drive_url && !m.tiktok_drive_url && !m.drive_url_9x16 && !m.drive_url_4x5) return false;
         if (usedSet.has(j.job_id) || isAlreadyLiveOnPlat(j)) return false;
         const tier = String(m.tier || "t3").toLowerCase();

@@ -477,9 +477,16 @@ def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
     bucket_avg = {k: int(sum(vals) / len(vals)) for k, vals in buckets.items() if vals}
     by_views = sorted(enriched, key=lambda x: x["views"], reverse=True)
     by_eng = sorted(enriched, key=lambda x: x["engagement_velocity"], reverse=True)
+    yt_with_watch = sum(1 for x in enriched if x.get("platform") == "youtube" and x.get("avg_watch_sec"))
     out: dict[str, Any] = {
         "sample_size": len(enriched),
         "avg_views_by_duration_bucket": bucket_avg,
+        "youtube_shorts_with_watch_time": yt_with_watch,
+        "telemetry_notes": (
+            f"YouTube Analytics API v2 provides avg_watch_sec/avg_pct_viewed for {yt_with_watch} Shorts "
+            "(plus L1 long-form in long_form_l1). TikTok Display API v2 does NOT expose watch time or saves, "
+            "so null avg_watch_sec/save_rate_pct on TikTok rows is an API limitation, NOT missing pipeline telemetry."
+        ),
         "top_by_views": by_views[:5],
         "top_by_engagement_velocity": by_eng[:4],
         "weakest_by_views": by_views[-3:] if len(by_views) >= 6 else [],
@@ -716,7 +723,7 @@ LIVE DATA & TOOL OUTPUTS:
 
 HARD RULES:
 - NEVER fabricate technical code bugs, broken databases, or imaginary deduplicators — focus strictly on content, hooks, retention, and audience strategy.
-- STRICT FORMAT MATRIX LOCK: T1.1 and T1.2 (code t1/t1_1) are STRICTLY static PNG cards (9:16 + 4:5, ZERO rendered video, ZERO embedded music — creator manually turns the 9:16 PNG into an 8-10s Short/Reel with native trending audio on phone). NEVER ask to cut, animate, or direct T1.1/T1.2 as video! Only T3 (20-25s), T4 (30-40s 2-voice dialogue), and T5 (50-90s biweekly flagship) are rendered videos.
+- STRICT FORMAT MATRIX LOCK: T1.1 and T1.2 (code t1/t1_1) are STRICTLY SINGLE static PNG cards (9:16 for phone Reels/Shorts/TikTok audio, 4:5 for IG feed/TG/X — NOT carousels; 5-slide carousels are T2.1/T2.2). ZERO rendered video, ZERO embedded music. NEVER ask to cut, animate, or direct T1.1/T1.2 as video! Only T3 (20-25s), T4 (30-40s 2-voice dialogue), and T5 (50-90s biweekly flagship) are rendered videos.
 - NEVER ban, cancel, or drop T5 (50-90s flagship) or any other tier from the canonical T0-T5 matrix in proposed_directives.
 - YOUTUBE SHORTS GROWTH FOCUS: When YouTube Shorts underperform TikTok, recommend concrete 1-second hook fixes (concrete numbers, verbatim everyday phrases, zero academic jargon or pipe-separated titles) rather than deleting video tiers.
 
@@ -735,10 +742,10 @@ Return ONLY valid JSON (in {report_lang}, keeping brand topic titles in the bran
     print(f"[council] Round 1B: {au_name}, {cr_name}, {vw_name}, {pr_name} reviewing...", flush=True)
     challenge = _call_gemini_role(
         f"""You are FOUR independent specialists in a 5-agent MediaLoop OS Council challenging {st_name}'s draft:
-1. LOOP AUDITOR "{au_name}" (Funnel & Execution): Use `funnel_diagnostics` (conversion rate, status breakdown, `auto_duplicate_flags`) & D1 logs vs previous directives. Give an honest Loop Health Score (1-10) and concrete red flags.
+1. LOOP AUDITOR "{au_name}" (Funnel & Execution): Use `funnel_diagnostics` (conversion rate, status breakdown, `auto_duplicate_flags`) & D1 logs vs previous directives. Respect `retention_tools.telemetry_notes` (TikTok null retention/saves is an API limitation, NOT a broken sync; YouTube watch time lives on YouTube rows). Give an honest Loop Health Score (1-10) and concrete red flags.
 2. EDITORIAL CRITIC "{cr_name}" (Retention & Hook Specialist): Audit 0-2s Pattern Interrupt, clichés, intellectual rigor, and save/share triggers from `retention_diagnostics`. Tear apart weak or generic hooks.
 3. LIVE VIEWER "{vw_name}" (Cold Scroller / Human Gut Feel): Forget metrics — react like a tired evening scroller seeing this for the first time + read `youtube_comments`. Say bluntly what feels boring/too academic vs what hits emotionally and makes someone share it.
-4. PACKAGING PRODUCER "{pr_name}" (Visuals, Pacing & 5-Platform Packaging): Specify concrete visual/audio/format packaging (stop-frame, cut rhythm, T2 Carousel vs T4/T5 Video vs X thread, optimal length). HARD RULE: T1.1/T1.2 are STRICTLY static PNG cards (never video cuts/motion in render — creator adds 8-10s audio manually on phone); only T3 (20-25s), T4 (30-40s), and T5 (50-90s biweekly) are rendered videos. NEVER propose banning T5.
+4. PACKAGING PRODUCER "{pr_name}" (Visuals, Pacing & 5-Platform Packaging): Specify concrete visual/audio/format packaging (stop-frame, cut rhythm, T2 Carousel vs T4/T5 Video vs X thread, optimal length). HARD RULE: T1.1/T1.2 are STRICTLY SINGLE static PNG cards (never carousels and never rendered video — creator adds 8-10s audio manually on phone); T2.1/T2.2 are 5-slide carousels (9:16 for TikTok Photo Mode, 4:5 for IG/TG/Threads); only T3 (20-25s), T4 (30-40s), and T5 (50-90s biweekly) are rendered videos. NEVER propose banning T5.
 
 PREVIOUS CONSENSUS DIRECTIVES:
 {json.dumps(prev_strategy.get("next_week_directives", []), ensure_ascii=False)}
