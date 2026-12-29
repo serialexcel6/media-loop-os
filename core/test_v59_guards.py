@@ -48,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.7.4" in line for line in lines))
+        self.assertTrue(any("v6.7.5" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -83,7 +83,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 self.assertEqual(im.size, (1080, 1350))
             with Image.open(t1_1["9x16"]) as im:
                 self.assertEqual(im.size, (1080, 1920))
-                # Top edge of T1.1 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
+                # Top edge of T1.2 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
                 self.assertEqual(im.getpixel((540, 10)), (14, 15, 17))
             with Image.open(t1_1["4x5"]) as im:
                 self.assertEqual(im.size, (1080, 1350))
@@ -97,6 +97,19 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 self.assertEqual(im.size, (1080, 1350))
             with Image.open(t2_1["slides_9x16"][0]) as im:
                 self.assertEqual(im.size, (1080, 1920))
+            for bundle in (t2, t2_1):
+                for ratio, size in (("4x5", (1080,1350)), ("9x16", (1080,1920))):
+                    slides = bundle["slides_"+ratio]
+                    self.assertEqual(len(set(slides)),5)
+                    for slide in slides:
+                        with Image.open(slide) as im:
+                            self.assertEqual(im.format,"PNG")
+                            self.assertEqual(im.size,size)
+                            im.verify()
+                self.assertEqual(bundle["cover_4x5"].read_bytes(),bundle["slides_4x5"][0].read_bytes())
+            for ratio in ("4x5","9x16"):
+                self.assertNotEqual(t1[ratio].read_bytes(), t1_1[ratio].read_bytes())
+            self.assertFalse(list(td_p.rglob("*.mp4")))
             from core.uk_purity import audit_ukrainian_text
             hits = audit_ukrainian_text("Avoid old cliche phrase.", rules=[{"wrong": "old cliche", "right": "fresh line"}])
             self.assertTrue(any("old cliche" in h["found"].lower() for h in hits))
@@ -694,6 +707,305 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertIn("thumb_offset=ig_thumb_ms", pub_src)
         gd_src = (Path(__file__).resolve().parent / "gdrive.py").read_text(encoding="utf-8")
         self.assertIn('refresh_env_key != "GOOGLE_REFRESH_TOKEN"', gd_src)
+
+class CalendarDeliveryTests(unittest.TestCase):
+    def run_publish(self, platform="youtube", *, fail_notice=False, fail_receipt=False,
+                    duplicate=None, upload_error=False, tt_status="SEND_TO_USER_INBOX", no_file=False,
+                    no_id=False, replay=False, photos=False):
+        import json
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import core.publish as pub
+
+        events = []
+        def worker(method, path, payload=None):
+            if path == "/api/jobs/j":
+                return {"job_id": "j", "brand_slug": "test", "status": "scheduled",
+                        "script_json": json.dumps({"title": "A sufficiently long sample title", "caption": "Caption"}),
+                        "video_meta_json": json.dumps({"tier":"t2_1","carousel_file_ids_9x16":["a","b"]} if photos else {"tier":"t3","drive_file_id":"file"})}
+            if path.startswith("/api/settings/"):
+                name = path.split("/")[-1]
+                return {name: "inbox" if name == "tiktok_mode" else "auto"}
+            if method == "POST":
+                events.append((path, payload))
+                if replay and "finalize-by-job" in path:
+                    return {"ok": True, "status": "published", "external_id": "vid1", "ignored": True}
+                if fail_receipt and "finalize-by-job" in path:
+                    raise TimeoutError("lost acknowledgment")
+            return {"ok": True}
+
+        def notify(*args, **kwargs):
+            events.append(("notice", kwargs.get("reply_markup") or {}))
+            if fail_notice:
+                raise TimeoutError("notice unavailable")
+            return {"ok": True}
+
+        def upload(**kwargs):
+            events.append(("upload", {}))
+            if upload_error:
+                raise TimeoutError("upload timed out")
+            if no_id:
+                return {}
+            return {"video_id": "vid1", "url": "https://example.test/v"}
+
+        def download(*args):
+            if no_file:
+                raise OSError("media unavailable")
+            return Path("video.mp4")
+
+        with tempfile.TemporaryDirectory() as root, \
+             patch.dict(os.environ, {"YOUTUBE_PRIVACY_STATUS": "unlisted", "TELEGRAM_BOT_TOKEN":"test",
+                                     "TELEGRAM_CHAT_ID":"1", "DEFAULT_UI_LANG":"en"}, clear=True), \
+             patch.object(pub, "_worker_request", side_effect=worker), \
+             patch.object(pub, "get_google_access_token", return_value="stub"), \
+             patch.object(pub, "download_file", side_effect=download), \
+             patch.object(pub, "_already_live_on_platform", return_value=duplicate), \
+             patch.object(pub, "upload_youtube_short", side_effect=upload), \
+             patch.object(pub, "upload_video_to_tiktok_inbox", return_value={
+                 "ok": True, "status": tt_status, "publish_id":"inbox123", "size_mb":1}), \
+             patch.object(pub, "send_alert", side_effect=notify), \
+             patch("core.tiktok_photos.deliver", return_value=(tt_status,"")), \
+             patch.object(pub, "send_tiktok_publish_kit", side_effect=lambda **kw: events.append(("kit",{}))), \
+             patch.object(sys, "argv", ["core.publish", "--job-id", "j", "--only", platform, "--slot-id", "slot1"]), \
+             patch("urllib.request.urlopen", side_effect=AssertionError("external network disabled")):
+            from contextlib import chdir
+            with chdir(root):
+                rc = pub.main()
+        return rc, events
+
+    def receipt(self, events):
+        rows = [v for k,v in events if k.endswith("/finalize-by-job")]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["slot_id"], "slot1")
+        return rows[0]
+
+    def test_publish_receipt_before_notification(self):
+        rc, events = self.run_publish(fail_notice=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.receipt(events)["external_id"], "vid1")
+        keys = [k for k,_ in events]
+        self.assertLess(keys.index("/api/calendar/slots/finalize-by-job"), keys.index("notice"))
+        self.assertEqual(keys.count("upload"), 1)
+        self.assertIn("/api/interruptions", keys)
+
+    def test_lost_receipt_keeps_external_id_and_raises_incident(self):
+        rc, events = self.run_publish(fail_receipt=True)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(sum(k == "upload" for k,_ in events),1)
+        self.assertEqual(dict(events)["/api/jobs/j/status"]["external_ids"]["youtube_video_id"], "vid1")
+        self.assertIn("/api/interruptions",dict(events))
+        self.assertNotIn("retry_",str(events))
+        self.assertNotEqual(dict(events)["/api/jobs/j/status"]["status"],"published")
+
+    def test_similar_title_is_not_a_receipt(self):
+        for platform in ["youtube","tiktok"]:
+            with self.subTest(platform=platform):
+                rc, events = self.run_publish(platform,duplicate="A sufficiently long sample title part 2")
+                self.assertEqual(rc,0)
+                self.assertNotIn("upload",dict(events))
+                self.assertEqual(self.receipt(events)["status"], "manual_required")
+                self.assertNotIn("retry_",str(events))
+
+    def test_network_timeout_does_not_offer_blind_retry(self):
+        rc, events = self.run_publish(upload_error=True)
+        self.assertNotEqual(rc,0)
+        self.assertEqual(self.receipt(events)["status"], "manual_required")
+        self.assertNotIn("retry_yt:",str(events))
+
+    def test_missing_id_cannot_confirm_publication(self):
+        rc, events = self.run_publish(no_id=True)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.receipt(events)["status"], "manual_required")
+        self.assertNotIn("cal_pub_now", str(events))
+
+    def test_replayed_receipt_with_same_id_is_successful(self):
+        rc, events = self.run_publish(replay=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.receipt(events)["status"], "published")
+        self.assertNotIn("/api/interruptions", dict(events))
+
+    def test_worker_publication_timeout_does_not_replay(self):
+        import os
+        import core.publish as pub
+        from unittest.mock import patch
+        for path in ["/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish"]:
+            with self.subTest(path=path), patch.dict(os.environ, {
+                "WORKER_URL": "https://example.test", "WORKER_API_SECRET": "test",
+            }), patch("urllib.request.urlopen", side_effect=TimeoutError()) as attempt, patch("time.sleep"):
+                with self.assertRaises(TimeoutError):
+                    pub._worker_request("POST", path, {})
+                self.assertEqual(attempt.call_count, 1)
+
+    def test_download_failure_is_retryable_without_upload(self):
+        rc, events = self.run_publish(no_file=True)
+        self.assertNotEqual(rc,0)
+        self.assertNotIn("upload",dict(events))
+        self.assertEqual(self.receipt(events)["status"], "failed")
+        self.assertIn("cal_pub_now:slot1", str(events))
+
+    def test_carousel_inbox_does_not_publish_or_duplicate(self):
+        for status, mode in [("SEND_TO_USER_INBOX","inbox"), ("PROCESSING_DOWNLOAD","processing"),
+                             ("FAILED","manual"), ("UNKNOWN","unconfirmed")]:
+            with self.subTest(status=status):
+                rc, events = self.run_publish("tiktok", photos=True, tt_status=status)
+                self.assertEqual(rc,0)
+                row = self.receipt(events)
+                self.assertEqual(row["status"],"manual_required")
+                self.assertEqual(row["receipt"]["mode"],mode)
+                self.assertEqual("kit" in dict(events),mode == "manual")
+                self.assertEqual("cal_done:slot1" in str(events),mode in ("manual","inbox"))
+
+    def test_tiktok_inbox_and_processing_survive_notification_failure(self):
+        for status, mode in [("SEND_TO_USER_INBOX","inbox"),("PROCESSING_UPLOAD","processing")]:
+            with self.subTest(status=status):
+                rc, events = self.run_publish("tiktok",fail_notice=True,tt_status=status)
+                self.assertEqual(rc,0)
+                row = self.receipt(events)
+                self.assertEqual(row["receipt"]["mode"],mode)
+                self.assertEqual(row["status"],"manual_required")
+                self.assertEqual(row["external_id"],"inbox123")
+                self.assertEqual(dict(events)["/api/jobs/j/status"]["status"], "scheduled")
+                self.assertNotIn("retry_tt:",str(events))
+                if mode == "processing":
+                    self.assertNotIn("cal_done:",str(events))
+                else:
+                    self.assertIn("cal_done:slot1",str(events))
+
+    def test_private_telegram_notification_uses_one_retry_budget(self):
+        from unittest.mock import patch
+        from urllib.error import URLError
+        import core.telegram_handoff as tg
+        with patch("urllib.request.urlopen", side_effect=URLError("offline")) as attempt, patch("time.sleep"):
+            with self.assertRaises(RuntimeError):
+                tg._post_with_retry("https://example.test/sendMessage", b"data", "text/plain", 5, "sendMessage")
+            self.assertEqual(attempt.call_count, 4)
+
+    def test_channel_send_never_replays_on_ambiguous_timeout(self):
+        from unittest.mock import patch
+        import core.telegram_handoff as tg
+        with patch("urllib.request.urlopen",side_effect=TimeoutError("timeout")) as attempt, patch("time.sleep"):
+            with self.assertRaises((TimeoutError,RuntimeError)):
+                tg._post_with_retry("https://example.test/sendVideo", b"data", "text/plain", 5, "channel sendVideo")
+            self.assertEqual(attempt.call_count,1)
+
+
+class BackupRecoveryTests(unittest.TestCase):
+    def snapshot(self, n=1):
+        from core import d1_backup as backup
+        def page(name, offset, size):
+            count = n if name == "settings" else 0
+            rows = [{"key": str(i), "value": "v", "updated_at": "2026-01-01"}
+                    for i in range(offset, min(count, offset + size))]
+            return {"ok": True, "version": "test", "tables": {name: rows},
+                    "table_counts": {name: count}, "total_rows": len(rows)}
+        return backup.collect(page)
+
+    def test_restore_multiple_pages_and_detect_duplicate_keys(self):
+        import sqlite3
+        from core import d1_backup as backup
+        payload = self.snapshot(2103)
+        self.assertEqual(backup.verify(payload)["rows"], 2103)
+        payload["tables"]["settings"][-1]["key"] = "1"
+        with self.assertRaises(sqlite3.IntegrityError):
+            backup.verify(payload)
+
+    def test_bad_pages_and_partial_snapshots_are_rejected(self):
+        from core import d1_backup as backup
+        for batch in [[], {"error": "missing"}]:
+            with self.assertRaises(ValueError):
+                backup.collect(lambda name, *args: {"ok": True, "version": "test", "total_rows": 0,
+                               "tables": {name: batch}, "table_counts": {name: 1}})
+        for key in ["jobs", "calendar_slots"]:
+            payload = self.snapshot()
+            del payload["tables"][key]
+            with self.assertRaises(ValueError):
+                backup.verify(payload)
+
+    def test_readback_failure_blocks_cleanup_and_success_message(self):
+        from unittest.mock import patch
+        import tempfile
+        from core import pipeline
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(pipeline.d1_backup, "collect", return_value=self.snapshot()), \
+             patch.object(pipeline, "get_google_access_token", return_value="test"), \
+             patch.object(pipeline, "upload_d1_backup", return_value={"id": "copy"}), \
+             patch.object(pipeline, "download_file", return_value=Path(__file__)), \
+             patch.object(pipeline, "run_drive_cleanup") as cleanup, \
+             patch.object(pipeline, "send_alert") as alert:
+            with self.assertRaisesRegex(RuntimeError, "read-back"):
+                pipeline._run_d1_backup(Path(root), cleanup_mode="apply")
+            cleanup.assert_not_called()
+            alert.assert_not_called()
+
+
+    def test_backup_dry_run_does_not_contact_live_services(self):
+        import tempfile
+        from unittest.mock import patch
+        from core import pipeline
+        with tempfile.TemporaryDirectory() as root, patch.object(pipeline, "_run_d1_backup") as run:
+            args = ["pipeline", "--mode", "d1_backup", "--topic", "weekly_d1_backup", "--output-dir", root, "--dry-run"]
+            with patch.object(sys, "argv", args):
+                self.assertEqual(pipeline.main(),0)
+            run.assert_not_called()
+
+class PhotoDraftTests(unittest.TestCase):
+    def test_photo_request_is_inbox_only(self):
+        import json
+        from unittest.mock import patch, MagicMock
+        from core import tiktok_photos as photos
+        urls=["https://example.org/b.jpg","https://example.org/a.jpg"]
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value=b'{"data":{"publish_id":"pid"}}'
+        with patch.object(photos.urllib.request,"build_opener",return_value=opener), \
+             patch.object(photos.time,"sleep"), patch.object(photos,"_tiktok_json_post",
+                 return_value={"data":{"status":"SEND_TO_USER_INBOX"}}):
+            self.assertEqual(photos.submit("mock",urls,"title","caption #test"),("SEND_TO_USER_INBOX","pid"))
+        req=opener.open.call_args.args[0]
+        payload=json.loads(req.data)
+        self.assertEqual(payload["post_mode"],"MEDIA_UPLOAD")
+        self.assertEqual(payload["media_type"],"PHOTO")
+        self.assertEqual(payload["source_info"]["photo_images"],urls)
+        self.assertEqual(payload["source_info"]["photo_cover_index"],0)
+        self.assertEqual(payload["post_info"]["description"],"caption #test")
+
+    def test_lost_response_never_retries_or_invites_duplicate(self):
+        from unittest.mock import patch, MagicMock
+        from core import tiktok_photos as photos
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value.status=200
+        opener.open.return_value.__enter__.return_value.headers.get_content_type.return_value="image/jpeg"
+        staged=[]
+        def stage(method,path,body):
+            if body["op"]=="claim":
+                return {"lease":"ok","origin":"https://example.org","caption":"test"}
+            staged.append(body["jpeg"])
+            return {"url":"https://example.org/tt-slides/"+body["jpeg"]}
+        with patch.object(photos,"_worker_get_tiktok_token",return_value=("token","")), \
+             patch.object(photos,"jpeg",side_effect=lambda path:path), \
+             patch.object(photos.urllib.request,"build_opener",return_value=opener), \
+             patch.object(photos,"submit",side_effect=TimeoutError) as submit:
+            args=(stage,lambda token,fid,dest:fid,"token","demo","j","slot",["z","a"],{})
+            self.assertEqual(photos.deliver(*args),("UNKNOWN",""))
+            self.assertEqual(staged,["z","a"])
+            opener.open.side_effect=TimeoutError
+            self.assertEqual(photos.deliver(*args),("FAILED",""))
+            submit.assert_called_once()
+            missing = photos.urllib.error.HTTPError("https://example.org",404, "", {}, None)
+            ok = opener.open.return_value
+            opener.open.side_effect = [missing,ok,ok]
+            submit.reset_mock()
+            submit.side_effect = None
+            submit.return_value = ("SEND_TO_USER_INBOX", "test")
+            with patch.object(photos.time,"sleep") as wait:
+                self.assertEqual(photos.deliver(*args),("SEND_TO_USER_INBOX","test"))
+                wait.assert_called_once_with(65)
+                submit.assert_called_once()
+            opener.open.side_effect = [missing,missing]
+            with patch.object(photos.time,"sleep") as wait:
+                self.assertEqual(photos.deliver(*args),("FAILED",""))
+                wait.assert_called_once_with(65)
+                submit.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

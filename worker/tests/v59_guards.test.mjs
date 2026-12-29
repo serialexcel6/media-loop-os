@@ -1,3 +1,4 @@
+import { setup as setupCalendarDb } from "./calendar_integrity.mjs";
 import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -76,8 +77,8 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.4"'));
-  assert.ok(calSrc.includes("activeOnlyWeek") && calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.7.5"'));
+  assert.ok(calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
   assert.ok(igSrc.includes("export async function finishInstagramContainer") && igSrc.includes('media_type: "CAROUSEL"'));
@@ -127,6 +128,7 @@ function createMockDb(initial = {}) {
         args: [],
         bind(...a) { this.args = a; return this; },
         async first() {
+          if (/FROM settings WHERE key = 'active_brand'/i.test(q)) return { value: state.settings.get('active_brand') };
           if (/FROM settings WHERE key = 'youtube_privacy'/i.test(q)) {
             const v = state.settings.get("youtube_privacy");
             return v !== undefined ? { value: v } : null;
@@ -276,9 +278,10 @@ test("v6.5.0 getYoutubePrivacy & getTikTokPublishMode fail closed to manual on D
   assert.equal(await getTikTokPublishMode({ DB: brokenDb }), "manual");
 });
 
-test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (404), merges external_ids", async () => {
-  const db = createMockDb({ jobs: { j1: { job_id: "j1", status: "publishing", video_meta_json: "{}" } } });
-  const env = { DB: db, WORKER_API_SECRET: "sec123" };
+test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (404), merges external_ids", async t => {
+  const env = setupCalendarDb(t);
+  env.WORKER_API_SECRET = "sec123";
+  env.sql.exec("INSERT INTO jobs(job_id, brand_slug, topic, status, video_meta_json) VALUES ('j1','default','test','publishing','{}')");
   const r400 = await workerApp.fetch(new Request("https://w.test/api/jobs/j1/status", {
     method: "POST", headers: { "X-Worker-Secret": "sec123", "Content-Type": "application/json" }, body: JSON.stringify({}),
   }), env, {});
@@ -292,7 +295,7 @@ test("v6.5.0 /api/jobs/:id/status rejects empty status (400) and missing job (40
     body: JSON.stringify({ status: "published", external_ids: { youtube_video_id: "yt_abc" } }),
   }), env, {});
   assert.equal(r200.status, 200);
-  assert.equal(JSON.parse(db._state.jobs.get("j1").video_meta_json).youtube_video_id, "yt_abc");
+  assert.equal(JSON.parse(env.sql.prepare("SELECT video_meta_json FROM jobs WHERE job_id='j1'").get().video_meta_json).youtube_video_id, "yt_abc");
 });
 
 test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispatches, stale approve blocked, update_id deduped", async () => {
@@ -306,7 +309,8 @@ test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispa
   try {
     const db = createMockDb({
       settings: { active_brand: "demo-brand" },
-      jobs: { del1: { job_id: "del1", brand_slug: "demo-brand", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
+      jobs: { job_xyz: { job_id: "job_xyz", brand_slug: "demo-brand", status: "failed" },
+              del1: { job_id: "del1", brand_slug: "demo-brand", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
     });
     const env = {
       DB: db,

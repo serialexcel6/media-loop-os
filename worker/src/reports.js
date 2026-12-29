@@ -1,4 +1,4 @@
-import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary } from "./calendar.js";
+import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, slotReceipt, statusIcon } from "./calendar.js";
 /**
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
@@ -60,7 +60,6 @@ export async function buildLimitsReport(env) {
   ).all();
 
   let todayJobs = 0;
-  let todayPub = 0;
   let todayTts = 0;
   let todayFluxScenes = 0;
 
@@ -71,25 +70,17 @@ export async function buildLimitsReport(env) {
       meta = row.video_meta_json ? JSON.parse(row.video_meta_json) : {};
     } catch (_) {}
     const tier = String(meta.tier || "t3").toLowerCase();
-    if (row.status === "published" && tier !== "t2") {
-      todayPub += 1;
-    }
     if (Number(meta.tts_calls || 0) > 0) {
       todayTts += Number(meta.tts_calls);
-    } else if (meta.duration && tier !== "t1" && tier !== "t2") {
+    } else if (meta.tts_calls == null && meta.duration && ["t3", "t4", "t5"].includes(tier)) {
       todayTts += 1;
     }
     if (Number(meta.flux_calls || 0) > 0) {
       todayFluxScenes += Number(meta.flux_calls);
-    } else if (tier !== "t5") {
+    } else if (meta.flux_calls == null && tier !== "t5") {
       todayFluxScenes += Number(meta.scene_count || 0);
     }
   }
-
-  // YouTube Data API v3 (Jun 2026): 100/day videos.insert & 100/day search.list separate buckets
-  const ytTotal = 100;
-  const ytLeft = Math.max(0, ytTotal - todayPub);
-  const ytPct = Math.round((ytLeft / ytTotal) * 100);
 
   const ttsTotal = 100;
   const ttsLeft = Math.max(0, ttsTotal - todayTts);
@@ -106,15 +97,19 @@ export async function buildLimitsReport(env) {
 
   // Live Threads / IG / TikTok / Gemini Search Grounding (Tier 1: 5,000 free/month)
   const activeBrand = await getActiveBrand(env);
-  let threadsToday = 0;
+  let published = { youtube: "—", threads: "—" };
   let monthSearchEst = 0;
   let ttConnected = false;
   let ttDaysLeft = null;
   try {
-    const thRow = await env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE platform = 'threads' AND status = 'published' AND date(updated_at) = date('now')`
+    // Calendar confirmations across the project, not provider quota balances.
+    const counts = await env.DB.prepare(
+      `SELECT COUNT(CASE WHEN platform = 'youtube' THEN 1 END) AS youtube,
+              COUNT(CASE WHEN platform = 'threads' THEN 1 END) AS threads
+       FROM calendar_slots WHERE status = 'published' AND platform IN ('youtube','threads')
+         AND datetime(updated_at) BETWEEN datetime('now','-24 hours') AND datetime('now')`
     ).first();
-    threadsToday = Number(thRow?.cnt || 0);
+    if (counts?.youtube != null && counts?.threads != null) published = counts;
   } catch {}
   try {
     const mpRow = await env.DB.prepare(
@@ -155,8 +150,6 @@ export async function buildLimitsReport(env) {
     ? t(uiLang, "rep_oauth_days", { warn: ttDaysLeft <= 7 ? "⚠️ " : "", d: ttDaysLeft })
     : t(uiLang, "rep_oauth_active");
 
-  const thTotal = 250;
-  const thLeft = Math.max(0, thTotal - threadsToday);
   const gsTotal = 5000;
   const gsLeft = Math.max(0, gsTotal - monthSearchEst);
   const gsPct = Math.round((gsLeft / gsTotal) * 100);
@@ -166,8 +159,8 @@ export async function buildLimitsReport(env) {
     t(uiLang, "rep_lim_title", { year: new Date().getUTCFullYear() }),
     "",
     t(uiLang, "rep_lim_facts"),
-    t(uiLang, "rep_lim_yt", { bar: makeBar(ytLeft, ytTotal), left: ytLeft, total: ytTotal }),
-    t(uiLang, "rep_lim_th", { bar: makeBar(thLeft, thTotal), left: thLeft, total: thTotal, note: thTokenNote }),
+    t(uiLang, "rep_lim_yt", { count: published.youtube }),
+    t(uiLang, "rep_lim_th", { count: published.threads, note: thTokenNote }),
     env.TAVILY_API_KEY
       ? t(uiLang, "rep_lim_tv_on", { bar: makeBar(tvUsage.left, tvUsage.limit), left: tvUsage.left, limit: tvUsage.limit, used: tvUsage.used })
       : t(uiLang, "rep_lim_tv_off"),
@@ -195,10 +188,6 @@ function _trimWord(str, maxLen = 52) {
 export async function buildMorningPage(env, trendScout = null) {
   const uiLang = await getUiLang(env);
   const activeBrand = await getActiveBrand(env);
-  const counts = await env.DB.prepare(
-    `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') GROUP BY status`
-  ).bind(activeBrand).all();
-
   const readyRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
@@ -206,17 +195,15 @@ export async function buildMorningPage(env, trendScout = null) {
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
 
-  const statusMap = {};
-  for (const r of counts?.results || []) statusMap[r.status] = Number(r.cnt || 0);
+  // A job can have many posts. Never substitute job counts for missing calendar data.
   const pubSlots24hRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'published' AND brand_slug = ?
+       AND datetime(COALESCE(CASE WHEN json_valid(publish_receipt_json) THEN
+         CASE WHEN json_extract(publish_receipt_json,'$.confirmed_status') = 'published'
+              THEN json_extract(publish_receipt_json,'$.recorded_at') END END, updated_at))
+           BETWEEN datetime('now','-24 hours') AND datetime('now')`
   ).bind(activeBrand).first().catch(() => null);
-  const pubJobs24hRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
-  ).bind(activeBrand).first().catch(() => null);
-  const pub24h = Number(pubSlots24hRow?.cnt || 0) > 0
-    ? Number(pubSlots24hRow.cnt)
-    : Math.max(Number(pubJobs24hRow?.cnt || 0), Number(statusMap.published || 0));
+  const pub24h = pubSlots24hRow?.cnt ?? "—";
 
   let analyticsLine = t(uiLang, "rep_mp_an_auto");
   try {
@@ -246,7 +233,7 @@ export async function buildMorningPage(env, trendScout = null) {
     const cal = await getCalendarDigestSummary(env, activeBrand);
     lines.push("", t(uiLang, "rep_mp_today_hdr"));
     if (cal.todaySlots.length > 0) {
-      for (const s of cal.todaySlots.slice(0, 6)) {
+      for (const s of cal.todaySlots.slice(0, 12)) {
         const dt = new Date(s.scheduled_utc);
         const hm = new Intl.DateTimeFormat("en-GB", {
           timeZone: "Europe/Kyiv",
@@ -255,11 +242,15 @@ export async function buildMorningPage(env, trendScout = null) {
           hour12: false,
         }).format(dt);
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
-        const f = FORMAT_LABELS[s.format] || s.format;
-        const st = s.status === "published" ? "✅" : s.status === "ready" ? "🟢" : s.status === "draft" ? "🟡" : "🔴";
-        const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : t(uiLang, "rep_mp_empty_slot");
+        const f = s.source === "yt_l1_crosspost" ? t(uiLang, "rep_mp_youtube_link")
+          : FORMAT_LABELS[s.format] || s.format;
+        const st = s.waitingForText ? "🔵" : statusIcon(s.status, slotReceipt(s));
+        const tPart = s.waitingForText ? " — " + t(uiLang, "cal_auto_text")
+          : s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}`
+          : s.status === "draft" ? " — " + t(uiLang, "cal_draft_lbl") : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);
       }
+      if (cal.todaySlots.length > 12) lines.push(t(uiLang, "rep_mp_more", { n: cal.todaySlots.length - 12 }));
     } else {
       lines.push(t(uiLang, "rep_mp_no_slots"));
     }
@@ -279,7 +270,7 @@ export async function buildMorningPage(env, trendScout = null) {
         }
       }
     }
-  } catch {}
+  } catch { lines.push(t(uiLang, "rep_mp_missing")); }
 
   // Block 2: Channel Pulse
   lines.push(

@@ -5,15 +5,12 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
-import time
 import urllib.error
 import urllib.request
 from core.http_retry import urlopen_with_retry
 from core.i18n import t
 import uuid
 from typing import Any
-
-RETRYABLE_HTTP = {500, 502, 503, 504}
 
 
 def _encode_multipart(
@@ -68,37 +65,21 @@ def _encode_multipart_multi(
 
 
 def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, label: str) -> dict[str, Any]:
-    backoffs = (2, 5, 10)
-    last_err: Exception | None = None
-
-    for attempt in range(len(backoffs) + 1):
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.4"},
-        )
-        try:
-            with urlopen_with_retry(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            last_err = RuntimeError(f"Telegram {label} HTTP {exc.code}: {err_body[:500]}")
-            if exc.code in RETRYABLE_HTTP and attempt < len(backoffs):
-                wait_s = backoffs[attempt]
-                print(f"[telegram] {label} HTTP {exc.code}, retrying in {wait_s}s...", flush=True)
-                time.sleep(wait_s)
-                continue
-            raise last_err from exc
-        except urllib.error.URLError as exc:
-            last_err = RuntimeError(f"Telegram {label} network error: {exc}")
-            if attempt < len(backoffs):
-                wait_s = backoffs[attempt]
-                print(f"[telegram] {label} network error, retrying in {wait_s}s...", flush=True)
-                time.sleep(wait_s)
-                continue
-            raise last_err from exc
-
-    raise last_err or RuntimeError(f"Telegram {label} failed")
+    # A lost channel response can mean the post is already public.
+    channel_post = label.startswith("channel ") or label == "sendMediaGroup"
+    # One retry budget for private notifications. Never replay a public upload.
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.4"},
+    )
+    try:
+        with urlopen_with_retry(req, timeout=timeout, max_attempts=1 if channel_post else 4) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Telegram {label} HTTP {exc.code}: {err_body[:500]}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Telegram {label} network error: {exc}") from exc
 
 
 def send_alert(
@@ -448,6 +429,7 @@ def send_preview_review_report(
     else:
         scope_tag = t("th_rev_full_vid") if review.get("full_media_reviewed") else t("th_rev_frames")
 
+    tier_label = {"t1":"T1.1", "t1_1":"T1.2", "t2":"T2.1", "t2_1":"T2.2"}.get(tier.lower(), tier.upper())
     d_sc = f" ({review['dima_score']}/10)" if review.get("dima_score") is not None else ""
     v_sc = f" ({review['vitya_score']}/10)" if review.get("vitya_score") is not None else ""
     i_sc = f" ({review['izyum_score']}/10)" if review.get("izyum_score") is not None else ""
@@ -455,7 +437,7 @@ def send_preview_review_report(
     lines = [
         t("th_rev_total", tag=indep_tag, scope=html.escape(scope_tag), score=html.escape(str(score))),
         f"📌 <b>{html.escape(str(title or job_id))}</b>",
-        f"<code>[{html.escape(brand_slug)} • {html.escape(tier.upper())} • Job: {html.escape(job_id)}]</code>",
+        f"<code>[{html.escape(brand_slug)} • {html.escape(tier_label)} • Job: {html.escape(job_id)}]</code>",
         "",
     ]
     if review.get("dima"):

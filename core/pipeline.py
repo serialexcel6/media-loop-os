@@ -16,6 +16,8 @@ import struct
 import sys
 import urllib.error
 import urllib.request
+import urllib.parse
+from core import d1_backup
 from core.http_retry import urlopen_with_retry
 from core.i18n import t
 from typing import Any
@@ -1132,32 +1134,35 @@ def _prepare_sound_design_assets(
 
 
 def _run_d1_backup(out_dir: Path, silent: bool = False, cleanup_mode: str = "skip") -> int:
-    """Exports full Cloudflare D1 snapshot from Worker /api/backup/export and uploads it to Drive _SYSTEM/archive/d1-backups/."""
-    worker_url = os.environ.get("WORKER_URL", "").strip().rstrip("/")
-    api_secret = os.environ.get("WORKER_API_SECRET", "").strip()
+    """Verify a redacted application export locally and after upload to Drive."""
+    import tempfile
+
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not (worker_url and api_secret):
-        print("[backup] WORKER_URL or WORKER_API_SECRET missing", flush=True)
-        return 1
-    req = urllib.request.Request(
-        f"{worker_url}/api/backup/export",
-        headers={"X-Worker-Secret": api_secret, "User-Agent": "MediaLoop-OS-Backup/5.9.1"},
-    )
-    with urlopen_with_retry(req, timeout=45) as resp:
-        raw = resp.read().decode("utf-8")
-    payload = json.loads(raw)
-    if not payload.get("ok"):
-        raise RuntimeError(f"D1 backup export failed: {raw[:200]}")
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def fetch(table, offset, limit):
+        query = urllib.parse.urlencode({"table": table, "offset": offset, "limit": limit})
+        return _worker_request("GET", f"/api/backup/export?{query}") or {}
+
+    payload = d1_backup.collect(fetch)
+    check = d1_backup.verify(payload)
+    total_rows = check["rows"]
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%S%fZ")
     out_path = out_dir / f"d1-backup-{stamp}.json"
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     g_token = get_google_access_token()
     if not g_token:
         raise RuntimeError("Missing Google OAuth token for D1 backup upload")
     uploaded = upload_d1_backup(g_token, out_path)
-    total_rows = int(payload.get("total_rows") or 0)
-    print(f"[backup] Uploaded {uploaded.get('name')} ({total_rows} rows) to Drive.", flush=True)
+    if not uploaded.get("id"):
+        raise RuntimeError("Drive did not acknowledge the backup")
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = download_file(g_token, uploaded["id"], Path(tmp) / "verify.json")
+        if copy.read_bytes() != out_path.read_bytes():
+            raise RuntimeError("Drive backup read-back mismatch")
+    print(f"[backup] Verified {total_rows} rows, {check['unmatched_slots']} unmatched slots.", flush=True)
+    if check["unmatched_slots"]:
+        raise RuntimeError("Calendar contains missing or mismatched job references. Cleanup blocked.")
 
     # Hygiene (v6.5.2): revoke stale public 'anyone' PNG permissions on archived/deleted jobs with no active calendar slots
     try:
@@ -1278,6 +1283,8 @@ def main() -> int:
     if mode == "sync_brands":
         return _run_sync_brands()
     if mode == "d1_backup":
+        if args.dry_run:
+            return 0
         t_low = str(args.topic or "").strip().lower()
         c_mode = "apply" if t_low in ("weekly_d1_backup", "d1_backup_cleanup_apply") else ("dry_run" if t_low == "d1_backup_cleanup_dry_run" else "skip")
         return _run_d1_backup(out_dir, silent=(t_low == "weekly_d1_backup"), cleanup_mode=c_mode)

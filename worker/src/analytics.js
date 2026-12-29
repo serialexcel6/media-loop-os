@@ -330,30 +330,24 @@ export async function upsertAnalytics(env, payload) {
 
   const aud = payload?.audience_profile;
   if (aud && typeof aud === "object" && Object.keys(aud).length > 0) {
-    let existingAud = {};
-    try {
-      const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
-        .bind(`audience_profile:${brandSlug}`)
-        .first();
-      if (row?.value) existingAud = safeParseJson(row.value, {});
-    } catch {}
-    const mergedAud = { ...existingAud, ...aud, updated_at: new Date().toISOString() };
+    // Merge in SQLite so simultaneous platform syncs cannot lose each other's fields.
+    const patch = Object.fromEntries(Object.entries(aud).filter(([, value]) => value != null));
     await env.DB.prepare(
-      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    )
-      .bind(`audience_profile:${brandSlug}`, JSON.stringify(mergedAud))
-      .run();
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = json_patch(settings.value, excluded.value),
+         updated_at = datetime('now')`
+    ).bind(`audience_profile:${brandSlug}`, JSON.stringify({ ...patch, updated_at: new Date().toISOString() })).run();
   }
 
   return { ok: true, brand_slug: brandSlug, upserted_videos: upsertedVideos, spikes };
 }
 
-export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform = "") {
+export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform = "", strict = false) {
   await ensureAnalyticsSchema(env);
   try {
     if (platform) {
       const res = await env.DB.prepare(
-        `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves,
+        `SELECT platform, video_id, tier, title, url, published_at, duration_sec, views, likes, comments, shares, saves,
                 avg_watch_sec, total_watch_sec, full_watch_rate, reach, retention_json, traffic_sources_json, source, updated_at
          FROM analytics_videos
          WHERE brand_slug = ? AND platform = ?
@@ -365,7 +359,7 @@ export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform
       return res?.results || [];
     }
     const res = await env.DB.prepare(
-      `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves,
+      `SELECT platform, video_id, tier, title, url, published_at, duration_sec, views, likes, comments, shares, saves,
               avg_watch_sec, total_watch_sec, full_watch_rate, reach, retention_json, traffic_sources_json, source, updated_at
        FROM analytics_videos
        WHERE brand_slug = ?
@@ -375,7 +369,8 @@ export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform
       .bind(brandSlug, limit)
       .all();
     return res?.results || [];
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return [];
   }
 }
@@ -452,61 +447,66 @@ export async function getWeeklyStrategy(env, brandSlug) {
   return null;
 }
 
+function isShortVideo(row) {
+  const tier = String(row.tier || "").trim().toLowerCase();
+  if (isLongFormL1(row) || ["t0", "t1", "t1_1", "t1_2", "t2", "t2_1", "t2_2"].includes(tier)) return false;
+  return ["youtube", "instagram", "tiktok"].includes(row.platform)
+    && (["t3", "t4", "t5"].includes(tier) || row.duration_sec > 0 || row.avg_watch_sec > 0);
+}
+
+// A script describes editorial intent, not a verified transcript of the upload.
+export async function withScriptOpenings(env, brandSlug, rows) {
+  if (!rows.length) return [];
+  const ids = rows.map(r => [r.platform, r.video_id]);
+  const links = await env.DB.prepare(
+    `WITH wanted AS (
+       SELECT json_extract(value,'$[0]') AS platform, json_extract(value,'$[1]') AS external_id
+       FROM json_each(?)
+     ), unique_posts AS (
+       SELECT s.platform, s.external_id, min(s.job_id) AS job_id FROM calendar_slots s
+       JOIN wanted w USING(platform,external_id)
+       WHERE s.brand_slug = ? AND s.status = 'published' AND s.external_id != ''
+       GROUP BY s.platform, s.external_id HAVING count(*) = 1
+     )
+     SELECT p.platform, p.external_id,
+       CASE WHEN json_valid(j.script_json) THEN substr(json_extract(j.script_json,'$.hook'),1,160) END AS hook
+     FROM unique_posts p JOIN jobs j ON j.job_id = p.job_id AND j.brand_slug = ?`
+  ).bind(JSON.stringify(ids), brandSlug, brandSlug).all().catch(() => ({ results: [] }));
+  const hooks = new Map(links.results.map(r => [r.platform + ":" + r.external_id, String(r.hook || "").trim()]));
+  return rows.map(r => ({ ...r, script_hook: hooks.get(r.platform + ":" + r.video_id) || null }));
+}
+
 async function getRecent14DayHooksBlock(env, brandSlug) {
   try {
-    let res = await env.DB.prepare(
-      `SELECT title, platform, views, likes, saves, full_watch_rate, published_at, updated_at
+    const recent = await env.DB.prepare(
+      `SELECT video_id, title, platform, tier, duration_sec, avg_watch_sec, url, views, likes, saves, full_watch_rate,
+              unixepoch(published_at) >= unixepoch('now', '-14 days') AS fortnight
        FROM analytics_videos
-       WHERE brand_slug = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-14 days')
-         AND LOWER(COALESCE(tier, '')) != 'l1'
-         AND NOT (LOWER(COALESCE(platform, '')) = 'youtube' AND (COALESCE(duration_sec, 0) > 180 OR LOWER(COALESCE(url, '')) LIKE '%/watch?v=%'))
-       ORDER BY views DESC LIMIT 30`
+       WHERE brand_slug = ? AND unixepoch(published_at) BETWEEN unixepoch('now', '-30 days') AND unixepoch('now')
+       ORDER BY views DESC, id DESC`
     ).bind(brandSlug).all();
-    let windowLabel = "14d";
-    let list = res?.results || [];
-    if (list.length < 4) {
-      res = await env.DB.prepare(
-        `SELECT title, platform, views, likes, saves, full_watch_rate, published_at, updated_at
-         FROM analytics_videos
-         WHERE brand_slug = ? AND COALESCE(published_at, updated_at) >= datetime('now', '-30 days')
-           AND LOWER(COALESCE(tier, '')) != 'l1'
-           AND NOT (LOWER(COALESCE(platform, '')) = 'youtube' AND (COALESCE(duration_sec, 0) > 180 OR LOWER(COALESCE(url, '')) LIKE '%/watch?v=%'))
-         ORDER BY views DESC LIMIT 30`
-      ).bind(brandSlug).all();
-      windowLabel = "30d";
-      list = res?.results || [];
-    }
+    const month = (recent.results || []).filter(isShortVideo);
+    const fortnight = month.filter(row => row.fortnight);
+    const list = fortnight.length >= 4 ? fortnight : month;
+    const windowLabel = fortnight.length >= 4 ? "14d" : "30d";
     if (list.length < 3) return "";
 
-    const hookMap = new Map();
-    try {
-      const jRows = await env.DB.prepare(
-        `SELECT topic, script_json FROM jobs WHERE brand_slug = ? AND script_json IS NOT NULL ORDER BY created_at DESC LIMIT 80`
-      ).bind(brandSlug).all();
-      for (const jr of jRows?.results || []) {
-        const sj = safeParseJson(jr.script_json, {});
-        const hook = String(sj?.hook || "").replace(/\s+/g, " ").trim();
-        const title = String(sj?.title || jr.topic || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 32);
-        if (hook && title) hookMap.set(title, hook);
-      }
-    } catch {}
+    const selected = await withScriptOpenings(env, brandSlug,
+      list.length >= 6 ? [...list.slice(0, 3), ...list.slice(-3)] : list.slice(0, 3));
+    const resolveHook = row => row.script_hook
+      ? "Script opening: " + row.script_hook.replace(/\s+/g, " ").slice(0, 110)
+      : "Title only, opening unknown: " + String(row.title || "").slice(0, 110);
 
-    const resolveHook = (row) => {
-      const norm = String(row.title || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 32);
-      const matched = norm ? hookMap.get(norm) : "";
-      return (matched || String(row.title || "")).replace(/\s+/g, " ").trim().slice(0, 110);
-    };
-
-    const top3 = list.slice(0, 3);
+    const top3 = selected.slice(0, 3);
     const out = [
-      `14-DAY HOOK PERFORMANCE (${windowLabel} SELF-LEARNING — scale winning openings, kill weak clichés):`,
-      "TOP-3 WINNING HOOKS (model this exact tension/paradox structure):",
+      `SHORT VIDEO OPENINGS (${windowLabel}, sorted by views; compare within platform and allow for post age):`,
+      "Most viewed examples. Views alone do not establish retention.",
       ...top3.map((r, i) => `${i + 1}. "${resolveHook(r)}" (${r.platform}, ${r.views} views${formatDeepMetricsTag(r)})`),
     ];
     if (list.length >= 6) {
-      const worst3 = list.slice(-3).reverse();
+      const worst3 = selected.slice(-3).reverse();
       out.push(
-        "BOTTOM-3 WEAKEST HOOKS (NEVER repeat these flat openings/angles):",
+        "Less viewed examples. Do not infer the cause from views alone.",
         ...worst3.map((r, i) => `${i + 1}. "${resolveHook(r)}" (${r.platform}, ${r.views} views)`)
       );
     }
@@ -523,8 +523,7 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
   }
 
   const l1Rows = rows.filter((r) => isLongFormL1(r));
-  const shortRows = rows.filter((r) => !isLongFormL1(r));
-  const perfRows = shortRows.length ? shortRows : rows;
+  const perfRows = rows.filter(isShortVideo);
   const top6 = perfRows.slice(0, 6);
   const recentTitles = rows.map((r) => `- [${r.platform}] ${String(r.title || "").trim()}`).slice(0, 18);
   const topLines = top6.map((r, i) => {
@@ -538,7 +537,7 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
 
   const blocks = [
     "LIVE CHANNEL ANALYTICS (Double down on high-retention, high-save hook structures & pacing; DO NOT repeat already-published titles):",
-    "Top Performers:",
+    ...(top6.length ? ["Short video examples by views:"] : ["No short videos in this sample."]),
     ...topLines,
   ];
 
@@ -548,17 +547,6 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
       ...l1Rows.slice(0, 4).map(
         (r) =>
           `- "${String(r.title || "").slice(0, 80)}" (youtube/L1, ${Number(r.duration_sec || 0)}s) — ${r.views} views, ${r.likes} likes${formatDeepMetricsTag(r)}`
-      )
-    );
-  }
-
-  if (perfRows.length >= 8) {
-    const bottom3 = perfRows.slice(-3);
-    blocks.push(
-      "Lower Performers (avoid similar weak hooks / drop-off patterns):",
-      ...bottom3.map(
-        (r) =>
-          `- "${String(r.title || "").slice(0, 80)}" (${r.platform}) — ${r.views} views${formatDeepMetricsTag(r)}`
       )
     );
   }
