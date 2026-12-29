@@ -97,7 +97,7 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{worker_url}{path}", data=data, method=method, headers=headers)
     try:
-        with urlopen_with_retry(req, timeout=30) as resp:
+        with urlopen_with_retry(req, timeout=30, max_attempts=4 if method == "GET" else 1) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -172,8 +172,35 @@ def _register_job_in_worker(
             "video_meta": video_meta,
         },
     )
-    if res:
-        print(f"[pipeline] Synced job {job_id} ({status}) to Worker D1: {res}", flush=True)
+    if not (isinstance(res, dict) and res.get("ok") is True and res.get("job_id") == job_id):
+        # A missing response is ambiguous. Check the existing record once without
+        # replaying a write that might roll back a later approval.
+        row = _worker_request("GET", f"/api/jobs/{job_id}")
+        meta = {k: v for k, v in video_meta.items() if k != "preview_thumb_b64"}
+        try:
+            confirmed = (isinstance(row, dict) and row.get("job_id") == job_id
+                         and row.get("brand_slug") == brand_slug and row.get("status") == status
+                         and telegram_message_id is not None
+                         and row.get("telegram_message_id") == telegram_message_id
+                         and json.loads(row.get("script_json") or "null") == script
+                         and json.loads(row.get("video_meta_json") or "null") == meta)
+        except (TypeError, ValueError):
+            confirmed = False
+        if not confirmed:
+            raise RuntimeError(f"Registration unconfirmed for {job_id}. Check D1 before retrying.")
+    print(f"[pipeline] Confirmed job {job_id} ({status}) in D1", flush=True)
+
+
+def _save_preview_review(existing: dict, review: dict) -> None:
+    job_id = existing["job_id"]
+    result = _worker_request("POST", f"/api/jobs/{job_id}/preview-review", {
+        "brand_slug": existing["brand_slug"],
+        "expected_script": existing.get("script_json"),
+        "expected_meta": existing.get("video_meta_json"),
+        "review": review,
+    })
+    if not (isinstance(result, dict) and result.get("ok") is True and result.get("job_id") == job_id):
+        raise RuntimeError(f"Review not confirmed for {job_id}. Check the current preview.")
 
 
 def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
@@ -239,9 +266,10 @@ def _run_sync_brands() -> int:
             send_alert(tg_token, tg_chat, t("pipe_no_passports"))
         return 0
     res = _worker_request("POST", "/api/brands/sync", {"brands": brands})
+    confirmed = isinstance(res, dict) and res.get("ok") is True and res.get("synced") == len(brands)
     names = ", ".join(f"{b['display_name']} ({b['slug']})" for b in brands)
     if tg_token and tg_chat:
-        if res and res.get("ok"):
+        if confirmed:
             send_alert(
                 tg_token,
                 tg_chat,
@@ -249,7 +277,10 @@ def _run_sync_brands() -> int:
             )
         else:
             send_alert(tg_token, tg_chat, t("pipe_sync_fail"))
-    print(f"[pipeline] Synced {len(brands)} brands to D1: {names}", flush=True)
+    if not confirmed:
+        print("[pipeline] Brand sync incomplete", flush=True)
+        return 1
+    print(f"[pipeline] Synced {len(brands)} brands to D1", flush=True)
     return 0
 
 
@@ -950,7 +981,6 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
 
     brand_slug = str(existing.get("brand_slug") or "default")
     topic = str(existing.get("topic") or "")
-    voice_name = str(existing.get("voice") or "Algenib")
     script = json.loads(existing.get("script_json") or "{}")
     video_meta = json.loads(existing.get("video_meta_json") or "{}")
     tier = str(video_meta.get("tier") or "t4").lower()
@@ -1023,17 +1053,7 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
         send_alert(tg_token, tg_chat, t("pipe_review_fail", job_id=job_id))
         return 1
 
-    video_meta["preview_review"] = rev
-    _register_job_in_worker(
-        job_id=job_id,
-        brand_slug=brand_slug,
-        topic=topic,
-        voice=voice_name,
-        script=script,
-        video_meta=video_meta,
-        telegram_message_id=existing.get("telegram_message_id"),
-        status=str(existing.get("status") or "pending_approval"),
-    )
+    _save_preview_review(existing, rev)
     send_preview_review_report(
         bot_token=tg_token,
         chat_id=tg_chat,

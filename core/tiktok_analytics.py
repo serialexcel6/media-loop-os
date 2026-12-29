@@ -569,7 +569,8 @@ def ingest_drive_analytics_inbox(
     tree = ensure_project_tree(access_token, brand_slug)
     inbox_id = tree["analytics_inbox"]
     processed_id = tree["analytics_processed"]
-    files = list_files_in_folder(access_token, inbox_id)
+    files = [f for f in list_files_in_folder(access_token, inbox_id)
+             if Path(str(f.get("name", ""))).suffix.lower() in (*ZIP_EXTS, *CSV_EXTS)]
     if not files:
         return {
             "processed_files": 0,
@@ -582,13 +583,15 @@ def ingest_drive_analytics_inbox(
 
     files.sort(key=lambda f: (str(f.get("name", "")).lower(), str(f.get("createdTime", ""))))
     batch = files[:max_files]
-    remaining = max(0, len(files) - len(batch))
 
     existing_resp = _worker_request(
         "GET",
         f"/api/analytics/videos?brand={urllib.parse.quote(brand_slug)}&platform=tiktok&limit=200",
     ) or {}
-    existing_videos: list[dict[str, Any]] = list(existing_resp.get("videos") or [])
+    if (existing_resp.get("ok") is not True or existing_resp.get("brand_slug") != brand_slug
+            or not isinstance(existing_resp.get("videos"), list)):
+        raise RuntimeError("TikTok reference data unavailable")
+    existing_videos: list[dict[str, Any]] = existing_resp["videos"]
 
     merged_by_id: dict[str, dict[str, Any]] = {}
     audience_profile: dict[str, Any] = {}
@@ -609,25 +612,19 @@ def ingest_drive_analytics_inbox(
             try:
                 download_file(access_token, fid, local_path)
                 if ext in ZIP_EXTS:
-                    z_vids, z_aud, z_csvs = parse_tiktok_zip(local_path, existing_videos)
-                    csv_tables += z_csvs
-                    for v in z_vids:
-                        vid = v["video_id"]
-                        merged_by_id[vid] = _merge_video_record(merged_by_id[vid], v) if vid in merged_by_id else v
-                    for k, v in z_aud.items():
-                        if v:
-                            audience_profile[k] = v
-                elif ext in CSV_EXTS:
+                    rows, profile, count = parse_tiktok_zip(local_path, existing_videos)
+                    csv_tables += count
+                else:
                     raw_text = _fix_mojibake(local_path.read_text(encoding="utf-8-sig", errors="replace"))
-                    c_vids, c_aud = parse_tiktok_csv_text(raw_text, existing_videos, filename_hint=fname)
+                    rows, profile = parse_tiktok_csv_text(raw_text, existing_videos, filename_hint=fname)
                     csv_tables += 1
-                    for v in c_vids:
-                        vid = v["video_id"]
-                        merged_by_id[vid] = _merge_video_record(merged_by_id[vid], v) if vid in merged_by_id else v
-                    for k, v in c_aud.items():
-                        if v:
-                            audience_profile[k] = v
-
+                profile = {k: v for k, v in profile.items() if v}
+                if not rows and not profile:
+                    raise ValueError("No recognized analytics records")
+                for v in rows:
+                    vid = v["video_id"]
+                    merged_by_id[vid] = _merge_video_record(merged_by_id[vid], v) if vid in merged_by_id else v
+                audience_profile.update(profile)
                 parsed_files.append((fid, fname))
             except Exception as exc:
                 error_count += 1
@@ -666,8 +663,10 @@ def ingest_drive_analytics_inbox(
                 move_file_to_folder(access_token, fid, inbox_id, processed_id)
                 processed_count += 1
             except Exception as move_exc:
+                error_count += 1
                 print(f"[tiktok:inbox] Move to processed/ skipped for {fname}: {move_exc}", flush=True)
 
+    remaining = len(files) - processed_count
     print(
         f"[tiktok:inbox] Processed {processed_count} files ({csv_tables} CSVs, {error_count} errors, {remaining} remaining) "
         f"-> {upserted} videos upserted, audience_keys={list(audience_profile.keys())}",

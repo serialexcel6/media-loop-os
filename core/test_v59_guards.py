@@ -983,5 +983,96 @@ class AnalyticsIntegrityTests(unittest.TestCase):
             self.assertNotIn("✅",message)
 
 
+
+class ProjectIntegrityTests(unittest.TestCase):
+    def test_uncertain_registration_reads_once_without_replaying(self):
+        from core import pipeline as p
+        from unittest.mock import patch
+        row = dict(job_id="j", brand_slug="b", telegram_message_id=17, status="pending_approval",
+                   script_json='{}', video_meta_json='{"tier":"t1"}')
+        def register():
+            p._register_job_in_worker("j","b","title","voice",{},{"tier":"t1","preview_thumb_b64":"x"},17)
+        with patch.object(p,"_worker_request",side_effect=[None,row]) as req:
+            register()
+            self.assertEqual([c.args[0] for c in req.call_args_list],["POST","GET"])
+        for stale in [None,dict(row,telegram_message_id=12),dict(row,video_meta_json='{}'),dict(row,brand_slug="other")]:
+            with patch.object(p,"_worker_request",side_effect=[{"ok":False},stale]), self.assertRaises(RuntimeError):
+                register()
+
+    def test_job_writes_do_not_repeat_on_timeout(self):
+        from core import pipeline as p
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ,{"WORKER_URL":"https://worker.test","WORKER_API_SECRET":"local"}), \
+             patch.object(p,"urlopen_with_retry",side_effect=TimeoutError) as req:
+            self.assertIsNone(p._worker_request("POST","/api/jobs/register",{}))
+            self.assertEqual(req.call_args.kwargs["max_attempts"],1)
+
+    def test_review_failure_does_not_fall_back_to_registration(self):
+        from core import pipeline as p
+        from unittest.mock import patch
+        with patch.object(p,"_worker_request",return_value=None) as req:
+            with self.assertRaises(RuntimeError):
+                p._save_preview_review({"job_id":"j","brand_slug":"b"},{"score":5})
+            self.assertEqual(req.call_count,1)
+            self.assertEqual(req.call_args.args[1],"/api/jobs/j/preview-review")
+
+    def test_incomplete_brand_sync_is_not_success(self):
+        from core import pipeline as p
+        from unittest.mock import patch
+        with patch.object(p,"get_google_access_token",return_value="local"), \
+             patch.object(p,"sync_brands_from_drive",return_value=[{"slug":"test","display_name":"Test"}]), \
+             patch.object(p,"_worker_request",return_value={"ok":True,"synced":0}), \
+             patch.object(p,"send_alert"):
+            self.assertEqual(p._run_sync_brands(),1)
+
+    def test_drive_lists_every_page_or_fails_explicitly(self):
+        from core import gdrive as d
+        from unittest.mock import patch
+        for listing in [d.list_files_in_folder,d.list_subfolders_in_folder]:
+            pages = [{"files":[{"id":str(n)}],"nextPageToken":str(n+1)} for n in range(20)]
+            with patch.object(d,"_drive_json",side_effect=pages+[{"files":[{"id":"last"}]}]):
+                self.assertEqual(listing("test","parent")[-1]["id"],"last")
+            for invalid in [[{"files":[],"nextPageToken":"x"}]*2,[{"files":[],"incompleteSearch":True}]]:
+                with patch.object(d,"_drive_json",side_effect=invalid), self.assertRaises(RuntimeError):
+                    listing("test","parent")
+
+    def test_tiktok_inbox_retains_unrecognized_and_unmoved_files(self):
+        from core import tiktok_analytics as tt
+        from unittest.mock import patch
+        files = [{"name":"a.txt","id":"ignored"},{"name":"b.csv","id":"bad"},{"name":"c.csv","id":"good"}]
+        for fail in [False, True]:
+            with patch.object(tt,"ensure_project_tree",return_value={"analytics_inbox":"i","analytics_processed":"p"}), \
+                 patch.object(tt,"list_files_in_folder",return_value=files), \
+                 patch.object(tt,"download_file",side_effect=lambda token,fid,path:path.write_text("data")), \
+                 patch.object(tt,"parse_tiktok_csv_text",side_effect=[([],{}),([] ,{"peak_hours":[9]})]), \
+                 patch.object(tt,"_worker_request",side_effect=[{"ok":True,"brand_slug":"b","videos":[]},{"ok":True}]), \
+                 patch.object(tt,"move_file_to_folder",side_effect=OSError if fail else None) as move:
+                result=tt.ingest_drive_analytics_inbox("local","b",max_files=2)
+                move.assert_called_once_with("local","good","i","p")
+                self.assertEqual(result["processed_files"],int(not fail))
+                self.assertEqual(result["remaining_files"],1+int(fail))
+                self.assertEqual(result["errors"],1+int(fail))
+
+    def test_partial_feed_never_overwrites_complete_drive_summary(self):
+        from core import analytics as a
+        from unittest.mock import patch
+        import os
+        row = {"views":1,"comments":0,"likes":0}
+        for connected in [True,False]:
+            with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN":"test","TELEGRAM_CHAT_ID":"1"}, clear=True), \
+                 patch.object(a,"get_google_access_token",return_value="local"), \
+                 patch.object(a,"fetch_youtube_channel_videos",return_value=({"title":"demo"},[row])), \
+                 patch.object(a,"fetch_youtube_deep_analytics",return_value={}), \
+                 patch.object(a,"_push_analytics_to_worker",return_value={"ok":True,"upserted_videos":1}), \
+                 patch.object(a,"sync_tiktok_display_api",return_value={"connected":connected,"videos":[row]}), \
+                 patch.object(a,"ingest_drive_analytics_inbox",return_value={"processed_files":0}), \
+                 patch.object(a,"save_analytics_to_project_drive",side_effect=OSError) as save, \
+                 patch.object(a,"send_alert") as alert:
+                self.assertEqual(a.run_sync_analytics("demo"),0)
+                self.assertEqual(save.call_count,int(connected))
+                self.assertIn("Drive",alert.call_args.args[2])
+
+
 if __name__ == "__main__":
     unittest.main()

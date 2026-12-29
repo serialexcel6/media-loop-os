@@ -687,3 +687,53 @@ test('sparse, unverified, ambiguous and other-brand history cannot supply a seco
     VALUES ('duplicate','default','x','text','published',datetime('now'),'x-text-16-2-template')`);
   assert.deepEqual((await computeOptimalPublishTimes(env,brand)).comparisons,[]);
 });
+
+test('preview review updates only the review, never a later status or another revision', async t => {
+  const {default: app} = await import('../src/index.js');
+  const env = setup(t);
+  env.WORKER_API_SECRET = 'local';
+  addJob(env);
+  const row = () => env.sql.prepare("SELECT * FROM jobs WHERE job_id='j'").get();
+  const body = {brand_slug:brand,expected_script:null,expected_meta:row().video_meta_json,review:{score:8}};
+  const post = (patch={}, secret='local') => app.fetch(new Request('https://worker.test/api/jobs/j/preview-review',{
+    method:'POST',headers:{'X-Worker-Secret':secret,'Content-Type':'application/json'},
+    body:JSON.stringify({...body,...patch}),
+  }),env,{});
+  env.sql.exec("UPDATE jobs SET status='published',telegram_message_id=99 WHERE job_id='j'");
+  assert.equal((await post({},'wrong')).status,403);
+  assert.equal((await post({brand_slug:'other'})).status,409);
+  assert.equal((await post({expected_script:'stale'})).status,409);
+  assert.equal((await post()).status,200);
+  assert.equal(row().status,'published');
+  assert.equal(row().telegram_message_id,99);
+  assert.deepEqual(JSON.parse(row().video_meta_json),{tier:'t3',scheduled_utc:later,preview_review:{score:8}});
+  assert.equal((await post({review:{score:1}})).status,409);
+  assert.equal(JSON.parse(row().video_meta_json).preview_review.score,8);
+});
+
+test('concurrent audience updates retain both networks and isolate brands', async t => {
+  const {upsertAnalytics} = await import('../src/analytics.js');
+  const env = setup(t);
+  const send = audience_profile => upsertAnalytics(env,{brand_slug:brand,audience_profile});
+  await Promise.all([send({youtube_audience:{age:10}}),send({peak_hours:[17]})]);
+  const read = () => JSON.parse(env.sql.prepare("SELECT value FROM settings WHERE key='audience_profile:default'").get().value);
+  await upsertAnalytics(env,{brand_slug:'other',audience_profile:{peak_hours:[10]}});
+  assert.deepEqual(read().peak_hours,[17]);
+  assert.equal(read().youtube_audience.age,10);
+  env.sql.exec("UPDATE settings SET value='invalid' WHERE key='audience_profile:default'");
+  await assert.rejects(send({peak_hours:[1]}));
+});
+
+test('unavailable analytics cannot masquerade as an empty channel during import',async t=>{
+  const {default:app}=await import('../src/index.js');
+  const env=setup(t);
+  env.WORKER_API_SECRET='local';
+  const get=()=>app.fetch(new Request('https://worker.test/api/analytics/videos?platform=tiktok',{
+    headers:{'X-Worker-Secret':'local'}
+  }),env,{});
+  assert.deepEqual((await (await get()).json()).videos,[]);
+  env.sql.exec('DROP TABLE analytics_videos');
+  const res=await get();
+  assert.equal(res.status,503);
+  assert.equal((await res.json()).ok,false);
+});

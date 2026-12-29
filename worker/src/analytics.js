@@ -330,25 +330,19 @@ export async function upsertAnalytics(env, payload) {
 
   const aud = payload?.audience_profile;
   if (aud && typeof aud === "object" && Object.keys(aud).length > 0) {
-    let existingAud = {};
-    try {
-      const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
-        .bind(`audience_profile:${brandSlug}`)
-        .first();
-      if (row?.value) existingAud = safeParseJson(row.value, {});
-    } catch {}
-    const mergedAud = { ...existingAud, ...aud, updated_at: new Date().toISOString() };
+    // Merge in SQLite so simultaneous platform syncs cannot lose each other's fields.
+    const patch = Object.fromEntries(Object.entries(aud).filter(([, value]) => value != null));
     await env.DB.prepare(
-      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    )
-      .bind(`audience_profile:${brandSlug}`, JSON.stringify(mergedAud))
-      .run();
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = json_patch(settings.value, excluded.value),
+         updated_at = datetime('now')`
+    ).bind(`audience_profile:${brandSlug}`, JSON.stringify({ ...patch, updated_at: new Date().toISOString() })).run();
   }
 
   return { ok: true, brand_slug: brandSlug, upserted_videos: upsertedVideos, spikes };
 }
 
-export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform = "") {
+export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform = "", strict = false) {
   await ensureAnalyticsSchema(env);
   try {
     if (platform) {
@@ -375,7 +369,8 @@ export async function getTopAnalyticsVideos(env, brandSlug, limit = 15, platform
       .bind(brandSlug, limit)
       .all();
     return res?.results || [];
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return [];
   }
 }

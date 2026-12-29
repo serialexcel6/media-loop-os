@@ -1169,8 +1169,12 @@ export default {
       const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
       const platform = url.searchParams.get("platform") || "";
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 120));
-      const videos = await getTopAnalyticsVideos(env, brand, limit, platform);
-      return Response.json({ ok: true, brand_slug: brand, videos });
+      try {
+        const videos = await getTopAnalyticsVideos(env, brand, limit, platform, true);
+        return Response.json({ ok: true, brand_slug: brand, videos });
+      } catch {
+        return Response.json({ ok: false, error: "Analytics unavailable" }, { status: 503 });
+      }
     }
 
     if (request.method === "GET" && url.pathname === "/api/competitors") {
@@ -1248,6 +1252,26 @@ export default {
         )
         .run();
       return Response.json({ ok: true, job_id: body.job_id });
+    }
+
+    const reviewMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/preview-review$/);
+    if (reviewMatch && request.method === "POST") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => null);
+      if (!body?.brand_slug || body.review?.score == null ||
+          !Object.hasOwn(body, "expected_script") || !Object.hasOwn(body, "expected_meta")) {
+        return Response.json({ ok: false }, { status: 400 });
+      }
+      // Never replay the job snapshot after an asynchronous review.
+      const saved = await env.DB.prepare(
+        `UPDATE jobs SET video_meta_json = json_set(COALESCE(NULLIF(video_meta_json, ''), '{}'),
+           '$.preview_review', json(?)), updated_at = datetime('now')
+         WHERE job_id = ? AND brand_slug = ? AND script_json IS ? AND video_meta_json IS ?
+           AND status NOT IN ('archived','deleted')`
+      ).bind(JSON.stringify(body.review), reviewMatch[1], body.brand_slug,
+             body.expected_script, body.expected_meta).run();
+      if (saved.meta?.changes !== 1) return Response.json({ ok: false }, { status: 409 });
+      return Response.json({ ok: true, job_id: reviewMatch[1] });
     }
 
     const jobMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)$/);

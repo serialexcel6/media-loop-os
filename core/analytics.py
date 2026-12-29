@@ -508,10 +508,11 @@ def save_analytics_to_project_drive(
         md_path.write_text(md_text, encoding="utf-8")
         j_info = upsert_file_in_folder(access_token, json_path, folder_id, json_path.name, "application/json")
         m_info = upsert_file_in_folder(access_token, md_path, folder_id, md_path.name, "text/markdown")
-        try:
-            upsert_file_in_folder(access_token, md_path, folder_id, "LIVE_Analytics.md", "text/markdown")
-        except Exception as live_exc:
-            print(f"[analytics] LIVE_Analytics.md upsert warning: {live_exc}", flush=True)
+        if not (j_info.get("id") and m_info.get("id")):
+            raise RuntimeError("Drive snapshot incomplete")
+        live = upsert_file_in_folder(access_token, md_path, folder_id, "LIVE_Analytics.md", "text/markdown")
+        if not live.get("id"):
+            raise RuntimeError("Drive live summary unconfirmed")
     return {"json_url": j_info.get("webViewLink", ""), "md_url": m_info.get("webViewLink", "")}
 
 
@@ -629,8 +630,11 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         combined_aud["youtube_audience"] = yt_deep["yt_audience"]
 
     # 4. Save portable snapshot to Drive 06-ANALYTICS/
+    tt_saved = bool(tt_res.get("connected") and not tt_res.get("error"))
     all_videos = yt_videos + list(tt_res.get("videos") or [])
-    if g_token and all_videos:
+    # Keep the last complete report when one feed is missing or unconfirmed.
+    snapshot_saved = False
+    if g_token and yt_saved and tt_saved and yt_videos and tt_res.get("videos"):
         try:
             combined_daily = {
                 "platform": "all",
@@ -650,6 +654,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
                 tt_profile=tt_res.get("profile"),
                 audience_profile=combined_aud or None,
             )
+            snapshot_saved = True
         except Exception as exc:
             print(f"[analytics] Drive 06-ANALYTICS save warning (continuing): {exc}", flush=True)
 
@@ -662,14 +667,13 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         )
         send_alert(tg_token, tg_chat, t("an_spike_title", brand=brand_slug, lines=spike_lines))
 
-    tt_saved = bool(tt_res.get("connected") and not tt_res.get("error"))
     saved_any = yt_saved or tt_saved or bool(inbox_res.get("processed_files"))
     issues = []
     if not yt_saved:
         issues.append("YouTube")
     if not tt_saved:
         issues.append("TikTok")
-    if inbox_res.get("errors"):
+    if inbox_res.get("errors") or not snapshot_saved:
         issues.append("Drive")
     if issues:
         print("[analytics] Unconfirmed sources: " + ", ".join(issues), flush=True)
