@@ -737,3 +737,63 @@ test('unavailable analytics cannot masquerade as an empty channel during import'
   assert.equal(res.status,503);
   assert.equal((await res.json()).ok,false);
 });
+
+async function simulateThreads(t, evening, reply, published = true) {
+  const {runCalendarReminders} = await import('../src/calendar.js');
+  const env=setup(t);
+  env.GEMINI_API_KEY='mock';
+  const at=evening?'2026-12-29T18:30:00Z':'2026-12-29T09:30:00Z';
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(at)-15*60000});
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto');
+    INSERT INTO brands(slug,display_name,language) VALUES ('default','Test','uk');`);
+  const put=env.sql.prepare(`INSERT INTO calendar_slots
+    (slot_id,brand_slug,platform,format,scheduled_utc,status,title)
+    VALUES (?,'default','instagram','reels',?,?,?)`);
+  put.run('y','2026-12-28T17:30:00Z','published','YesterdayScene');
+  put.run('d','2026-12-29T17:30:00Z',published?'published':'dispatched','TodayScene');
+  put.run('draft','2026-12-29T18:00:00Z','ready','UnconfirmedScene');
+  env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc)
+    VALUES ('th','default','threads','text',?)`).run(new Date(at).toISOString());
+  const prompts=[];
+  fetch.mock.mockImplementation(async (url,init)=>{
+    const req=JSON.parse(init.body);
+    if (!req.contents) return Response.json({ok:true});
+    prompts.push(req.contents[0].parts[0].text);
+    return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(reply)}]}}]});
+  });
+  await runCalendarReminders(env);
+  assert.equal(prompts.length,1);
+  assert.doesNotMatch(prompts[0],/UnconfirmedScene|lead content strategist|80-240/);
+  return {prompt:prompts[0],item:slot(env,'th')};
+}
+
+test('Kyiv morning continues yesterday and accepts a short observation without a question',async t=>{
+  const body='Дивно, як легко погодитись, коли вже набридло сперечатись.';
+  const {prompt,item}=await simulateThreads(t,false,{body_text:body});
+  assert.match(prompt,/Morning:.*optional/);
+  assert.match(prompt,/YesterdayScene/);
+  assert.doesNotMatch(prompt,/TodayScene/);
+  assert.equal(item.body_text,body);
+  assert.equal(item.status,'ready');
+});
+
+test('Kyiv evening uses today and selects the conversational option in one request',async t=>{
+  const body='Ти б сказав другу, що тобі не подобається його дівчина?';
+  const {prompt,item}=await simulateThreads(t,true,{body_text:'Це класичний мікроудар.',alternative:body});
+  assert.match(prompt,/Evening:/);
+  assert.match(prompt,/TodayScene/);
+  assert.doesNotMatch(prompt,/YesterdayScene/);
+  assert.equal(item.body_text,body);
+});
+
+test('an unconfirmed Instagram post leaves Threads independent',async t=>{
+  const {prompt,item}=await simulateThreads(t,true,{body_text:'Хто теж пише відповідь у голові й забуває її надіслати?'},false);
+  assert.doesNotMatch(prompt,/YesterdayScene|TodayScene/);
+  assert.equal(item.status,'ready');
+});
+
+test('quotes and overlong alternatives are never made ready or truncated',async t=>{
+  const {item}=await simulateThreads(t,true,{body_text:'«Як хочеш»',alternative:'Думка '.repeat(40)});
+  assert.equal(item.status,'empty');
+  assert.equal(item.body_text,'');
+});
