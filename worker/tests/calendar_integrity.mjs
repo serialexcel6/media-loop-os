@@ -1,0 +1,1172 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import {
+  syncCalendarWindow, handleCalendarCallback,
+  repackUnpublishedCalendar, finalizeCalendarSlotResult,
+} from '../src/calendar.js';
+
+const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+const brand = 'default';
+const later = new Date(Date.now() + 86400000).toISOString();
+const sync = env => syncCalendarWindow(env, brand, { force: true });
+const action = (env, name, id) => handleCalendarCallback(env, {}, 1, { id: 'test' }, name, id);
+const finalize = (env, status) => finalizeCalendarSlotResult(env, { slotId: 'yt', status });
+const jobStatus = env => env.sql.prepare("SELECT status FROM jobs WHERE job_id='j'").get().status;
+const slot = (env, id) => env.sql.prepare("SELECT * FROM calendar_slots WHERE slot_id=?").get(id);
+
+export function setup(t) {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, result: true }));
+  const sql = new DatabaseSync(':memory:');
+  t.after(() => sql.close());
+  sql.exec(schema);
+  sql.exec("INSERT INTO settings(key,value) VALUES ('calendar_tpl_ver_default','10')");
+  const env = { sql, DB: {
+    prepare(query) {
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        async first() {
+          if (env.failRead && query.includes('AS snapshot')) throw Error('snapshot unavailable');
+          return sql.prepare(query).get(...args);
+        },
+        async all() {
+          if (env.failRead && query.includes("status IN ('ready', 'draft')")) {
+            env.failRead = false;
+            throw Error('snapshot unavailable');
+          }
+          return { results: sql.prepare(query).all(...args) };
+        },
+        exec() { return { meta: sql.prepare(query).run(...args) }; },
+        async run() {
+          if (query.includes('FROM json_each(?2)')) env.beforeApply?.();
+          return this.exec();
+        },
+      };
+    },
+    async batch(stmts) {
+      sql.exec('BEGIN');
+      try {
+        const result = stmts.map(stmt => stmt.exec());
+        sql.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sql.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  }};
+  return env;
+}
+function addJob(env) {
+  env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES ('j','default','Sample','scheduled',?)")
+    .run(JSON.stringify({ tier: 't3', scheduled_utc: later }));
+}
+function add(env, id, status, platform = 'youtube') {
+  env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,title) VALUES (?,'default',?,?,?,?,'j','Sample')")
+    .run(id, later, platform, platform === 'youtube' ? 'shorts' : 'video', status);
+}
+
+test('concurrent sync creates one row per template occurrence', async t => {
+  const env = setup(t);
+  await Promise.all([sync(env), sync(env)]);
+  await sync(env);
+  const row = env.sql.prepare("SELECT COUNT(*) n, COUNT(DISTINCT template_key) keys FROM calendar_slots").get();
+  assert.ok(row.keys > 0);
+  assert.equal(row.n, row.keys);
+});
+test('cancel last scheduled publication and sync twice', async t => {
+  const env = setup(t);
+  await sync(env);
+  addJob(env);
+  add(env, 'yt', 'ready');
+  await action(env, 'cal_del', 'yt');
+  await sync(env);
+  await sync(env);
+  assert.equal(env.sql.prepare("SELECT COUNT(*) n FROM calendar_slots WHERE job_id='j' AND status!='skipped'").get().n, 0);
+  assert.equal(jobStatus(env), 'vaulted');
+});
+test('cancel one Threads time without losing the other or regenerating the first', async t => {
+  const env = setup(t);
+  await sync(env);
+  const times = () => env.sql.prepare("SELECT slot_id FROM calendar_slots WHERE platform='threads' AND status='empty' ORDER BY scheduled_utc DESC LIMIT 2").all();
+  const [last, previous] = times();
+  await action(env, 'cal_del', last.slot_id);
+  await sync(env);
+  assert.equal(times()[0].slot_id, previous.slot_id);
+});
+test('failed read leaves calendar intact', async t => {
+  const env = setup(t);
+  add(env, 'yt', 'ready');
+  env.failRead = true;
+  const before = slot(env, 'yt');
+  await assert.rejects(repackUnpublishedCalendar(env, brand), /snapshot unavailable/);
+  assert.deepEqual(slot(env, 'yt'), before);
+});
+test('outstanding platform receipt keeps job open until manual confirmation', async t => {
+  const env = setup(t);
+  addJob(env);
+  add(env, 'tt', 'dispatched', 'tiktok');
+  add(env, 'yt', 'publishing');
+  await finalize(env, 'published');
+  await sync(env);
+  assert.equal(jobStatus(env), 'scheduled');
+  await action(env, 'cal_done', 'tt');
+  assert.equal(jobStatus(env), 'published');
+});
+test('late error cannot overwrite a published receipt', async t => {
+  const env = setup(t);
+  add(env, 'yt', 'publishing');
+  await finalize(env, 'published');
+  const before = slot(env, 'yt');
+  await finalize(env, 'failed');
+  assert.deepEqual(slot(env, 'yt'), before);
+});
+test('stale buttons cannot reopen or remove a published item', async t => {
+  const env = setup(t);
+  add(env, 'yt', 'published');
+  const before = slot(env, 'yt');
+  for (const name of ['cal_ready','cal_snooze','cal_del']) await action(env, name, 'yt');
+  assert.deepEqual(slot(env, 'yt'), before);
+});
+test('repeated deletion and stale confirmation do not reopen a cancelled slot', async t => {
+  const env = setup(t);
+  addJob(env);
+  add(env, 'yt', 'ready');
+  for (const name of ['cal_del','cal_del','cal_ready','cal_done']) await action(env, name, 'yt');
+  assert.equal(slot(env, 'yt')?.status, 'skipped');
+  assert.equal(jobStatus(env), 'vaulted');
+});
+test('cancel one platform without touching its sibling', async t => {
+  const env = setup(t);
+  addJob(env);
+  add(env, 'yt', 'ready');
+  add(env, 'tt', 'ready', 'tiktok');
+  const before = slot(env, 'tt');
+  await action(env, 'cal_del', 'yt');
+  await sync(env);
+  assert.deepEqual(slot(env, 'tt'), before);
+  assert.equal(jobStatus(env), 'scheduled');
+});
+
+const repack = env => repackUnpublishedCalendar(env, brand);
+const snapshot = env => env.sql.prepare('SELECT * FROM calendar_slots ORDER BY slot_id').all();
+function textPosts(env) {
+  env.sql.exec(`INSERT INTO calendar_slots
+    (slot_id,brand_slug,scheduled_utc,platform,format,status,title,body_text,drive_url) VALUES
+    ('one','default','2020-01-01T10:00:00.000Z','threads','text','ready','Same','First','first'),
+    ('two','default','2020-01-01T11:00:00.000Z','threads','text','draft','Same','Second','second')`);
+}
+test('same title preserves both original IDs, drafts, bodies and two Threads times', async t => {
+  const env = setup(t);
+  await sync(env);
+  textPosts(env);
+  const result = await repack(env);
+  assert.equal(result.moved, 2);
+  assert.equal(slot(env, 'one').body_text, 'First');
+  assert.equal(slot(env, 'two').body_text, 'Second');
+  assert.equal(slot(env, 'two').drive_url, 'second');
+  assert.equal(slot(env, 'two').status, 'draft');
+  assert.notEqual(slot(env, 'one').scheduled_utc, slot(env, 'two').scheduled_utc);
+  await sync(env);
+  const before = snapshot(env);
+  assert.equal((await repack(env)).moved, 0);
+  assert.deepEqual(snapshot(env), before);
+  const entries = snapshot(env).filter(r => r.status !== 'skipped' && r.platform === 'threads');
+  assert.equal(entries.length, new Set(entries.map(s => s.scheduled_utc)).size);
+});
+test('failure after the first write rolls back the entire calendar', async t => {
+  const env = setup(t);
+  textPosts(env);
+  env.sql.exec(`CREATE TRIGGER abort_second AFTER UPDATE ON calendar_slots
+    WHEN (SELECT count(*) FROM calendar_slots WHERE scheduled_utc NOT LIKE '2020%') > 1
+    BEGIN SELECT RAISE(ABORT, 'second write failed'); END`);
+  const before = snapshot(env);
+  await assert.rejects(repack(env), /second write failed/);
+  assert.deepEqual(snapshot(env), before);
+});
+test('concurrent operator changes win and the entire stale plan is discarded', async t => {
+  const env = setup(t);
+  textPosts(env);
+  const before = slot(env, 'two');
+  env.beforeApply = () => env.sql.exec("UPDATE calendar_slots SET status='published' WHERE slot_id='one'");
+  await assert.rejects(repack(env), /Calendar changed/);
+  assert.deepEqual(slot(env, 'two'), before);
+  assert.equal(slot(env, 'one').status, 'published');
+});
+test('ambiguous duplicate job fails without removing either record', async t => {
+  const env = setup(t);
+  add(env,'a','published');
+  add(env,'b','ready');
+  const before = snapshot(env);
+  await assert.rejects(repack(env), /Ambiguous/);
+  assert.deepEqual(snapshot(env), before);
+});
+test('in-flight, reminded and other-brand slots remain untouched', async t => {
+  const env = setup(t);
+  textPosts(env);
+  for (const status of ['publishing','published','dispatched','ready','draft']) add(env,status,status);
+  env.sql.exec("UPDATE calendar_slots SET reminder_sent=1 WHERE slot_id='ready'; UPDATE calendar_slots SET brand_slug='other' WHERE slot_id='draft'");
+  const unchanged = snapshot(env).filter(s => s.job_id);
+  await repack(env);
+  assert.deepEqual(snapshot(env).filter(s => s.job_id), unchanged);
+});
+test('draft can be marked as already published from its Telegram card', async t => {
+  const env = setup(t);
+  add(env,'draft','draft');
+  await action(env, 'cal_done', 'draft');
+  assert.equal(slot(env,'draft').status, 'published');
+});
+
+function mockPublisher(env, onDispatch) {
+  env.GH_DISPATCH_TOKEN = 'test';
+  env.GITHUB_OWNER = 'test';
+  env.GITHUB_REPO = 'test';
+  let calls = 0;
+  globalThis.fetch.mock.mockImplementation(async url => {
+    if (String(url).startsWith('https://api.github.com/')) {
+      calls++;
+      await onDispatch?.();
+      return new Response(null, {status: 204});
+    }
+    return Response.json({ok: true, result: true});
+  });
+  return () => calls;
+}
+test('two manual publish actions dispatch once, even before the receipt arrives', async t => {
+  const env = setup(t);
+  add(env, 'yt', 'ready');
+  const count = mockPublisher(env);
+  await Promise.all([action(env, 'cal_pub_now', 'yt'), action(env, 'cal_pub_now', 'yt')]);
+  await action(env, 'cal_pub_now', 'yt');
+  assert.equal(count(), 1);
+  assert.equal(slot(env, 'yt').status, 'dispatched');
+});
+test('a receipt arriving inside dispatch wins over the delayed acknowledgment', async t => {
+  const env = setup(t);
+  add(env, 'yt', 'ready');
+  const count = mockPublisher(env, () => finalizeCalendarSlotResult(env, {
+    slotId: 'yt', status: 'published', externalId: 'receipt',
+  }));
+  await action(env, 'cal_pub_now', 'yt');
+  assert.equal(count(), 1);
+  assert.equal(slot(env, 'yt').status, 'published');
+  assert.equal(slot(env, 'yt').external_id, 'receipt');
+});
+test('manual handoff cannot be dispatched again but confirmed failure is retryable', async t => {
+  const env = setup(t);
+  add(env, 'tt', 'publishing', 'tiktok');
+  add(env, 'yt', 'publishing');
+  const count = mockPublisher(env);
+  await finalizeCalendarSlotResult(env, {slotId: 'tt', status: 'manual_required'});
+  await action(env, 'cal_pub_now', 'tt');
+  assert.equal(count(), 0);
+  await finalize(env, 'failed');
+  await action(env, 'cal_pub_now', 'yt');
+  assert.equal(count(), 1);
+  assert.equal(slot(env, 'tt').status, 'dispatched');
+});
+test('cancelled times remain unavailable during repack', async t => {
+  const env = setup(t);
+  await sync(env);
+  const first = env.sql.prepare("SELECT * FROM calendar_slots WHERE platform='threads' AND scheduled_utc > ? ORDER BY scheduled_utc LIMIT 1").get(new Date().toISOString());
+  await action(env, 'cal_del', first.slot_id);
+  textPosts(env);
+  await repack(env);
+  await sync(env);
+  assert.equal(slot(env, first.slot_id).status, 'skipped');
+  assert.ok(!snapshot(env).some(s => s.platform === 'threads' && s.scheduled_utc === first.scheduled_utc && s.status !== 'skipped'));
+});
+test('no free slots means no move, even for the rest of the queue', async t => {
+  const env = setup(t);
+  textPosts(env);
+  env.sql.prepare("INSERT INTO settings(key,value) VALUES ('calendar_template_default',?)")
+    .run(JSON.stringify([{ platform: 'threads', format: 'text', enabled: false, time: '11:30', dow: 1 }]));
+  const before = snapshot(env);
+  await assert.rejects(repack(env), /No free/);
+  assert.deepEqual(snapshot(env), before);
+});
+test('clear job refuses partial removal when one platform is still in transit', async t => {
+  const env = setup(t);
+  addJob(env);
+  add(env, 'yt', 'ready');
+  add(env, 'tt', 'dispatched', 'tiktok');
+  const before = snapshot(env);
+  await action(env, 'cal_clear_job', 'j');
+  assert.deepEqual(snapshot(env), before);
+  assert.equal(jobStatus(env), 'scheduled');
+});
+test('clear job removes only pending rows and resets the legacy schedule', async t => {
+  const env = setup(t);
+  addJob(env);
+  add(env,'yt','ready');
+  await action(env, 'cal_clear_job', 'j');
+  await sync(env);
+  assert.equal(jobStatus(env), 'vaulted');
+  assert.ok(!snapshot(env).some(s => s.job_id === 'j'));
+});
+
+async function screen(env, name, arg) {
+  const start = globalThis.fetch.mock.calls.length;
+  await action(env, name, arg);
+  const messages = globalThis.fetch.mock.calls.slice(start).map(c => JSON.parse(c.arguments[1].body));
+  const reply = messages.find(m => m.reply_markup);
+  assert.ok(reply, 'Telegram screen was rendered');
+  const buttons = reply.reply_markup.inline_keyboard.flat();
+  for (const b of buttons) assert.ok(Buffer.byteLength(b.callback_data) <= 64);
+  assert.ok(reply.text.length < 4096);
+  return { text: reply.text, labels: buttons.map(b => b.text), actions: buttons.map(b => b.callback_data) };
+}
+test('all 49 weekly occurrences have an accessible card, including the last page', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T02:00:00Z') });
+  await sync(env);
+  const expected = snapshot(env).map(s => s.slot_id).sort();
+  assert.equal(expected.length, 49);
+  const ids = [];
+  for (let page = 0; page < 7; page++) {
+    const view = await screen(env,'cal_view', 'week~' + page);
+    const links = [...new Set(view.actions.filter(x => x.startsWith('cal_open:')))];
+    assert.equal(links.length, page === 6 ? 1 : 8);
+    assert.equal(view.actions.includes('cal_view:week~' + (page + 1)), page < 6);
+    for (const url of links) ids.push(url.slice(9).split('|')[0]);
+    if (page === 6) {
+      const card = await screen(env,'cal_open',links[0].slice(9));
+      assert.ok(card.actions.includes('cal_view:week~6'));
+    }
+  }
+  assert.deepEqual(ids.sort(), expected);
+});
+test('later posts are outside seven Kyiv days but reachable, and gaps are filtered before paging', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T02:00:00Z') });
+  await sync(env);
+  env.sql.exec(`UPDATE calendar_slots SET status='published';
+    UPDATE calendar_slots SET status='draft',title='FindMe' WHERE scheduled_utc=(SELECT max(scheduled_utc) FROM calendar_slots);
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,title,status)
+      VALUES ('after','default','2027-01-04T22:00:00.000Z','youtube','shorts','Beyond','ready')`);
+  const week = await screen(env, 'cal_view', 'week');
+  assert.ok(week.actions.includes('cal_view:later'));
+  assert.match(week.text, /49/);
+  const gaps = await screen(env, 'cal_view', 'gaps');
+  assert.match(gaps.text, /FindMe/);
+  assert.doesNotMatch(gaps.text, /Beyond/);
+  assert.match((await screen(env, 'cal_view', 'later')).text, /Beyond/);
+});
+test('cancel from the final page stays in the week and returns to a valid page', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T02:00:00Z') });
+  await sync(env);
+  const last = await screen(env, 'cal_view', 'week~6');
+  const open = last.actions.find(x => x.startsWith('cal_open:'));
+  const card = await screen(env, 'cal_open', open.slice(9));
+  const cancel = card.actions.find(x => x.startsWith('cal_del:'));
+  const updated = await screen(env, 'cal_del', cancel.slice(8));
+  assert.match(updated.text, /6\/6/);
+  assert.ok(updated.actions.includes('cal_view:week~4'));
+  assert.ok(!updated.actions.includes(open));
+});
+
+test('Stage 2 cannot close another platform or reopen a completed job', async t => {
+  const { default: app } = await import('../src/index.js');
+  const env = setup(t);
+  env.WORKER_API_SECRET = 'local';
+  addJob(env);
+  add(env,'yt','published');
+  add(env,'tt','dispatched','tiktok');
+  async function report(status, external_ids) {
+    const res = await app.fetch(new Request('https://worker.test/api/jobs/j/status', {
+      method:'POST', headers:{'X-Worker-Secret':'local','Content-Type':'application/json'},
+      body:JSON.stringify({status,external_ids}),
+    }),env,{});
+    assert.equal(res.status,200);
+    return (await res.json()).status;
+  }
+  assert.equal(await report('published',{youtube_video_id:'first'}),'scheduled');
+  await action(env,'cal_done','tt');
+  assert.equal(await report('scheduled',{tiktok_publish_id:'second'}),'published');
+  const meta = JSON.parse(env.sql.prepare("SELECT video_meta_json FROM jobs WHERE job_id='j'").get().video_meta_json);
+  assert.equal(meta.publish_receipts.youtube_video_id,'first');
+  assert.equal(meta.publish_receipts.tiktok_publish_id,'second');
+  assert.equal(meta.tier,'t3');
+});
+test('legacy scheduler never dispatches all platforms for a calendar draft', async t => {
+  const {runScheduledPublications} = await import('../src/vault.js');
+  const env = setup(t);
+  const count = mockPublisher(env);
+  addJob(env);
+  add(env,'tt','draft','tiktok');
+  env.sql.exec("UPDATE jobs SET video_meta_json=json_object('scheduled_utc','2020-01-01T00:00:00Z','manual_reminder_sent',1)");
+  await runScheduledPublications(env);
+  assert.equal(count(),0);
+  assert.equal(jobStatus(env),'scheduled');
+});
+test('morning briefing after template 9 includes both Threads times and seven daily posts', async t => {
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:00Z')});
+  env.sql.exec("UPDATE settings SET value='9' WHERE key='calendar_tpl_ver_default'");
+  // A cold instance has no in-memory timestamp for this active brand.
+  env.sql.exec("UPDATE settings SET value='sample' WHERE key='active_brand'; UPDATE settings SET key='calendar_tpl_ver_sample' WHERE key='calendar_tpl_ver_default'");
+  const msg = await buildMorningPage(env);
+  for (const time of ['11:30','19:00','19:25','19:30','19:35','19:40','20:30']) assert.ok(msg.includes(time),time);
+  assert.equal(env.sql.prepare("SELECT value FROM settings WHERE key='calendar_tpl_ver_sample'").get().value,'10');
+});
+
+test('receipt must match the slot, its job and its platform', async t => {
+  const env = setup(t);
+  add(env,'yt','dispatched');
+  const before = slot(env,'yt');
+  for (const [jobId, platform] of [['other','youtube'], ['j','telegram']]) {
+    const result = await finalizeCalendarSlotResult(env, {slotId:'yt',jobId,platform,status:'published'});
+    assert.equal(result.ok,false);
+    assert.deepEqual(slot(env,'yt'),before);
+  }
+});
+test('a late receipt cannot close a newly prepared slot', async t => {
+  const env = setup(t);
+  add(env,'yt','ready');
+  assert.equal((await finalize(env,'published')).ok,false);
+  assert.equal(slot(env,'yt').status,'ready');
+});
+test('job fallback refuses to guess between two pending slots', async t => {
+  const env = setup(t);
+  add(env,'first','publishing');
+  add(env,'second','dispatched');
+  const result = await finalizeCalendarSlotResult(env,{jobId:'j',platform:'youtube',status:'published'});
+  assert.equal(result.ok,false);
+  assert.equal(slot(env,'first').status,'publishing');
+  assert.equal(slot(env,'second').status,'dispatched');
+});
+test('old retry buttons cannot bypass the current calendar or resurrect deleted jobs', async t => {
+  const {handlePitchAndRenderCallback} = await import('../src/pitch.js');
+  const env = setup(t);
+  addJob(env);
+  add(env,'yt','published');
+  const count = mockPublisher(env);
+  const retry = (job, action) => handlePitchAndRenderCallback(env,{},1,{id:'old'},action,job);
+  await retry('j','retry_yt');
+  await retry('missing','retry_tt');
+  env.sql.exec("UPDATE jobs SET status='deleted'");
+  await retry('j','retry_ig');
+  assert.equal(count(),0);
+  assert.equal(slot(env,'yt').status,'published');
+});
+test('slot card distinguishes a TikTok upload in progress from a delivered draft', async t => {
+  const env = setup(t);
+  add(env,'tt','publishing','tiktok');
+  const save = mode => finalizeCalendarSlotResult(env,{slotId:'tt', status:'manual_required', receipt:{mode}});
+  await save('processing');
+  const pending = await screen(env,'cal_open','tt');
+  assert.ok(pending.actions.includes('cal_done:tt'));
+  assert.ok(!pending.actions.includes('cal_pub_now:tt'));
+  await save('inbox');
+  const inbox = await screen(env,'cal_open','tt');
+  assert.ok(inbox.actions.includes('cal_done:tt'));
+  assert.notEqual(pending.text,inbox.text);
+  assert.notDeepEqual(pending.labels,inbox.labels);
+});
+test('today shows distinct failed, draft and verification labels in both rows and buttons', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-29T02:00:00Z')});
+  await sync(env);
+  const rows = env.sql.prepare("SELECT slot_id FROM calendar_slots ORDER BY scheduled_utc LIMIT 3").all();
+  for (const [i,mode] of ['preflight','inbox','possible_duplicate'].entries()) {
+    env.sql.prepare("UPDATE calendar_slots SET status='publishing' WHERE slot_id=?").run(rows[i].slot_id);
+    await finalizeCalendarSlotResult(env,{slotId:rows[i].slot_id, status:i===0?'failed':'manual_required', receipt:{mode}});
+  }
+  const view = await screen(env,'cal_view','today');
+  for (const icon of ['⚠️','📥','🔎']) {
+    assert.ok(view.labels.some(label => label.includes(icon)));
+    assert.ok(view.text.split(icon).length >= 3);
+  }
+});
+test('old unlinked retry cannot duplicate a successful platform on a partial job', async t => {
+  const {handlePitchAndRenderCallback} = await import('../src/pitch.js');
+  const env = setup(t);
+  addJob(env);
+  env.sql.prepare("UPDATE jobs SET status='partial_error',video_meta_json=?")
+    .run(JSON.stringify({publish_receipts:{instagram_media_id:'media'}}));
+  const count = mockPublisher(env);
+  await handlePitchAndRenderCallback(env,{},1,{id:'old'},'retry_ig','j');
+  assert.equal(count(),0);
+});
+test('identical receipt replay succeeds while conflicting IDs are rejected', async t => {
+  const env = setup(t);
+  add(env,'yt','publishing');
+  const confirm = externalId => finalizeCalendarSlotResult(env,{slotId:'yt',status:'published',externalId});
+  assert.ok((await confirm('one')).ok);
+  assert.ok((await confirm('one')).ignored);
+  assert.equal((await confirm('two')).ok,false);
+  assert.equal(slot(env,'yt').external_id,'one');
+});
+
+async function internalGet(env, path) {
+  const app = (await import('../src/index.js')).default;
+  env.WORKER_API_SECRET = 'test';
+  return app.fetch(new Request('https://example.test/api/' + path, {
+    headers: {'X-Worker-Secret': 'test'},
+  }),env,{});
+}
+
+test('backup pages report the table count and mask credentials', async t => {
+  const env = setup(t);
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('api_key','test-value')");
+  const keys = [];
+  for (let start = 0; start < 5; start += 2) {
+    const data = await (await internalGet(env, 'backup/export?table=settings&limit=2&offset='+start)).json();
+    assert.equal(data.table_counts.settings,5);
+    assert.equal(data.total_rows,Math.min(2,5-start));
+    keys.push(...data.tables.settings);
+  }
+  assert.equal(new Set(keys.map(row => row.key)).size,5);
+  assert.equal(keys.find(row => row.key === 'api_key').value,'[REDACTED_IN_BACKUP]');
+  assert.equal((await internalGet(env,'backup/export?table=bad')).status,400);
+});
+test('table errors never return a successful partial export', async t => {
+  const env = setup(t);
+  env.sql.exec('DROP TABLE jobs');
+  const response = await internalGet(env,'backup/export');
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).ok,false);
+});
+test('stalled sends get one review prompt, never an automatic retry, and accept late confirmation', async t => {
+  const {flagLateDeliveries} = await import('../src/calendar.js');
+  const env = setup(t);
+  const calls = mockPublisher(env);
+  add(env,'yt','publishing');
+  add(env,'tt','dispatched','tiktok');
+  add(env,'recent','publishing');
+  add(env,'inbox','dispatched','tiktok');
+  env.sql.exec("UPDATE calendar_slots SET updated_at=datetime('now','-1 hour') WHERE slot_id!='recent'");
+  env.sql.prepare("UPDATE calendar_slots SET publish_receipt_json=? WHERE slot_id='tt'").run('{"stage":"dispatched"}');
+  env.sql.prepare("UPDATE calendar_slots SET publish_receipt_json=? WHERE slot_id='inbox'").run('{"mode":"inbox","confirmed_status":"manual_required"}');
+  await Promise.all([flagLateDeliveries(env,'en'),flagLateDeliveries(env,'en')]);
+  assert.equal(await flagLateDeliveries(env,'en'),0);
+  assert.equal(slot(env,'recent').status,'publishing');
+  assert.equal(JSON.parse(slot(env,'inbox').publish_receipt_json).mode,'inbox');
+  assert.equal(env.sql.prepare('SELECT count(*) n FROM interruptions').get().n,2);
+  await action(env,'cal_pub_now','yt');
+  assert.equal(calls(),0);
+  await finalize(env,'published');
+  assert.equal(slot(env,'yt').status,'published');
+  assert.equal(env.sql.prepare('SELECT count(*) n FROM interruptions WHERE resolved=0').get().n,1);
+  await action(env,'cal_done','tt');
+  assert.equal(env.sql.prepare('SELECT count(*) n FROM interruptions WHERE resolved=0').get().n,0);
+});
+test('48-hour gaps exclude missed windows and include rows beyond the first 20', async t => {
+  const {getCalendarDigestSummary} = await import('../src/calendar.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-29T18:00:00Z')});
+  await sync(env);
+  env.sql.exec("UPDATE calendar_slots SET status='published'");
+  for (let n=0;n<25;n++) {
+    add(env,'extra'+n,'draft');
+  }
+  env.sql.exec("UPDATE calendar_slots SET scheduled_utc='2026-12-30T20:00:00.000Z' WHERE slot_id LIKE 'extra%'; UPDATE calendar_slots SET scheduled_utc='2026-12-29T10:00:00.000Z' WHERE slot_id='extra0'");
+  const digest = await getCalendarDigestSummary(env,brand);
+  assert.equal(digest.gaps48h.length,24);
+});
+test('strategy keeps recent posts on small platforms alongside historical leaders', async t => {
+  const env = setup(t);
+  const insert = env.sql.prepare("INSERT INTO analytics_videos(brand_slug,platform,video_id,views,published_at,tier) VALUES('default',?,?,?,?,?)");
+  for (let i=0;i<70;i++) insert.run('youtube',String(i),200+i,'2026-01-01','t3');
+  for (const platform of ['youtube','threads','instagram','tiktok','telegram']) insert.run(platform,'latest',0,'2026-12-01','t1');
+  const data = await (await internalGet(env,'strategy/context?brand=default')).json();
+  const fresh = data.videos.filter(row => row.video_id==='latest');
+  assert.equal(fresh.length,5);
+  assert.ok(fresh.every(row => row.tier==='t1'));
+  assert.ok(data.videos.some(row => row.views===269));
+});
+test('24h counter prefers confirmed time and excludes future or other-brand entries', async t => {
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('ui_lang','en')");
+  for (const id of ['recent','old','foreign','future']) add(env,id,'published');
+  env.sql.exec("UPDATE calendar_slots SET brand_slug='unrelated' WHERE slot_id='foreign'; UPDATE calendar_slots SET updated_at=datetime('now','+3 hours') WHERE slot_id='future'");
+  env.sql.prepare("UPDATE calendar_slots SET publish_receipt_json=? WHERE slot_id='old'").run('{"confirmed_status":"published","recorded_at":"2020-01-01T00:00:00Z"}');
+  const page = await buildMorningPage(env);
+  assert.ok(page.includes('Last 24h: published <b>1</b>'));
+});
+
+test('a YouTube announcement does not consume the daily Telegram post on the next sync', async t => {
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:25Z')});
+  env.sql.exec("UPDATE settings SET value='9' WHERE key='calendar_tpl_ver_default'; INSERT INTO analytics_videos(brand_slug,platform,video_id,title,tier,published_at) VALUES('default','youtube','demo','Sample','l1',datetime('now'))");
+  const day = () => env.sql.prepare("SELECT slot_id, source, platform, status FROM calendar_slots WHERE date(scheduled_utc,'+2 hours') = '2026-12-29' AND status != 'skipped' ORDER BY scheduled_utc").all();
+  await sync(env);
+  const before = day();
+  assert.equal(before.length,8);
+  assert.equal(before[1].source,'yt_l1_crosspost');
+  assert.equal(before[2].platform,'telegram');
+  assert.equal(before[2].status,'empty');
+  t.mock.timers.tick(20*60*1000);
+  await sync(env);
+  assert.deepEqual(day(), before);
+  const page = await buildMorningPage(env);
+  for (const time of ['11:30','18:00','19:00','19:25','19:30','19:35','19:40','20:30']) assert.ok(page.includes(time),time);
+  assert.match(page,/18:00.*YouTube/);
+  await action(env,'cal_del',before[2].slot_id);
+  await sync(env);
+  assert.deepEqual(day(),before.filter(row=>row.slot_id!==before[2].slot_id));
+});
+test('parallel syncs create one announcement per video',async t=>{
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:25Z')});
+  env.sql.exec("INSERT INTO analytics_videos(brand_slug,platform,video_id,tier,published_at) VALUES('default','youtube','demo','l1',datetime('now'))");
+  await Promise.all([sync(env),sync(env)]);
+  const count = env.sql.prepare("SELECT COUNT(*) n FROM calendar_slots WHERE source='yt_l1_crosspost'").get();
+  assert.equal(count.n,1);
+});
+
+import { computeOptimalPublishTimes, runWeeklyAdaptiveTiming } from '../src/calendar.js';
+
+function timingBatch(env, platform, format, utcHour, views, count = 5, source = 'template') {
+  for (let i = 0; i < count; i++) {
+    const id = [platform,format,utcHour,i,source].join('-');
+    const at = new Date(Date.now() - 3*86400000);
+    at.setUTCHours(utcHour, 30+i, 0, 0);
+    env.sql.prepare(`INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at,views)
+      VALUES ('default',?,?,?,?)`).run(platform,id,at.toISOString(),views);
+    env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,external_id,source)
+      VALUES (?,'default',?,?,'published',?,?,?)`).run(id,platform,format,at.toISOString(),id,source);
+  }
+}
+
+test('weekly timing matches preview and cannot move another network or rebuild slots', async t => {
+  const env = setup(t);
+  await sync(env);
+  timingBatch(env,'youtube','shorts',16,0);
+  timingBatch(env,'youtube','shorts',19,500);
+  timingBatch(env,'instagram','reels',16,700);
+  timingBatch(env,'instagram','carousel',19,900);
+  const snapshot = () => JSON.stringify(['calendar_slots','settings'].map(table =>
+    env.sql.prepare('SELECT * FROM '+table+(table==='settings'?" WHERE key != 'adaptive_timing_note_default'":"")).all()));
+  const before = snapshot();
+  const preview = await computeOptimalPublishTimes(env,brand);
+  assert.deepEqual(preview.comparisons.map(x=>x.key),['youtube/shorts']);
+  assert.deepEqual(preview.comparisons[0].hours.map(h=>h.median),[500,0]);
+  const weekly = await runWeeklyAdaptiveTiming(env,brand);
+  assert.equal(weekly.changed,false);
+  assert.deepEqual(JSON.parse(weekly.note).comparisons,preview.comparisons);
+  assert.equal(snapshot(),before);
+});
+
+test('old apply callbacks and preview leave template and empty slots intact', async t => {
+  const env = setup(t);
+  await sync(env);
+  const before = env.sql.prepare('SELECT total_changes() AS n').get().n;
+  for (const arg of ['apply','preview']) {
+    await action(env,'cal_autotime',arg);
+    const body = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+    assert.match(body.text,/Preview only/);
+    assert.doesNotMatch(JSON.stringify(body),/cal_autotime:apply/);
+  }
+  assert.equal(env.sql.prepare('SELECT total_changes() AS n').get().n,before);
+});
+
+test('morning and evening Threads stay independent and Telegram announcements do not count',async t=>{
+  const env=setup(t);
+  for(const h of [7,10,16,19]) timingBatch(env,'threads','text',h,h*100);
+  timingBatch(env,'telegram','post',10,50);
+  timingBatch(env,'telegram','post',16,90,5,'yt_l1_crosspost');
+  const { comparisons }=await computeOptimalPublishTimes(env,brand);
+  assert.deepEqual(Object.fromEntries(comparisons.map(x=>[x.key,x.hours.map(h=>h.median)])),
+    {'threads/text_am':[1000,700],'threads/text':[1900,1600]});
+});
+
+test('sparse, unverified, ambiguous and other-brand history cannot supply a second hour',async t=>{
+  const env=setup(t);
+  timingBatch(env,'x','text',8,50);
+  timingBatch(env,'x','text',16,250,7);
+  env.sql.exec(`UPDATE calendar_slots SET status='ready' WHERE slot_id='x-text-16-0-template';
+    UPDATE calendar_slots SET brand_slug='other' WHERE slot_id='x-text-16-1-template';
+    INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,external_id)
+    VALUES ('duplicate','default','x','text','published',datetime('now'),'x-text-16-2-template')`);
+  assert.deepEqual((await computeOptimalPublishTimes(env,brand)).comparisons,[]);
+});
+
+test('preview review updates only the review, never a later status or another revision', async t => {
+  const {default: app} = await import('../src/index.js');
+  const env = setup(t);
+  env.WORKER_API_SECRET = 'local';
+  addJob(env);
+  const row = () => env.sql.prepare("SELECT * FROM jobs WHERE job_id='j'").get();
+  const body = {brand_slug:brand,expected_script:null,expected_meta:row().video_meta_json,review:{score:8}};
+  const post = (patch={}, secret='local') => app.fetch(new Request('https://worker.test/api/jobs/j/preview-review',{
+    method:'POST',headers:{'X-Worker-Secret':secret,'Content-Type':'application/json'},
+    body:JSON.stringify({...body,...patch}),
+  }),env,{});
+  env.sql.exec("UPDATE jobs SET status='published',telegram_message_id=99 WHERE job_id='j'");
+  assert.equal((await post({},'wrong')).status,403);
+  assert.equal((await post({brand_slug:'other'})).status,409);
+  assert.equal((await post({expected_script:'stale'})).status,409);
+  assert.equal((await post()).status,200);
+  assert.equal(row().status,'published');
+  assert.equal(row().telegram_message_id,99);
+  assert.deepEqual(JSON.parse(row().video_meta_json),{tier:'t3',scheduled_utc:later,preview_review:{score:8}});
+  assert.equal((await post({review:{score:1}})).status,409);
+  assert.equal(JSON.parse(row().video_meta_json).preview_review.score,8);
+});
+
+test('concurrent audience updates retain both networks and isolate brands', async t => {
+  const {upsertAnalytics} = await import('../src/analytics.js');
+  const env = setup(t);
+  const send = audience_profile => upsertAnalytics(env,{brand_slug:brand,audience_profile});
+  await Promise.all([send({youtube_audience:{age:10}}),send({peak_hours:[17]})]);
+  const read = () => JSON.parse(env.sql.prepare("SELECT value FROM settings WHERE key='audience_profile:default'").get().value);
+  await upsertAnalytics(env,{brand_slug:'other',audience_profile:{peak_hours:[10]}});
+  assert.deepEqual(read().peak_hours,[17]);
+  assert.equal(read().youtube_audience.age,10);
+  env.sql.exec("UPDATE settings SET value='invalid' WHERE key='audience_profile:default'");
+  await assert.rejects(send({peak_hours:[1]}));
+});
+
+test('unavailable analytics cannot masquerade as an empty channel during import',async t=>{
+  const {default:app}=await import('../src/index.js');
+  const env=setup(t);
+  env.WORKER_API_SECRET='local';
+  const get=()=>app.fetch(new Request('https://worker.test/api/analytics/videos?platform=tiktok',{
+    headers:{'X-Worker-Secret':'local'}
+  }),env,{});
+  assert.deepEqual((await (await get()).json()).videos,[]);
+  env.sql.exec('DROP TABLE analytics_videos');
+  const res=await get();
+  assert.equal(res.status,503);
+  assert.equal((await res.json()).ok,false);
+});
+
+async function simulateThreads(t, evening, reply, published = true, confirmLate = false) {
+  const {runCalendarReminders} = await import('../src/calendar.js');
+  const env=setup(t);
+  env.GEMINI_API_KEY='mock';
+  const at=evening?'2026-12-29T18:30:00Z':'2026-12-29T09:30:00Z';
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(at)-15*60000});
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto');
+    INSERT INTO brands(slug,display_name,language) VALUES ('default','Test','uk');`);
+  const put=env.sql.prepare(`INSERT INTO calendar_slots
+    (slot_id,brand_slug,platform,format,scheduled_utc,status,title)
+    VALUES (?,'default','instagram','reels',?,?,?)`);
+  put.run('y','2026-12-28T17:30:00Z','published','YesterdayScene');
+  put.run('d','2026-12-29T17:30:00Z',published?'published':'dispatched','TodayScene');
+  put.run('draft','2026-12-29T18:00:00Z','ready','UnconfirmedScene');
+  env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc)
+    VALUES ('th','default','threads','text',?)`).run(new Date(at).toISOString());
+  const prompts=[];
+  fetch.mock.mockImplementation(async (url,init)=>{
+    const req=JSON.parse(init.body);
+    if (!req.contents) return Response.json({ok:true});
+    prompts.push(req.contents[0].parts[0].text);
+    return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(reply)}]}}]});
+  });
+  await runCalendarReminders(env);
+  if (evening && !published) {
+    assert.equal(prompts.length,0);
+    assert.equal(slot(env,'th').status,'empty');
+    t.mock.timers.tick(5*60000);
+    if (confirmLate) env.sql.exec("UPDATE calendar_slots SET status='published' WHERE slot_id='d'");
+    await runCalendarReminders(env);
+    if (!confirmLate) {
+      assert.equal(prompts.length,0);
+      t.mock.timers.tick(5*60000);
+      await runCalendarReminders(env);
+    }
+    await runCalendarReminders(env);
+  }
+  assert.equal(prompts.length,1);
+  assert.doesNotMatch(prompts[0],/UnconfirmedScene|lead content strategist|80-240/);
+  return {prompt:prompts[0],item:slot(env,'th')};
+}
+
+test('Kyiv morning continues yesterday and accepts a short observation without a question',async t=>{
+  const body='Дивно, як легко погодитись, коли вже набридло сперечатись.';
+  const {prompt,item}=await simulateThreads(t,false,{body_text:body});
+  assert.match(prompt,/Morning:.*optional/);
+  assert.match(prompt,/YesterdayScene/);
+  assert.doesNotMatch(prompt,/TodayScene/);
+  assert.equal(item.body_text,body);
+  assert.equal(item.status,'ready');
+});
+
+test('Kyiv evening uses today and selects the conversational option in one request',async t=>{
+  const body='Ти б сказав другу, що тобі не подобається його дівчина?';
+  const {prompt,item}=await simulateThreads(t,true,{body_text:'Це класичний мікроудар.',alternative:body});
+  assert.match(prompt,/Evening:/);
+  assert.match(prompt,/TodayScene/);
+  assert.doesNotMatch(prompt,/YesterdayScene/);
+  assert.equal(item.body_text,body);
+});
+
+test('evening text waits for late Instagram confirmation without generating twice',async t=>{
+  const {prompt,item}=await simulateThreads(t,true,{body_text:'Ти теж іноді передумуєш уже в ліфті?'},false,true);
+  assert.match(prompt,/TodayScene/);
+  assert.doesNotMatch(prompt,/YesterdayScene|UnconfirmedScene/);
+  assert.equal(item.status,'ready');
+});
+
+test('an unconfirmed Instagram post leaves Threads independent',async t=>{
+  const {prompt,item}=await simulateThreads(t,true,{body_text:'Хто теж пише відповідь у голові й забуває її надіслати?'},false);
+  assert.doesNotMatch(prompt,/YesterdayScene|TodayScene/);
+  assert.equal(item.status,'ready');
+});
+
+test('quotes and overlong alternatives are never made ready or truncated',async t=>{
+  const {item}=await simulateThreads(t,true,{body_text:'«Як хочеш»',alternative:'Думка '.repeat(40)});
+  assert.equal(item.status,'empty');
+  assert.equal(item.body_text,'');
+});
+
+test('prompt ranks only short videos, including when L1 has a short runtime and no watch URL',async t=>{
+  const {getTopInsightsForPrompt}=await import('../src/analytics.js');
+  const env=setup(t);
+  const addVideo=env.sql.prepare(`INSERT INTO analytics_videos
+    (brand_slug,platform,video_id,title,tier,views,duration_sec,published_at)
+    VALUES ('default','youtube',?,?,?,?,9,datetime('now','-2 days'))`);
+  for(const tier of ['t1','t1_1','t1_2','t2','t2_1','t2_2','l1']) addVideo.run(tier,tier+'-sample',tier,400);
+  const only=await getTopInsightsForPrompt(env,brand);
+  assert.ok(only.includes('youtube/L1'));
+  assert.match(only,/No short videos in this sample/);
+  assert.doesNotMatch(only,/SHORT VIDEO OPENINGS/);
+  for(const tier of ['t3','t4','t5']) addVideo.run(tier,tier+'-example',tier,90);
+  const mixed=await getTopInsightsForPrompt(env,brand);
+  assert.ok(mixed.includes('youtube/L1'));
+  const hooks=mixed.split('SHORT VIDEO OPENINGS')[1].split('Already Published')[0];
+  assert.match(hooks,/t3-example/);
+  assert.doesNotMatch(hooks,/-sample/);
+});
+
+test('saved council advice reaches both brand script context and the Worker pitch',async t=>{
+  const {default:app}=await import('../src/index.js');
+  const {getTopInsightsForPrompt}=await import('../src/analytics.js');
+  const env=setup(t);
+  env.WORKER_API_SECRET='local';
+  const headers={'X-Worker-Secret':'local','Content-Type':'application/json'};
+  const directive='Use an everyday example before the conclusion';
+  const saved=await app.fetch(new Request('https://worker.test/api/strategy/save',{
+    method:'POST',headers,body:JSON.stringify({brand_slug:brand,strategy:{next_week_directives:[directive]}})
+  }),env,{});
+  assert.equal((await saved.json()).ok,true);
+  env.sql.exec("INSERT INTO analytics_videos(brand_slug,platform,video_id,tier,views) VALUES ('default','youtube','clip','t3',30)");
+  const res=await app.fetch(new Request('https://worker.test/api/brands/default',{headers}),env,{});
+  assert.deepEqual((await res.json()).brand.council_directives,[directive]);
+  assert.ok((await getTopInsightsForPrompt(env,brand)).includes(directive));
+  assert.ok(!(await getTopInsightsForPrompt(env,'other')).includes(directive));
+});
+
+test('public tier labels preserve both variants of each static format',async()=>{
+  const {prettyTier}=await import('../src/calendar.js');
+  assert.deepEqual(['t1','t1_1','t2','t2_1','t3','t4','t5'].map(prettyTier),
+    ['T1.1','T1.2','T2.1','T2.2','T3','T4','T5']);
+});
+
+test('pitch, launch and vault use the same four labels as calendar buttons',async()=>{
+  const {t}=await import('../src/i18n.js');
+  const {prettyTier}=await import('../src/calendar.js');
+  for(const lang of ['en','uk','ru']) for(const code of ['t1','t1_1','t2','t2_1']){
+    const label=prettyTier(code);
+    for(const key of ['v_btn_'+code,'p_'+code+'_toast','p_'+code+'_msg','p_btn_'+label.toLowerCase().replace('.','_')]){
+      assert.ok(t(lang,key).includes(label),lang+' '+key+' '+t(lang,key));
+    }
+  }
+});
+
+test('script openings require a unique published ID on the same network and brand',async t=>{
+  const env=setup(t);
+  addJob(env);
+  add(env,'yt','published');
+  env.sql.exec(`UPDATE jobs SET script_json='{"hook":"Opening A","title":"Same title"}';
+    UPDATE calendar_slots SET external_id='123';
+    INSERT INTO analytics_videos(brand_slug,platform,video_id,title,tier,views,published_at) VALUES
+      ('default','youtube','123','Changed title','t3',90,datetime('now','-2 days')),
+      ('default','tiktok','123','Same title','t4',85,datetime('now','-2 days')),
+      ('default','youtube','456','Same title','t5',60,datetime('now','-2 days'))`);
+  const openings=async()=> (await (await internalGet(env,'strategy/context?brand=default')).json()).videos.map(v=>v.script_hook);
+  assert.deepEqual(await openings(),['Opening A',null,null]);
+  const {getTopInsightsForPrompt}=await import('../src/analytics.js');
+  const text=await getTopInsightsForPrompt(env,brand);
+  assert.ok(text.includes('Script opening: Opening A'));
+  assert.ok(text.includes('Title only, opening unknown: Same title'));
+  env.sql.exec("UPDATE jobs SET brand_slug='other'");
+  assert.deepEqual(await openings(),[null,null,null]);
+  env.sql.exec("UPDATE jobs SET brand_slug='default'");
+  add(env,'dup','published');
+  env.sql.exec("UPDATE calendar_slots SET external_id='123'");
+  assert.deepEqual(await openings(),[null,null,null]);
+});
+
+test('mock TikTok and Threads renew once and reuse fresh credentials',async t=>{
+  const env=setup(t);
+  const {getFreshTikTokToken}=await import('../src/tiktok.js');
+  const {refreshThreadsTokenIfNeeded}=await import('../src/threads.js');
+  env.TIKTOK_CLIENT_KEY='demo'; env.TIKTOK_CLIENT_SECRET='fixture';
+  env.sql.exec(`INSERT INTO tiktok_accounts(brand_slug,access_token,refresh_token,expires_at)
+    VALUES ('default','old','fixture','2001-01-01');
+    INSERT INTO settings(key,value) VALUES('th_oauth_default','{"access_token":"old","connected_at":"2001-01-01"}')`);
+  fetch.mock.mockImplementation(async()=>Response.json({access_token:'fresh',expires_in:5184000}));
+  for(const get of [getFreshTikTokToken,refreshThreadsTokenIfNeeded]){
+    for(let n=0;n<2;n++) assert.equal((await get(env,brand)).access_token,'fresh');
+  }
+  assert.equal(fetch.mock.calls.length,2);
+});
+
+test('calendar navigation never writes, even before a template upgrade', async t => {
+  const env = setup(t);
+  env.sql.exec("UPDATE settings SET value='9'; INSERT INTO settings(key,value) VALUES ('calendar_template_default','[{}]'); PRAGMA query_only=ON");
+  const before = env.sql.prepare('SELECT total_changes() n').get().n;
+  for (const tab of ['today','week','grid','grid_1','gaps','later']) await screen(env,'cal_view',tab);
+  assert.equal(env.sql.prepare('SELECT total_changes() n').get().n,before);
+});
+
+test('gap button and list agree on upcoming seven Kyiv days and leave past drafts alone', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T10:00:00Z') });
+  env.sql.exec(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,title,status) VALUES
+    ('old','default','2026-12-29T09:59:00.000Z','telegram','post','PastDraft','draft'),
+    ('next','default','2026-12-29T11:00:00.000Z','telegram','post','NearGap','draft'),
+    ('far','default','2027-01-04T22:00:00.000Z','telegram','post','FarGap','draft');
+    PRAGMA query_only=ON`);
+  for (const view of [await screen(env,'cal_view','gaps'),await screen(env,'cal_fill_next','0')]) {
+    assert.match(view.text,/NearGap/);
+    assert.doesNotMatch(view.text,/PastDraft|FarGap/);
+  }
+  env.sql.exec("PRAGMA query_only=OFF; UPDATE calendar_slots SET status='ready' WHERE slot_id='next'; PRAGMA query_only=ON");
+  await action(env,'cal_fill_next','0');
+  assert.doesNotMatch(globalThis.fetch.mock.calls.at(-1).arguments[1].body,/PastDraft|FarGap/);
+});
+
+test('replayed or outdated template buttons cannot undo changes', async t => {
+  const env = setup(t);
+  const buttons = async () => (await screen(env,'cal_view','grid_1')).actions.filter(x=>x.startsWith('cal_tpl_toggle:'));
+  const original = await buttons();
+  const [first, second] = original;
+  const click = b => action(env,'cal_tpl_toggle',b.split(':')[1]);
+  await click(first);
+  const changed = await buttons();
+  assert.notEqual(changed[0],first);
+  await click(first);
+  await click(second);
+  await click('cal_tpl_toggle:mon_tg|1');
+  assert.deepEqual(await buttons(),changed);
+  await click(changed[0]);
+  assert.deepEqual(await buttons(),original);
+});
+
+test('limits distinguish published slots from API quota and preserve zero calls', async t => {
+  const { buildLimitsReport } = await import('../src/reports.js');
+  const env = setup(t);
+  const before = await buildLimitsReport(env);
+  env.sql.exec(`INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json)
+    VALUES ('demo','default','Test','published','{"tier":"t2_1","duration":5,"scene_count":10,"flux_calls":0}');
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,updated_at) VALUES
+    ('ig','default','x','instagram','reels','published',datetime('now')),
+    ('yt','default','x','youtube','shorts','published',datetime('now')),
+    ('th','default','x','threads','text','published',datetime('now','-25 hours'))`);
+  const after = await buildLimitsReport(env);
+  assert.match(after,/YouTube .*<b>1<\/b>/);
+  assert.match(after,/Threads .*<b>0<\/b>/);
+  for (const label of ['Gemini TTS','CF AI FLUX']) {
+    const line = report => report.split('\n').find(x=>x.includes(label));
+    assert.ok(line(after));
+    assert.equal(line(after),line(before));
+  }
+});
+
+test('auto text is visible in the briefing and calendar but never steals a manual gap', async t => {
+  const {getCalendarDigestSummary} = await import('../src/calendar.js');
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T14:49:00Z')});
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tg_publish_mode','auto')");
+  await sync(env);
+  env.sql.exec(`UPDATE calendar_slots SET status='published' WHERE scheduled_utc < '2026-12-29T14:49:00.000Z'
+    OR scheduled_utc > '2026-12-29T21:59:00.000Z' OR platform IN ('instagram','tiktok')`);
+  const d = await getCalendarDigestSummary(env,brand);
+  assert.deepEqual(d.gaps48h.map(s=>s.platform),['youtube']);
+  const day = await screen(env,'cal_view','today');
+  const brief = await buildMorningPage(env);
+  for (const time of ['19:00','19:40','20:30']) {
+    for (const msg of [day.text, brief]) assert.match(msg,new RegExp('🔵 .*'+time));
+  }
+  const gaps = await screen(env,'cal_view','gaps');
+  assert.match(gaps.text,/19:35/);
+  assert.doesNotMatch(gaps.text,/19:00|19:40|20:30/);
+  assert.match((await screen(env,'cal_fill_next','0')).text,/19:35/);
+  const th = d.todaySlots.find(s=>s.platform==='threads' && s.waitingForText);
+  assert.match((await screen(env,'cal_open',th.slot_id)).text,/🔵/);
+  env.sql.exec("UPDATE settings SET value='manual' WHERE key='threads_publish_mode'");
+  assert.deepEqual((await getCalendarDigestSummary(env,brand)).gaps48h.map(s=>s.platform),['youtube','threads']);
+});
+
+test('a manual draft remains actionable and overdue empty text cannot be the next gap',async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T17:52:00Z')});
+  await sync(env);
+  env.sql.exec("UPDATE calendar_slots SET status='draft' WHERE platform='threads' AND scheduled_utc='2026-12-29T18:30:00.000Z'");
+  const day=await screen(env,'cal_view','today');
+  assert.match(day.text,/🔴 .*19:40/);
+  assert.match(day.text,/🟡 .*20:30/);
+  assert.match((await screen(env,'cal_fill_next','0')).text,/20:30/);
+});
+
+test('manual slots cannot crowd scheduled auto text out of the generation batch',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T18:15:00Z')});
+  env.GEMINI_API_KEY='mock';
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tg_publish_mode','manual');
+    INSERT INTO brands(slug,display_name,language) VALUES ('default','Test','uk');`);
+  const insert=env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format) VALUES (?,'default',?,?,?)");
+  for(let i=0;i<3;i++) insert.run('manual'+i,'2026-12-29T18:29:00.000Z','telegram','post');
+  insert.run('due','2026-12-29T18:30:00.000Z','threads','text');
+  insert.run('early','2026-12-29T18:31:00.000Z','threads','text');
+  fetch.mock.mockImplementation(async()=>Response.json({candidates:[{content:{parts:[{text:JSON.stringify({
+    body_text:'Ти б сказав другу, що тобі не подобається його дівчина?'
+  })}]}}]}));
+  await runCalendarReminders(env);
+  assert.equal(slot(env,'due').status,'ready');
+  for(const id of ['manual0','manual1','manual2','early']) assert.equal(slot(env,id).status,'empty');
+});
+
+for (const manual of [false,true]) {
+  test('YouTube announcement requests a large web preview without stock photos: '+(manual?'manual':'scheduled'),async t=>{
+    const {runCalendarReminders}=await import('../src/calendar.js');
+    const env=setup(t);
+    env.PEXELS_API_KEY='mock';
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:00Z')});
+    env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tg_channel_default','{"chat_id":"-100001"}'),('tg_publish_mode','auto');
+      INSERT INTO analytics_videos(brand_slug,platform,video_id,title,tier,published_at)
+      VALUES('default','youtube','abc123_X-yZ','Demo','l1',datetime('now'))`);
+    await sync(env);
+    const post=env.sql.prepare("SELECT * FROM calendar_slots WHERE source='yt_l1_crosspost'").get();
+    const url='https://www.youtube.com/watch?v=abc123_X-yZ';
+    assert.ok(post.body_text.endsWith(url));
+    if(manual) env.sql.prepare("UPDATE calendar_slots SET body_text=? WHERE slot_id=?").run('Demo\nhttps://youtu.be/abc123_X-yZ',post.slot_id);
+    const sent=[];
+    fetch.mock.mockImplementation(async (endpoint,init)=>{
+      sent.push([endpoint,JSON.parse(init.body)]);
+      return Response.json({ok:true,result:{message_id:77}});
+    });
+    t.mock.timers.tick(Date.parse(post.scheduled_utc)-Date.now());
+    if(manual) await action(env,'cal_pub_now',post.slot_id);
+    else await runCalendarReminders(env);
+    assert.equal(slot(env,post.slot_id).status,'published');
+    assert.equal(slot(env,post.slot_id).external_id,'77');
+    assert.ok(sent.every(([endpoint])=>!(/pexels|sendPhoto|sendVideo/.test(endpoint))));
+    const channel=sent.filter(([,payload])=>payload.chat_id==='-100001');
+    assert.equal(channel.length,1);
+    const [endpoint,payload]=channel[0];
+    assert.match(endpoint,/sendMessage$/);
+    assert.equal(payload.disable_web_page_preview,undefined);
+    assert.deepEqual(payload.link_preview_options,{url,prefer_large_media:true,show_above_text:true,is_disabled:false});
+    assert.ok(payload.text.includes('abc123_X-yZ'));
+  });
+}
+
+test('ordinary Telegram text keeps the usual preview settings even with a YouTube link',async t=>{
+  const env=setup(t);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tg_channel_default','{"chat_id":"-100001"}');
+    INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc,status,body_text)
+    VALUES('regular','default','telegram','post',datetime('now'),'ready','https://youtu.be/abc123_X-yZ')`);
+  await action(env,'cal_pub_now','regular');
+  const msg=fetch.mock.calls.map(c=>JSON.parse(c.arguments[1].body)).find(m=>m.chat_id==='-100001');
+  assert.equal(msg.disable_web_page_preview,true);
+  assert.equal(msg.link_preview_options,undefined);
+});
+
+test('TikTok photo carousel stays manual in Inbox mode and confirmation never dispatches',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  fetch.mock.mockImplementation(async()=>Response.json({ok:true,result:{message_id:42}}));
+  env.sql.exec("UPDATE settings SET value='uk' WHERE key='ui_lang'");
+  env.TELEGRAM_CHAT_ID='1';
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  addJob(env);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    UPDATE jobs SET video_meta_json='{"tier":"t2"}' WHERE job_id='j';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text,drive_url)
+    VALUES('slides','default','2026-10-01T10:05:00.000Z','tiktok','carousel','ready','j','t2.1','Збережіть це відео #demo','https://example.org/slides')`);
+  await runCalendarReminders(env);
+  const msg=JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+  assert.match(msg.text,/вручну.*Inbox/);
+  assert.match(msg.text,/Збережіть цю добірку #demo/);
+  assert.doesNotMatch(msg.text,/закріпи|5 слайдів/);
+  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:slides');
+  t.mock.timers.tick(300000);
+  await runCalendarReminders(env);
+  assert.equal(slot(env,'slides').status,'ready');
+  assert.equal(fetch.mock.calls.length,1);
+  await action(env,'cal_done','slides');
+  const published=slot(env,'slides');
+  assert.equal(published.status,'published');
+  await action(env,'cal_done','slides');
+  assert.deepEqual(slot(env,'slides'),published);
+  assert.ok(fetch.mock.calls.every(c=>c.arguments[0].startsWith('https://api.telegram.org/')));
+});
+
+test('photo draft reserves once, validates ordered IDs, restricts staging and expires public copies',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const app=(await import('../src/index.js')).default;
+  const env=setup(t);
+  const cache = new Map();
+  const origin='https://media.example.org';
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TIKTOK_VERIFIED_PHOTO_ORIGIN:origin,
+    TT_PHOTOS:{put:async(k,data,opts)=>{assert.equal(opts.expirationTtl,7200);cache.set(k,data);},get:async k=>cache.get(k)}});
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  addJob(env);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    UPDATE jobs SET video_meta_json='{"tier":"t2_1","carousel_file_ids_9x16":["a","b"]}' WHERE job_id='j';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text)
+    VALUES('slides','default','2026-10-01T10:05:00.000Z','tiktok','carousel','ready','j','t2_1','Caption')`);
+  await Promise.all([runCalendarReminders(env),runCalendarReminders(env)]);
+  assert.equal(fetch.mock.calls.length,1);
+  assert.equal(slot(env,'slides').status,'dispatched');
+  const post=(params,secret='test')=>app.fetch(new Request(origin+'/api/tiktok/photos',{
+    method:'POST',headers:{'X-Worker-Secret':secret},body:JSON.stringify({
+      slot_id:'slides',brand:'default',job_id:'j',op:'claim',ids:['a','b'],...params})}),env,{});
+  assert.equal((await post({},'bad')).status,403);
+  assert.equal((await post({brand:'other'})).status,409);
+  assert.equal((await post({ids:['b','a']})).status,409);
+  const {lease}=await (await post({})).json();
+  assert.ok(lease);
+  assert.equal((await post({})).status,409);
+  const {url}=await (await post({op:'slide',lease,jpeg:'/9j/2Q=='})).json();
+  assert.ok(url.startsWith(origin+'/tt-slides/'));
+  const get=method=>app.fetch(new Request(url,{method}),env,{});
+  assert.equal((await get('HEAD')).headers.get('content-type'),'image/jpeg');
+  assert.equal((await get('GET')).status,200);
+  cache.clear();
+  assert.equal((await get('GET')).status,404);
+  await action(env,'cal_done','slides');
+  assert.equal((await post({op:'slide',lease,jpeg:'/9j/2Q=='})).status,409);
+});
+
+test('X reminder keeps the post and optional reply separate with a single tier',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  fetch.mock.mockImplementation(async()=>Response.json({ok:true,result:{message_id:42}}));
+  env.TELEGRAM_CHAT_ID='1';
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  env.sql.exec(`UPDATE settings SET value='uk' WHERE key='ui_lang';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,target_tier,body_text,extra_text)
+    VALUES('xt','default','2026-10-01T10:05:00.000Z','x','text','ready','t0','Main thought','Second thought')`);
+  await runCalendarReminders(env);
+  const msg=JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+  assert.equal(msg.text.match(/T0/g)?.length,1);
+  assert.match(msg.text,/<code>Main thought<\/code>[\s\S]*Відповідь за бажанням[\s\S]*<code>Second thought<\/code>/);
+  assert.doesNotMatch(msg.text,/закріплений|додай 1-шу/);
+  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:xt');
+});
+
+test('photo Inbox requires explicit deployment choice, HTTPS Worker and dedicated KV',async()=>{
+  const {photoOrigin}=await import('../src/tiktok_photos.js');
+  const env={WORKER_PUBLIC_URL:'https://media.example.org',TT_PHOTOS:{}};
+  assert.equal(photoOrigin(env),'');
+  env.TT_PHOTO_INBOX='enabled';
+  assert.equal(photoOrigin(env),env.WORKER_PUBLIC_URL);
+  assert.equal(photoOrigin({...env,TT_PHOTOS:null}),'');
+  for (const url of ['http://media.example.org','https://media.example.org/x','https://u:p@media.example.org']) {
+    assert.equal(photoOrigin({...env,WORKER_PUBLIC_URL:url}),'');
+  }
+});

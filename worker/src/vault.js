@@ -193,7 +193,7 @@ export async function sendVaultList(env, chatId, editMsgId = null) {
     `UPDATE jobs SET status = 'published', updated_at = datetime('now')
      WHERE status IN ('vaulted', 'scheduled')
      AND EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status = 'published')
-     AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing'))`
+     AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched'))`
   ).run().catch(() => {});
 
   const brandSlug = await getActiveBrand(env);
@@ -206,7 +206,7 @@ export async function sendVaultList(env, chatId, editMsgId = null) {
       `SELECT COUNT(*) AS cnt FROM jobs j
        WHERE j.status = 'vaulted'
        AND (j.brand_slug = ? OR j.brand_slug IS NULL OR j.brand_slug = '')
-       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))`
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched', 'published'))`
     ).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
     env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
     env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`).bind(brandSlug).first().catch(() => ({ cnt: 0 })),
@@ -270,7 +270,7 @@ export async function sendVaultTab(env, chatId, tab, editMsgId = null) {
         `SELECT * FROM jobs j
          WHERE j.status = 'vaulted'
          AND (j.brand_slug = ? OR j.brand_slug IS NULL OR j.brand_slug = '')
-         AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'published'))
+         AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = j.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched', 'published'))
          ORDER BY j.updated_at DESC LIMIT 10`
       ).bind(brandSlug).all();
 
@@ -516,7 +516,8 @@ async function sendManualPublishReminder(env, j, meta, manualTargets) {
 export async function runScheduledPublications(env) {
   const lang = await getUiLang(env);
   const rows = await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'scheduled'`
+    `SELECT * FROM jobs WHERE status = 'scheduled'
+     AND NOT EXISTS (SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id)`
   ).all();
   const list = (rows?.results || []).sort((a, b) => {
     let ta = Number.POSITIVE_INFINITY;
@@ -544,12 +545,7 @@ export async function runScheduledPublications(env) {
     if (Number.isNaN(targetMs)) continue;
 
     if (manualTargets.length > 0 && !meta.manual_reminder_sent && targetMs <= nowMs + 5 * 60_000 + 30_000) {
-      const trackedInCal = await env.DB.prepare(
-        `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND status IN ('ready', 'publishing', 'published') LIMIT 1`
-      ).bind(j.job_id).first().catch(() => null);
-      if (!trackedInCal) {
-        await sendManualPublishReminder(env, j, meta, manualTargets);
-      }
+      await sendManualPublishReminder(env, j, meta, manualTargets);
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
         `UPDATE jobs SET video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
@@ -560,17 +556,11 @@ export async function runScheduledPublications(env) {
       continue;
     }
 
-    const hasCalSlot = await env.DB.prepare(
-      `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND status IN ('ready', 'dispatched', 'publishing', 'published') LIMIT 1`
-    ).bind(j.job_id).first().catch(() => null);
-    if (hasCalSlot) {
-      continue;
-    }
-
     if (targetMs > nowMs + 60_000) continue;
 
     const claim = await env.DB.prepare(
-      `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status = 'scheduled'`
+      `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status = 'scheduled'
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id)`
     ).bind(j.job_id).run();
     if (!(claim?.meta?.changes > 0)) continue;
 

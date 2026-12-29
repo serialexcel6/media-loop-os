@@ -1,3 +1,4 @@
+import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
   finalizeCalendarSlotResult,
   getCalendarDigestSummary,
@@ -75,6 +76,7 @@ import { syncXAnalytics } from "./x.js";
 import {
   getTelegramChannelConfig,
   getTopAnalyticsVideos,
+  withScriptOpenings,
   handleAnalyticsCallback,
   handleAnalyticsCommand,
   handleLogTikTokCommand,
@@ -104,7 +106,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.7.4";
+const OS_VERSION = "6.7.5";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -910,6 +912,12 @@ export default {
       return Response.json({ ok: true, service: "media-loop-os-hub", stage: OS_VERSION });
     }
 
+    if (url.pathname.startsWith("/tt-slides/")) return serveSlide(request, env);
+    if (request.method === "POST" && url.pathname === "/api/tiktok/photos") {
+      if (!env.WORKER_API_SECRET || !isAuthorizedInternal(request, env)) return new Response(null, {status:403});
+      return photoStage(env, await request.json());
+    }
+
     // Public legal & TikTok Login Kit OAuth endpoints
     const ttVerifyMatch = url.pathname.match(/^\/tiktok([A-Za-z0-9]{16,64})\.txt$/);
     if (request.method === "GET" && ttVerifyMatch) {
@@ -1032,15 +1040,22 @@ export default {
         "settings", "calendar_slots",
       ];
       const reqTable = String(url.searchParams.get("table") || "").trim();
-      const tables = reqTable && allTables.includes(reqTable) ? [reqTable] : allTables;
+      if (reqTable && !allTables.includes(reqTable)) {
+        return Response.json({ ok: false, error: "invalid_table" }, { status: 400 });
+      }
+      const tables = reqTable ? [reqTable] : allTables;
+      const tableCounts = {};
       const rowLimit = Math.max(1, Math.min(2000, Number(url.searchParams.get("limit")) || 2000));
       const rowOffset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
       const dump = {};
       let totalRows = 0;
       for (const tbl of tables) {
         try {
-          const res = await env.DB.prepare(`SELECT * FROM ${tbl} LIMIT ? OFFSET ?`).bind(rowLimit, rowOffset).all();
-          let rows = res?.results || [];
+          const res = await env.DB.prepare(`SELECT * FROM ${tbl} ORDER BY rowid LIMIT ? OFFSET ?`).bind(rowLimit, rowOffset).all();
+          const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${tbl}`).first();
+          if (!Array.isArray(res?.results) || !Number.isSafeInteger(count?.n)) throw new Error("export_failed");
+          tableCounts[tbl] = count.n;
+          let rows = res.results;
           if (tbl === "jobs") {
             rows = rows.map((r) => (r && r.video_meta_json ? { ...r, video_meta_json: stripPreviewThumbB64(r.video_meta_json) } : r));
           } else if (tbl === "tiktok_accounts") {
@@ -1052,7 +1067,7 @@ export default {
           } else if (tbl === "settings") {
             rows = rows.map((r) => {
               const k = String(r.key || "").toLowerCase();
-              if (k.includes("token") || k.includes("secret") || k.includes("oauth") || k.includes("ig_config") || k.includes("threads_config")) {
+              if (/api[_-]?key|password|credential|private[_-]?key/i.test(k) || k.includes("token") || k.includes("secret") || k.includes("oauth") || k.includes("ig_config") || k.includes("threads_config")) {
                 return { ...r, value: "[REDACTED_IN_BACKUP]" };
               }
               return r;
@@ -1061,7 +1076,7 @@ export default {
           dump[tbl] = rows;
           totalRows += rows.length;
         } catch (err) {
-          dump[tbl] = { error: String(err) };
+          return Response.json({ ok: false, table: tbl, error: "export_failed" }, { status: 503 });
         }
       }
       return Response.json({
@@ -1069,6 +1084,7 @@ export default {
         version: `v${OS_VERSION}`,
         exported_at: new Date().toISOString(),
         total_rows: totalRows,
+        table_counts: tableCounts,
         tables: dump,
       });
     }
@@ -1092,9 +1108,16 @@ export default {
       const brandSlug = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
       const brand = await getBrandProfile(env, brandSlug);
       const vidsRes = await env.DB.prepare(
-        `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves, avg_watch_sec, full_watch_rate
-         FROM analytics_videos WHERE brand_slug = ? ORDER BY views DESC LIMIT 60`
-      ).bind(brandSlug).all().catch(() => ({ results: [] }));
+        `WITH ranked AS (
+           SELECT platform, video_id, title, url, published_at, updated_at, duration_sec, tier, source,
+                  views, likes, comments, shares, saves, avg_watch_sec, full_watch_rate,
+                  ROW_NUMBER() OVER (ORDER BY views DESC, id DESC) AS by_views,
+                  ROW_NUMBER() OVER (PARTITION BY platform ORDER BY
+                    COALESCE(NULLIF(published_at,''), updated_at) DESC, id DESC) AS by_date
+           FROM analytics_videos WHERE brand_slug = ?
+         )
+         SELECT * FROM ranked WHERE by_views <= 60 OR by_date <= 20 ORDER BY by_views`
+      ).bind(brandSlug).all();
       const audRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`audience_profile:${brandSlug}`).first().catch(() => null);
       const outRes = await env.DB.prepare(
         `SELECT handle, title, url, views, median_views, outlier_score, analysis_json
@@ -1114,7 +1137,7 @@ export default {
       return Response.json({
         ok: true,
         brand,
-        videos: vidsRes?.results || [],
+        videos: await withScriptOpenings(env, brandSlug, vidsRes?.results || []),
         audience_profile,
         competitor_outliers: outRes?.results || [],
         breakouts,
@@ -1154,8 +1177,12 @@ export default {
       const brand = url.searchParams.get("brand") || (await getActiveBrand(env));
       const platform = url.searchParams.get("platform") || "";
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 120));
-      const videos = await getTopAnalyticsVideos(env, brand, limit, platform);
-      return Response.json({ ok: true, brand_slug: brand, videos });
+      try {
+        const videos = await getTopAnalyticsVideos(env, brand, limit, platform, true);
+        return Response.json({ ok: true, brand_slug: brand, videos });
+      } catch {
+        return Response.json({ ok: false, error: "Analytics unavailable" }, { status: 503 });
+      }
     }
 
     if (request.method === "GET" && url.pathname === "/api/competitors") {
@@ -1235,6 +1262,26 @@ export default {
       return Response.json({ ok: true, job_id: body.job_id });
     }
 
+    const reviewMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/preview-review$/);
+    if (reviewMatch && request.method === "POST") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      const body = await request.json().catch(() => null);
+      if (!body?.brand_slug || body.review?.score == null ||
+          !Object.hasOwn(body, "expected_script") || !Object.hasOwn(body, "expected_meta")) {
+        return Response.json({ ok: false }, { status: 400 });
+      }
+      // Never replay the job snapshot after an asynchronous review.
+      const saved = await env.DB.prepare(
+        `UPDATE jobs SET video_meta_json = json_set(COALESCE(NULLIF(video_meta_json, ''), '{}'),
+           '$.preview_review', json(?)), updated_at = datetime('now')
+         WHERE job_id = ? AND brand_slug = ? AND script_json IS ? AND video_meta_json IS ?
+           AND status NOT IN ('archived','deleted')`
+      ).bind(JSON.stringify(body.review), reviewMatch[1], body.brand_slug,
+             body.expected_script, body.expected_meta).run();
+      if (saved.meta?.changes !== 1) return Response.json({ ok: false }, { status: 409 });
+      return Response.json({ ok: true, job_id: reviewMatch[1] });
+    }
+
     const jobMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)$/);
     if (jobMatch && request.method === "GET") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
@@ -1256,29 +1303,34 @@ export default {
         return Response.json({ ok: false, error: "valid status is required" }, { status: 400 });
       }
       const targetJobId = statusMatch[1];
-      let updRes;
-      if (body.external_ids && typeof body.external_ids === "object" && Object.keys(body.external_ids).length) {
-        const curJob = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(targetJobId).first();
-        if (!curJob) return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
-        let meta = {};
-        try { meta = JSON.parse(curJob.video_meta_json || "{}"); } catch {}
-        const prevReceipts = (meta.publish_receipts && typeof meta.publish_receipts === "object") ? meta.publish_receipts : {};
-        meta.publish_receipts = { ...prevReceipts, ...body.external_ids, updated_at: new Date().toISOString() };
-        for (const k of ["youtube_video_id", "youtube_url", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
-          if (body.external_ids[k]) meta[k] = String(body.external_ids[k]);
+      // Stage 2 reports one platform at a time. Update receipts and the job
+      // together so a late platform result cannot close an unfinished job.
+      const external = body.external_ids && typeof body.external_ids === "object" && !Array.isArray(body.external_ids)
+        ? body.external_ids : {};
+      const patch = {};
+      if (Object.keys(external).length) {
+        patch.publish_receipts = { ...external, updated_at: new Date().toISOString() };
+        for (const key of ["youtube_video_id", "youtube_url", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
+          if (external[key]) patch[key] = String(external[key]);
         }
-        updRes = await env.DB.prepare(`UPDATE jobs SET status = ?, video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`)
-          .bind(nextStatus, JSON.stringify(meta), targetJobId)
-          .run();
-      } else {
-        updRes = await env.DB.prepare(`UPDATE jobs SET status = ?, updated_at = datetime('now') WHERE job_id = ?`)
-          .bind(nextStatus, targetJobId)
-          .run();
       }
-      if (!(updRes?.meta?.changes > 0)) {
-        return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
-      }
-      return Response.json({ ok: true, status: nextStatus, changes: updRes.meta.changes });
+      const updated = await env.DB.prepare(
+        `UPDATE jobs SET status = CASE
+           WHEN ?1 IN ('scheduled','vaulted','published') AND EXISTS (
+             SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id
+              AND status IN ('draft','ready','publishing','dispatched')
+           ) THEN 'scheduled'
+           WHEN ?1 IN ('scheduled','vaulted') AND EXISTS (
+             SELECT 1 FROM calendar_slots WHERE job_id = jobs.job_id AND status = 'published'
+           ) THEN 'published'
+           ELSE ?1 END,
+         video_meta_json = CASE WHEN ?2 IS NULL THEN video_meta_json
+           ELSE json_patch(COALESCE(NULLIF(video_meta_json,''),'{}'), ?2) END,
+         updated_at = datetime('now')
+         WHERE job_id = ?3 RETURNING status`
+      ).bind(nextStatus, patch.publish_receipts ? JSON.stringify(patch) : null, targetJobId).first();
+      if (!updated) return Response.json({ ok: false, error: "job_not_found" }, { status: 404 });
+      return Response.json({ ok: true, status: updated.status, changes: 1 });
     }
 
     if (request.method === "POST" && url.pathname === "/api/interruptions") {

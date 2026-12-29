@@ -51,7 +51,11 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{worker_url}{path}", data=data, method=method, headers=headers)
     try:
-        with urlopen_with_retry(req, timeout=30) as resp:
+        # Publishing POSTs cannot be replayed safely after a lost response.
+        publish_post = method == "POST" and path in {
+            "/api/tiktok/photos", "/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish",
+        }
+        with urlopen_with_retry(req, timeout=30, max_attempts=1 if publish_post else 4) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -223,6 +227,8 @@ def main() -> int:
     job_id = args.job_id.strip()
     only = args.only.strip() or "all"
     slot_id = str(args.slot_id or "").strip()
+    if slot_id and only == "all":
+        parser.error("--slot-id requires one specific --only platform")
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     tg_channel = os.environ.get("TG_CHANNEL_ID", "").strip()
@@ -291,6 +297,8 @@ def main() -> int:
     errors: list[tuple[str, str]] = []
     external_ids: dict[str, str] = {}
     slot_outcomes: dict[str, dict] = {}
+    attempted: set[str] = set()
+    caption_notice = ""
 
     is_static_t1 = tier in ("t1", "t1_1") and bool(video_meta.get("is_static_card") or video_meta.get("file_id_4x5") or video_meta.get("file_id_9x16"))
     brand_slug_pub = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
@@ -314,11 +322,13 @@ def main() -> int:
             elif tg_channel and g_token and fid_4x5:
                 try:
                     photo_4x5 = download_file(g_token, fid_4x5, out_dir / f"{job_id}_4x5.png")
+                    attempted.add("tg")
                     pub_resp = publish_photo_to_channel(tg_token, tg_channel, photo_4x5, tg_caption)
                     if pub_resp.get("ok"):
                         tg_mid = str((pub_resp.get("result") or {}).get("message_id") or "")
-                        if tg_mid:
-                            external_ids["telegram_message_id"] = tg_mid
+                        if not tg_mid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["telegram_message_id"] = tg_mid
                         slot_outcomes["telegram"] = {"status": "published", "external_id": tg_mid}
                         published_targets.append(t("pub_tg_photo_ok", ch=tg_channel))
                     else:
@@ -331,6 +341,7 @@ def main() -> int:
         if only == "all":
             if th_mode == "auto" and pub_url_4x5:
                 try:
+                    attempted.add("th")
                     th_res = _worker_request("POST", "/api/threads/publish", {
                         "brand_slug": brand_slug_pub,
                         "text": tg_caption or str(script.get("title") or ""),
@@ -338,8 +349,9 @@ def main() -> int:
                     })
                     if th_res.get("ok"):
                         th_pid = str(th_res.get("post_id") or "")
-                        if th_pid:
-                            external_ids["threads_post_id"] = th_pid
+                        if not th_pid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["threads_post_id"] = th_pid
                         slot_outcomes["threads"] = {"status": "published", "external_id": th_pid}
                         published_targets.append(t("pub_th_photo_ok"))
                     else:
@@ -384,12 +396,14 @@ def main() -> int:
                     slide_paths: list[Path] = []
                     for idx, fid in enumerate(carousel_file_ids, start=1):
                         slide_paths.append(download_file(g_token, str(fid), out_dir / f"slide_{idx:02d}.png"))
+                    attempted.add("tg")
                     pub_resp = send_media_group(tg_token, tg_channel, slide_paths, caption=tg_caption)
                     if pub_resp.get("ok"):
                         tg_res = pub_resp.get("result")
                         tg_mid = str(tg_res[0].get("message_id") or "") if isinstance(tg_res, list) and tg_res else ""
-                        if tg_mid:
-                            external_ids["telegram_message_id"] = tg_mid
+                        if not tg_mid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["telegram_message_id"] = tg_mid
                         slot_outcomes["telegram"] = {"status": "published", "external_id": tg_mid}
                         published_targets.append(t("pub_tg_album_ok", ch=tg_channel, n=len(slide_paths)))
                     else:
@@ -402,6 +416,7 @@ def main() -> int:
         if only == "all":
             if th_mode == "auto" and len(pub_urls_4x5) >= 2:
                 try:
+                    attempted.add("th")
                     th_res = _worker_request("POST", "/api/threads/publish", {
                         "brand_slug": brand_slug_pub,
                         "text": tg_caption or str(script.get("title") or ""),
@@ -409,8 +424,9 @@ def main() -> int:
                     })
                     if th_res.get("ok"):
                         th_pid = str(th_res.get("post_id") or "")
-                        if th_pid:
-                            external_ids["threads_post_id"] = th_pid
+                        if not th_pid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["threads_post_id"] = th_pid
                         slot_outcomes["threads"] = {"status": "published", "external_id": th_pid}
                         published_targets.append(t("pub_th_car_ok", n=len(pub_urls_4x5)))
                     else:
@@ -423,6 +439,7 @@ def main() -> int:
             if len(pub_urls_4x5) >= 2:
                 try:
                     ig_cap = _build_ig_caption(script)
+                    attempted.add("ig")
                     ig_res = _publish_instagram_via_worker(
                         brand_slug_pub,
                         "carousel",
@@ -431,8 +448,9 @@ def main() -> int:
                     )
                     if ig_res.get("ok"):
                         ig_mid = str(ig_res.get("media_id") or ig_res.get("id") or "")
-                        if ig_mid:
-                            external_ids["instagram_media_id"] = ig_mid
+                        if not ig_mid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["instagram_media_id"] = ig_mid
                         slot_outcomes["instagram"] = {"status": "published", "external_id": ig_mid}
                         st_ok = False
                         try:
@@ -449,7 +467,28 @@ def main() -> int:
                     errors.append(("ig", f"Instagram carousel: {exc}"))
             elif only == "instagram":
                 errors.append(("ig", t("pub_ig_car_no_urls")))
-        if only in ("all", "tiktok"):
+        photo_mode = ""
+        if only == "tiktok" and slot_id:
+            from core.tiktok_photos import deliver
+            try:
+                status, pid = deliver(_worker_request, download_file, g_token, brand_slug_pub,
+                                      job_id, slot_id, video_meta.get("carousel_file_ids_9x16"), script)
+            except Exception:
+                print("[publish] Photo request not claimed. Check calendar before retrying.", flush=True)
+                return 1
+            if status != "FAILED":
+                photo_mode = {"SEND_TO_USER_INBOX":"inbox", "PROCESSING_DOWNLOAD":"processing",
+                              "PROCESSING_UPLOAD":"processing"}.get(status, "unconfirmed")
+                if pid:
+                    external_ids["tiktok_publish_id"] = pid
+                slot_outcomes["tiktok"] = {"status":"manual_required", "mode":photo_mode, "external_id":pid}
+                if photo_mode == "inbox":
+                    manual_notes.append(t("pub_tt_photos_inbox"))
+                elif photo_mode == "processing":
+                    manual_notes.append(t("pub_tt_processing", st=status))
+                else:
+                    manual_notes.append(t("pub_check_platform"))
+        if only in ("all", "tiktok") and not photo_mode:
             try:
                 send_tiktok_publish_kit(
                     bot_token=tg_token,
@@ -484,7 +523,10 @@ def main() -> int:
         )
         master_mp4: Path | None = None
         if need_media_download and g_token and drive_file_id:
-            master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
+            try:
+                master_mp4 = download_file(g_token, drive_file_id, out_dir / readable_name)
+            except Exception as exc:
+                print(f"[publish] media download failed ({type(exc).__name__})", flush=True)
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
@@ -493,11 +535,13 @@ def main() -> int:
                 try:
                     tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
                     tg_video = _ensure_telegram_size_limit(master_mp4)
+                    attempted.add("tg")
                     pub_resp = publish_video_to_channel(tg_token, tg_channel, tg_video, tg_caption)
                     if pub_resp.get("ok"):
                         tg_mid = str((pub_resp.get("result") or {}).get("message_id") or "")
-                        if tg_mid:
-                            external_ids["telegram_message_id"] = tg_mid
+                        if not tg_mid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["telegram_message_id"] = tg_mid
                         slot_outcomes["telegram"] = {"status": "published", "external_id": tg_mid}
                         published_targets.append(t("pub_tg_vid_ok", ch=tg_channel))
                     else:
@@ -515,7 +559,7 @@ def main() -> int:
             elif yt_token and master_mp4:
                 live_yt = _already_live_on_platform(brand_slug_pub, "youtube", dedup_titles)
                 if live_yt:
-                    slot_outcomes["youtube"] = {"status": "published", "mode": "dedup_analytics"}
+                    slot_outcomes["youtube"] = {"status": "manual_required", "mode": "possible_duplicate"}
                     manual_notes.append(t("pub_yt_dup_blocked", title=live_yt[:60]))
                 else:
                     try:
@@ -524,6 +568,7 @@ def main() -> int:
                         yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
                         is_ai_video = tier in ("t3", "t4", "t5")
                         eff_privacy = "unlisted" if yt_privacy in ("manual", "off") else yt_privacy
+                        attempted.add("yt")
                         yt_info = upload_youtube_short(
                             access_token=yt_token,
                             video_path=master_mp4,
@@ -535,8 +580,9 @@ def main() -> int:
                         )
                         yt_vid = str(yt_info.get("video_id") or yt_info.get("id") or "")
                         yt_url = str(yt_info.get("url") or "")
-                        if yt_vid:
-                            external_ids["youtube_video_id"] = yt_vid
+                        if not yt_vid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["youtube_video_id"] = yt_vid
                         if yt_url:
                             external_ids["youtube_url"] = yt_url
                         slot_outcomes["youtube"] = {"status": "published", "external_id": yt_vid, "external_url": yt_url}
@@ -544,7 +590,7 @@ def main() -> int:
                     except Exception as exc:
                         errors.append(("yt", f"YouTube Shorts: {exc}"))
             else:
-                errors.append(("yt", t("pub_yt_no_token")))
+                errors.append(("yt", t("pub_yt_no_token" if not yt_token else "pub_media_missing")))
 
         if only in ("all", "tiktok"):
             if only == "all" and tt_mode in ("manual", "off"):
@@ -568,23 +614,33 @@ def main() -> int:
                 brand_slug = str(job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default").strip()
                 live_tt = _already_live_on_platform(brand_slug, "tiktok", dedup_titles)
                 if live_tt:
-                    slot_outcomes["tiktok"] = {"status": "published", "mode": "dedup_analytics"}
+                    slot_outcomes["tiktok"] = {"status": "manual_required", "mode": "possible_duplicate"}
                     manual_notes.append(t("pub_tt_dup_blocked", title=live_tt[:60]))
                 else:
                     tt_uploaded = False
                     if master_mp4:
                         try:
+                            attempted.add("tt")
                             tt_info = upload_video_to_tiktok_inbox(brand_slug, master_mp4)
                             tt_uploaded = bool(tt_info.get("ok"))
                             tt_st = str(tt_info.get("status") or "UNKNOWN")
                             if tt_uploaded:
                                 tt_pid = str(tt_info.get("publish_id") or "")
-                                if tt_pid:
-                                    external_ids["tiktok_publish_id"] = tt_pid
-                                slot_outcomes["tiktok"] = {"status": "manual_required", "external_id": tt_pid, "mode": "inbox"}
-                                manual_notes.append(
-                                    t("pub_tt_inbox_ok", mb=tt_info["size_mb"], st=tt_st)
-                                )
+                                if not tt_pid:
+                                    raise RuntimeError("Platform did not return a receipt ID")
+                                external_ids["tiktok_publish_id"] = tt_pid
+                                mode = {
+                                    "SEND_TO_USER_INBOX": "inbox",
+                                    "PROCESSING_UPLOAD": "processing",
+                                    "PROCESSING_DOWNLOAD": "processing",
+                                }.get(tt_st, "unconfirmed")
+                                slot_outcomes["tiktok"] = {
+                                    "status": "manual_required", "external_id": tt_pid, "mode": mode,
+                                }
+                                if mode == "inbox":
+                                    manual_notes.append(t("pub_tt_inbox_ok", mb=tt_info.get("size_mb", "?"), st=tt_st))
+                                else:
+                                    manual_notes.append(t("pub_tt_processing", st=tt_st))
                             else:
                                 errors.append(
                                     ("tt", t("pub_tt_inbox_fail", st=tt_st, pid=tt_info.get("publish_id", "")))
@@ -593,16 +649,11 @@ def main() -> int:
                             seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
                             tags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or []).strip()
                             copy_text = "\n\n".join(x for x in (seo, tags) if x)
-                            if copy_text and tg_token and tg_chat:
-                                send_alert(
-                                    tg_token,
-                                    tg_chat,
-                                    t("pub_tt_caption_hdr", text=html.escape(copy_text)),
-                                    parse_mode="HTML",
-                                )
+                            if tt_uploaded and copy_text and tg_token and tg_chat:
+                                caption_notice = t("pub_tt_caption_hdr", text=html.escape(copy_text))
                         except Exception as exc:
                             errors.append(("tt", f"TikTok Drafts: {exc}"))
-                    if not tt_uploaded and not (only == "all" and video_meta.get("tiktok_kit_sent")):
+                    if "tt" not in attempted and not (only == "all" and video_meta.get("tiktok_kit_sent")):
                         try:
                             send_tiktok_publish_kit(
                                 bot_token=tg_token,
@@ -618,8 +669,9 @@ def main() -> int:
                             errors.append(("tt", f"TikTok Kit: {exc}"))
         if only == "instagram" or (only == "all" and ig_mode == "auto"):
             if g_token and drive_file_id:
-                pub_vid_url, perm_id = make_file_public_video(g_token, drive_file_id)
+                perm_id = ""
                 try:
+                    pub_vid_url, perm_id = make_file_public_video(g_token, drive_file_id)
                     ig_cap = _build_ig_caption(script)
                     dur_sec = _get_video_duration_sec(master_mp4, video_meta)
                     ig_is_ai = tier in ("t3", "t4", "t5", "t1_2", "t2_2")
@@ -627,6 +679,7 @@ def main() -> int:
                     if not ig_cover.lower().startswith("https://"):
                         ig_cover = ""
                     ig_thumb_ms = int(min(2000, max(500, dur_sec * 150))) if dur_sec > 0 else 2000
+                    attempted.add("ig")
                     ig_res = _publish_instagram_via_worker(
                         brand_slug_pub,
                         "reels",
@@ -639,8 +692,9 @@ def main() -> int:
                     )
                     if ig_res.get("ok"):
                         ig_mid = str(ig_res.get("media_id") or ig_res.get("id") or "")
-                        if ig_mid:
-                            external_ids["instagram_media_id"] = ig_mid
+                        if not ig_mid:
+                            raise RuntimeError("Platform did not return a receipt ID")
+                        external_ids["instagram_media_id"] = ig_mid
                         slot_outcomes["instagram"] = {"status": "published", "external_id": ig_mid}
                         st_ok = False
                         if dur_sec > 59.0:
@@ -668,9 +722,72 @@ def main() -> int:
                 except Exception as exc:
                     errors.append(("ig", f"Instagram Reels: {exc}"))
                 finally:
-                    revoke_file_permission(g_token, drive_file_id, perm_id)
+                    if perm_id:
+                        try:
+                            revoke_file_permission(g_token, drive_file_id, perm_id)
+                        except Exception:
+                            errors.append(("cleanup", t("pub_cleanup_error")))
             elif only == "instagram":
                 errors.append(("ig", t("pub_ig_reels_no_media")))
+
+    # A preflight failure can be retried. After a send, require verification.
+    codes = {"telegram": "tg", "youtube": "yt", "tiktok": "tt", "instagram": "ig"}
+    if slot_id and only not in slot_outcomes:
+        if not errors:
+            slot_outcomes[only] = {"status": "manual_required", "mode": "manual"}
+        elif codes[only] in attempted:
+            slot_outcomes[only] = {"status": "manual_required", "mode": "unconfirmed"}
+        else:
+            slot_outcomes[only] = {"status": "failed", "mode": "preflight"}
+    uncertain = any(key in attempted for key, _ in errors)
+    if uncertain:
+        manual_notes.append(t("pub_check_platform"))
+
+    # Record the outcome before sending any optional Telegram notification.
+    saved = True
+    for plat, out in slot_outcomes.items():
+        try:
+            result = _worker_request("POST", "/api/calendar/slots/finalize-by-job", {
+                "slot_id": slot_id, "job_id": job_id, "platform": plat,
+                "status": out["status"], "external_id": out.get("external_id", ""),
+                "external_url": out.get("external_url", ""), "receipt": out,
+            })
+            if slot_id:
+                replay = (out["status"] == "published" and result.get("status") == "published"
+                          and out.get("external_id") and result.get("external_id") == out["external_id"])
+                if not result.get("ok") or (result.get("ignored") and not replay):
+                    raise RuntimeError("calendar result rejected")
+        except Exception as exc:
+            print(f"[publish] calendar acknowledgment unavailable for {plat} ({type(exc).__name__})", flush=True)
+            if slot_id:
+                saved = False
+                errors.append(("calendar", t("pub_save_error")))
+
+    cur_status = str(job.get("status") or "").strip().lower()
+    status_payload: dict = {}
+    if only in ("tiktok", "telegram", "instagram") and cur_status in ("vault", "vaulted", "scheduled"):
+        # Keep other scheduled platforms available when one delivery finishes.
+        if external_ids:
+            status_payload["status"] = "vaulted" if cur_status == "vault" else cur_status
+    elif errors and published_targets:
+        status_payload["status"] = "partial_error"
+    elif errors:
+        status_payload["status"] = "manual_required" if uncertain else "failed"
+    elif published_targets:
+        status_payload["status"] = "published"
+    else:
+        status_payload["status"] = "manual_required" if manual_notes else "skipped"
+
+    if external_ids:
+        status_payload["external_ids"] = external_ids
+    if status_payload:
+        try:
+            result = _worker_request("POST", f"/api/jobs/{job_id}/status", status_payload)
+            if result.get("ok") is False:
+                raise RuntimeError("job result rejected")
+        except Exception:
+            saved = False
+            errors.append(("job", t("pub_save_error")))
 
     report_lines = [t("pub_report_title", job_id=job_id)]
     if published_targets:
@@ -687,72 +804,37 @@ def main() -> int:
         "tt": t("pub_btn_retry_tt"),
         "ig": t("pub_btn_retry_ig"),
     }
-    for plat_key, _ in errors:
-        if plat_key in label_map:
-            retry_buttons.append([{"text": label_map[plat_key], "callback_data": f"retry_{plat_key}:{job_id}"}])
-    if slot_id and slot_outcomes.get("tiktok", {}).get("mode") == "inbox" and not any(k == "tt" for k, _ in errors):
+    for key in dict.fromkeys(k for k, _ in errors):
+        if not saved or key not in label_map or key in attempted:
+            continue
+        if slot_id and slot_outcomes[only]["status"] != "failed":
+            continue
+        callback = f"cal_pub_now:{slot_id}" if slot_id else f"retry_{key}:{job_id}"
+        retry_buttons.append([{"text": label_map[key], "callback_data": callback}])
+    tt_mode = slot_outcomes.get("tiktok", {}).get("mode")
+    if saved and slot_id and (tt_mode == "inbox" or (tt_mode == "manual" and tier in ("t2", "t2_1"))):
         retry_buttons.append([{"text": t("pub_btn_mark_done"), "callback_data": f"cal_done:{slot_id}"}])
 
-    if errors:
+    reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
+    notices = [("\n\n".join(report_lines), {"reply_markup": reply_markup})]
+    if caption_notice:
+        notices.append((caption_notice, {"parse_mode": "HTML"}))
+    issues = [key for key, _ in errors]
+    for message, options in notices:
         try:
-            err_summary = "; ".join(f"{k}: {m}" for k, m in errors)[:380]
+            response = send_alert(tg_token, tg_chat, message, **options)
+            if response and response.get("ok") is False:
+                raise RuntimeError("notification rejected")
+        except Exception:
+            issues.append("notification")
+    if issues:
+        try:
             _worker_request("POST", "/api/interruptions", {
-                "brand_slug": brand_slug_pub,
-                "job_id": job_id,
-                "rule_number": 6,
-                "reason": f"publish({only}): {err_summary}",
+                "brand_slug": brand_slug_pub, "job_id": job_id, "rule_number": 6,
+                "reason": f"publish({only}) slot={slot_id or '-'}: {', '.join(dict.fromkeys(issues))}",
             })
         except Exception:
-            pass
-
-    reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
-    send_alert(tg_token, tg_chat, "\n\n".join(report_lines), reply_markup=reply_markup)
-
-    # Finalize ONLY confirmed/published calendar_slots.
-    # NEVER revert failed slots back to 'ready' with reminder_sent=0, as that causes infinite 5-min cron retry loops!
-    # Failed slots remain 'dispatched' (reminder_sent=1) and can be retried explicitly via the Telegram Retry button.
-    target_plats = [only] if only in ("telegram", "youtube", "tiktok", "instagram") else list(slot_outcomes.keys())
-    for plat in target_plats:
-        out = slot_outcomes.get(plat)
-        if not out:
-            continue
-        payload_fin = {
-            "slot_id": slot_id,
-            "job_id": job_id,
-            "platform": plat,
-            "status": out.get("status", "published"),
-            "external_id": out.get("external_id", ""),
-            "external_url": out.get("external_url", ""),
-            "receipt": out,
-        }
-        try:
-            _worker_request("POST", "/api/calendar/slots/finalize-by-job", payload_fin)
-        except Exception as fin_exc:
-            print(f"[publish] slot finalize ({plat}) skipped/warn: {fin_exc}", flush=True)
-
-    cur_status = str(job.get("status") or "").strip().lower()
-    if only in ("tiktok", "telegram", "instagram") and cur_status in ("vault", "vaulted", "scheduled"):
-        # Keep video available in Vault / Queue for YouTube & Telegram publishing
-        if external_ids:
-            try:
-                _worker_request("POST", f"/api/jobs/{job_id}/status", {"status": cur_status, "external_ids": external_ids})
-            except Exception:
-                pass
-    else:
-        if not errors and published_targets:
-            final_status = "published"
-        elif errors and published_targets:
-            final_status = "partial_error"
-        elif errors:
-            final_status = "failed"
-        elif manual_notes:
-            final_status = "manual_required"
-        else:
-            final_status = "skipped"
-        status_payload: dict = {"status": final_status}
-        if external_ids:
-            status_payload["external_ids"] = external_ids
-        _worker_request("POST", f"/api/jobs/{job_id}/status", status_payload)
+            print("[publish] failed to record incident", flush=True)
     return 1 if errors else 0
 
 
