@@ -330,13 +330,27 @@ async function fetchBrandPostPhotos(env, rawQuery = "") {
   return [];
 }
 
-async function publishTelegramChannelPost(env, tgChatId, rawText, photoQuery = "") {
+async function publishTelegramChannelPost(env, tgChatId, slot) {
+  const { body_text: rawText, extra_text: photoQuery = "" } = slot;
+  // Telegram only builds a web player for a message, not a photo caption.
+  const announcement = slot.source === "yt_l1_crosspost";
+  const video = announcement && String(rawText || "").trim().match(
+    /(?:^|\s)https:\/\/(?:youtu\.be\/|(?:www\.)?youtube\.com\/watch\?v=)([\w-]{11})$/
+  );
+  const preview = video ? {
+    link_preview_options: {
+      url: `https://www.youtube.com/watch?v=${video[1]}`,
+      prefer_large_media: true,
+      show_above_text: true,
+      is_disabled: false,
+    },
+  } : { disable_web_page_preview: true };
   const htmlText = sanitizeTelegramHtml(rawText);
   const plainText = String(rawText || "").replace(/<\/?(?:b|i|blockquote)>/gi, "").trim();
   const hasPhotoProvider = Boolean(
     env.PEXELS_API_KEY || env.UNSPLASH_ACCESS_KEY || env.PIXABAY_API_KEY || env.TAVILY_API_KEY
   );
-  if (hasPhotoProvider && plainText.length <= 1000) {
+  if (!announcement && hasPhotoProvider && plainText.length <= 1000) {
     const candidates = await fetchBrandPostPhotos(env, photoQuery);
     if (candidates.length) {
       const start = Math.floor(Math.random() * candidates.length);
@@ -356,13 +370,13 @@ async function publishTelegramChannelPost(env, tgChatId, rawText, photoQuery = "
     chat_id: String(tgChatId),
     text: htmlText,
     parse_mode: "HTML",
-    disable_web_page_preview: true,
+    ...preview,
   });
   if (!res?.ok && /parse entities|can't parse/i.test(String(res?.description || ""))) {
     res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: String(tgChatId),
       text: plainText,
-      disable_web_page_preview: true,
+      ...preview,
     });
   }
   return res;
@@ -995,7 +1009,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
         candUtc = kyivYmdTimeToUtcIso(targetYmd, "18:00");
       }
       const cleanTitle = String(v.title || "YouTube").replace(/\s+/g, " ").trim().slice(0, 140);
-      const bodyTxt = `<b>${escapeHtml(cleanTitle)}</b>\n\nhttps://youtu.be/${vid}`;
+      const bodyTxt = `<b>${escapeHtml(cleanTitle)}</b>\n\nhttps://www.youtube.com/watch?v=${vid}`;
       await env.DB.prepare(
         `INSERT OR IGNORE INTO calendar_slots
          (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, template_key, target_tier)
@@ -2420,7 +2434,7 @@ export async function runCalendarReminders(env) {
             postRes = { ok: false, description: t(lang, "cal_fail_tg_t1_url") };
           }
         } else {
-          postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
+          postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
         }
         if (postRes?.ok) {
           const tgExtId = Array.isArray(postRes?.result)
@@ -3793,7 +3807,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         await sendText(token, chatId, t(lang, "cal_err_tg_nolink"));
         return true;
       }
-      const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s.body_text, s.extra_text);
+      const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
       if (res?.ok) {
         const tgExtId = String(res?.result?.message_id || "");
         const tgRec = JSON.stringify({ platform: "telegram", format: s.format, message_id: tgExtId, published_at: new Date().toISOString() });

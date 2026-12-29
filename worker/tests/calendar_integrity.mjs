@@ -1008,3 +1008,49 @@ test('manual slots cannot crowd scheduled auto text out of the generation batch'
   assert.equal(slot(env,'due').status,'ready');
   for(const id of ['manual0','manual1','manual2','early']) assert.equal(slot(env,id).status,'empty');
 });
+
+for (const manual of [false,true]) {
+  test('YouTube announcement requests a large web preview without stock photos: '+(manual?'manual':'scheduled'),async t=>{
+    const {runCalendarReminders}=await import('../src/calendar.js');
+    const env=setup(t);
+    env.PEXELS_API_KEY='mock';
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:00Z')});
+    env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tg_channel_default','{"chat_id":"-100001"}'),('tg_publish_mode','auto');
+      INSERT INTO analytics_videos(brand_slug,platform,video_id,title,tier,published_at)
+      VALUES('default','youtube','abc123_X-yZ','Demo','l1',datetime('now'))`);
+    await sync(env);
+    const post=env.sql.prepare("SELECT * FROM calendar_slots WHERE source='yt_l1_crosspost'").get();
+    const url='https://www.youtube.com/watch?v=abc123_X-yZ';
+    assert.ok(post.body_text.endsWith(url));
+    if(manual) env.sql.prepare("UPDATE calendar_slots SET body_text=? WHERE slot_id=?").run('Demo\nhttps://youtu.be/abc123_X-yZ',post.slot_id);
+    const sent=[];
+    fetch.mock.mockImplementation(async (endpoint,init)=>{
+      sent.push([endpoint,JSON.parse(init.body)]);
+      return Response.json({ok:true,result:{message_id:77}});
+    });
+    t.mock.timers.tick(Date.parse(post.scheduled_utc)-Date.now());
+    if(manual) await action(env,'cal_pub_now',post.slot_id);
+    else await runCalendarReminders(env);
+    assert.equal(slot(env,post.slot_id).status,'published');
+    assert.equal(slot(env,post.slot_id).external_id,'77');
+    assert.ok(sent.every(([endpoint])=>!(/pexels|sendPhoto|sendVideo/.test(endpoint))));
+    const channel=sent.filter(([,payload])=>payload.chat_id==='-100001');
+    assert.equal(channel.length,1);
+    const [endpoint,payload]=channel[0];
+    assert.match(endpoint,/sendMessage$/);
+    assert.equal(payload.disable_web_page_preview,undefined);
+    assert.deepEqual(payload.link_preview_options,{url,prefer_large_media:true,show_above_text:true,is_disabled:false});
+    assert.ok(payload.text.includes('abc123_X-yZ'));
+  });
+}
+
+test('ordinary Telegram text keeps the usual preview settings even with a YouTube link',async t=>{
+  const env=setup(t);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tg_channel_default','{"chat_id":"-100001"}');
+    INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc,status,body_text)
+    VALUES('regular','default','telegram','post',datetime('now'),'ready','https://youtu.be/abc123_X-yZ')`);
+  await action(env,'cal_pub_now','regular');
+  const msg=fetch.mock.calls.map(c=>JSON.parse(c.arguments[1].body)).find(m=>m.chat_id==='-100001');
+  assert.equal(msg.disable_web_page_preview,true);
+  assert.equal(msg.link_preview_options,undefined);
+});
