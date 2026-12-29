@@ -194,7 +194,7 @@ def build_script_prompt(
         else ""
     )
     trend_section = (
-        f"{council_section}\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
+        f"\nLIVE GOOGLE SEARCH RESEARCH BRIEF:\n{trend_brief}\n"
         if trend_brief
         else "\nLIVE SEARCH BRIEF: unavailable (use established verifiable facts/mechanisms and widely known real ambient instrumental tracks; never invent studies).\n"
     )
@@ -213,7 +213,7 @@ TOPIC: {topic}
 
 BRAND KNOWLEDGE LAYER:
 {brand.as_prompt_context()}
-{trend_section}{pitch_lock}{sfx_section}
+{council_section}{trend_section}{pitch_lock}{sfx_section}
 OUTPUT REQUIREMENTS:
 Return ONLY valid JSON with this exact schema:
 {{

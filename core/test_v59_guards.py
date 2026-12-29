@@ -610,6 +610,17 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertIn("YOUTUBE SHORTS 1-SECOND HOOK GATE", prompt)
         self.assertIn("WITHOUT vertical pipe", prompt)
 
+    def test_editorial_guidance_survives_missing_research(self):
+        from types import SimpleNamespace
+        from core.brain import build_script_prompt
+        brand = SimpleNamespace(language="uk", as_prompt_context=lambda: "TEST", council_directives=["Sample direction"])
+        for tier in ("t1", "t1_1", "t2", "t2_1", "t3"):
+            for research in ("", "Sample brief"):
+                prompt = build_script_prompt(brand, "Topic", research, tier=tier, approved_pitch={"title": "Locked title"})
+                self.assertEqual(prompt.count("Sample direction"), 1)
+                self.assertIn("Locked title", prompt)
+                self.assertIn("NEVER override", prompt)
+
     def test_v658_zero_brand_leaks_and_dynamic_language_rules(self):
         import re as _re
         from core.uk_purity import parse_language_rules, ukrainian_purity_prompt_block, audit_ukrainian_text
@@ -863,6 +874,15 @@ class CalendarDeliveryTests(unittest.TestCase):
                     self.assertNotIn("cal_done:",str(events))
                 else:
                     self.assertIn("cal_done:slot1",str(events))
+
+    def test_private_telegram_notification_uses_one_retry_budget(self):
+        from unittest.mock import patch
+        from urllib.error import URLError
+        import core.telegram_handoff as tg
+        with patch("urllib.request.urlopen", side_effect=URLError("offline")) as attempt, patch("time.sleep"):
+            with self.assertRaises(RuntimeError):
+                tg._post_with_retry("https://example.test/sendMessage", b"data", "text/plain", 5, "sendMessage")
+            self.assertEqual(attempt.call_count, 4)
 
     def test_channel_send_never_replays_on_ambiguous_timeout(self):
         from unittest.mock import patch

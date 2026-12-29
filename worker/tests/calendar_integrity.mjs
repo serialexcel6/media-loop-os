@@ -890,3 +890,65 @@ test('mock TikTok and Threads renew once and reuse fresh credentials',async t=>{
   }
   assert.equal(fetch.mock.calls.length,2);
 });
+
+test('calendar navigation never writes, even before a template upgrade', async t => {
+  const env = setup(t);
+  env.sql.exec("UPDATE settings SET value='9'; INSERT INTO settings(key,value) VALUES ('calendar_template_default','[{}]'); PRAGMA query_only=ON");
+  const before = env.sql.prepare('SELECT total_changes() n').get().n;
+  for (const tab of ['today','week','grid','grid_1','gaps','later']) await screen(env,'cal_view',tab);
+  assert.equal(env.sql.prepare('SELECT total_changes() n').get().n,before);
+});
+
+test('gap button and list agree on upcoming seven Kyiv days and leave past drafts alone', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T10:00:00Z') });
+  env.sql.exec(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,title,status) VALUES
+    ('old','default','2026-12-29T09:59:00.000Z','telegram','post','PastDraft','draft'),
+    ('next','default','2026-12-29T11:00:00.000Z','telegram','post','NearGap','draft'),
+    ('far','default','2027-01-04T22:00:00.000Z','telegram','post','FarGap','draft');
+    PRAGMA query_only=ON`);
+  for (const view of [await screen(env,'cal_view','gaps'),await screen(env,'cal_fill_next','0')]) {
+    assert.match(view.text,/NearGap/);
+    assert.doesNotMatch(view.text,/PastDraft|FarGap/);
+  }
+  env.sql.exec("PRAGMA query_only=OFF; UPDATE calendar_slots SET status='ready' WHERE slot_id='next'; PRAGMA query_only=ON");
+  await action(env,'cal_fill_next','0');
+  assert.doesNotMatch(globalThis.fetch.mock.calls.at(-1).arguments[1].body,/PastDraft|FarGap/);
+});
+
+test('replayed or outdated template buttons cannot undo changes', async t => {
+  const env = setup(t);
+  const buttons = async () => (await screen(env,'cal_view','grid_1')).actions.filter(x=>x.startsWith('cal_tpl_toggle:'));
+  const original = await buttons();
+  const [first, second] = original;
+  const click = b => action(env,'cal_tpl_toggle',b.split(':')[1]);
+  await click(first);
+  const changed = await buttons();
+  assert.notEqual(changed[0],first);
+  await click(first);
+  await click(second);
+  await click('cal_tpl_toggle:mon_tg|1');
+  assert.deepEqual(await buttons(),changed);
+  await click(changed[0]);
+  assert.deepEqual(await buttons(),original);
+});
+
+test('limits distinguish published slots from API quota and preserve zero calls', async t => {
+  const { buildLimitsReport } = await import('../src/reports.js');
+  const env = setup(t);
+  const before = await buildLimitsReport(env);
+  env.sql.exec(`INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json)
+    VALUES ('demo','default','Test','published','{"tier":"t2_1","duration":5,"scene_count":10,"flux_calls":0}');
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,updated_at) VALUES
+    ('ig','default','x','instagram','reels','published',datetime('now')),
+    ('yt','default','x','youtube','shorts','published',datetime('now')),
+    ('th','default','x','threads','text','published',datetime('now','-25 hours'))`);
+  const after = await buildLimitsReport(env);
+  assert.match(after,/YouTube .*<b>1<\/b>/);
+  assert.match(after,/Threads .*<b>0<\/b>/);
+  for (const label of ['Gemini TTS','CF AI FLUX']) {
+    const line = report => report.split('\n').find(x=>x.includes(label));
+    assert.ok(line(after));
+    assert.equal(line(after),line(before));
+  }
+});

@@ -604,9 +604,8 @@ export async function getCalendarTemplate(env, brandSlug) {
       if (Array.isArray(parsed) && parsed.length > 0) {
         const vRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`calendar_tpl_ver_${brandSlug}`).first().catch(() => null);
         if (Number(vRow?.value || 0) < TEMPLATE_VERSION) {
-          const fresh = DEFAULT_TEMPLATE.map((x) => ({ ...x }));
-          await saveCalendarTemplate(env, brandSlug, fresh);
-          return fresh;
+          // Only syncCalendarWindow persists template upgrades.
+          return DEFAULT_TEMPLATE.map((x) => ({ ...x }));
         }
         return parsed;
       }
@@ -1904,10 +1903,36 @@ function slotLocation(arg) {
   return { id, back };
 }
 
+// Keep the Telegram callback under 64 bytes and reject stale keyboards.
+async function templateRevision(brandSlug, tpl) {
+  const data = new TextEncoder().encode(JSON.stringify([brandSlug, tpl]));
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash, 0, 8), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function toggleCurrentTemplate(env, brandSlug, id, day, revision) {
+  if (!revision) return null;
+  const key = `calendar_template_${brandSlug}`;
+  const versionKey = `calendar_tpl_ver_${brandSlug}`;
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+  const tpl = row ? JSON.parse(row.value) : DEFAULT_TEMPLATE.map(x => ({ ...x }));
+  if (!Array.isArray(tpl) || revision !== await templateRevision(brandSlug, tpl)) return null;
+  const target = tpl.find(x => x.id === id && x.dow === Number(day));
+  if (!target) return null;
+  target.enabled = !target.enabled;
+  const result = await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at)
+     SELECT ?, ?, datetime('now') WHERE (SELECT value FROM settings WHERE key = ?) = ?
+       AND (SELECT value FROM settings WHERE key = ?) IS ?
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).bind(key, JSON.stringify(tpl), versionKey, String(TEMPLATE_VERSION), key, row?.value ?? null).run();
+  return result?.meta?.changes === 1 ? target : null;
+}
+
 export async function sendCalendarView(env, chatId, tab = "today", editMsgId = null) {
   const lang = await getUiLang(env);
   const brandSlug = await getActiveBrand(env);
-  await syncCalendarWindow(env, brandSlug);
+
 
   const now = new Date();
   const todayYmd = getKyivParts(now).ymd;
@@ -1918,6 +1943,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
 
   if (tab === "grid" || String(tab).startsWith("grid_")) {
     const tpl = await getCalendarTemplate(env, brandSlug);
+    const revision = await templateRevision(brandSlug, tpl);
     const selDow = String(tab).startsWith("grid_") ? Number(String(tab).slice(5)) : 0;
     if (selDow >= 1 && selDow <= 7) {
       const dayItems = tpl.filter((x) => x.dow === selDow).sort((a, b) => String(a.time).localeCompare(String(b.time)));
@@ -1935,7 +1961,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
           const f = FORMAT_LABELS[item.format] || item.format;
           row.push({
             text: `${item.enabled ? "✅" : "⬜"} ${item.time} ${p.short} ${f}`,
-            callback_data: `cal_tpl_toggle:${item.id}|${selDow}`,
+            callback_data: `cal_tpl_toggle:${item.id}|${selDow}|${revision}`,
           });
         }
         kb.push(row);
@@ -1982,7 +2008,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       : "scheduled_utc >= ? AND scheduled_utc < ?";
     const where = `brand_slug = ? AND status != 'skipped' AND ${range}` +
       (tab === "gaps" ? " AND status IN ('empty','draft')" : "");
-    const args = tab === "later" ? [brandSlug, weekEnd] : [brandSlug, startTodayUtc, end];
+    const args = tab === "later" ? [brandSlug, weekEnd] : [brandSlug, tab === "gaps" ? now.toISOString() : startTodayUtc, end];
     const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM calendar_slots WHERE ${where}`).bind(...args).first();
     const pages = Math.max(1, Math.ceil(count.n / pageSize));
     const page = Math.min(Number(match?.[2] || 0), pages - 1);
@@ -2093,7 +2119,6 @@ function deliveryLabel(receipt) {
 
 async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today") {
   const lang = await getUiLang(env);
-  await ensureCalendarTables(env);
   const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
   if (!s) {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "cal_slot_missing"));
@@ -2914,7 +2939,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   const token = env.TELEGRAM_BOT_TOKEN;
   const msgId = cb?.message?.message_id || null;
   const brandSlug = await getActiveBrand(env);
-  if (action !== "cal_autotime") await ensureCalendarTables(env);
+  if (!["cal_autotime", "cal_view", "cal_open", "cal_fill_next", "cal_tpl_toggle"].includes(action)) await ensureCalendarTables(env);
 
   if (action === "cal_view") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_cal") });
@@ -3071,28 +3096,25 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_tpl_toggle") {
-    const [tplId, backDow] = String(arg || "").split("|");
-    const tpl = await getCalendarTemplate(env, brandSlug);
-    const target = tpl.find((x) => x.id === tplId);
-    if (target) {
-      target.enabled = !target.enabled;
-      await saveCalendarTemplate(env, brandSlug, tpl);
-    }
+    const [tplId, backDow, revision] = String(arg || "").split("|");
+    const target = await toggleCurrentTemplate(env, brandSlug, tplId, backDow, revision);
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: target?.enabled ? t(lang, "cal_toast_enabled") : t(lang, "cal_toast_disabled"),
+      text: !target ? t(lang, "cal_toast_cal") : target.enabled ? t(lang, "cal_toast_enabled") : t(lang, "cal_toast_disabled"),
     });
     await sendCalendarView(env, chatId, backDow ? `grid_${backDow}` : "grid", msgId);
     return true;
   }
 
   if (action === "cal_fill_next") {
-    await syncCalendarWindow(env, brandSlug);
+    const now = new Date();
+    const end = kyivYmdTimeToUtcIso(addDaysYmd(getKyivParts(now).ymd, 7), "00:00");
     const nextGap = await env.DB.prepare(
-      `SELECT * FROM calendar_slots
+      `SELECT slot_id FROM calendar_slots
        WHERE brand_slug = ? AND status IN ('empty', 'draft')
-       ORDER BY scheduled_utc ASC LIMIT 1`
-    ).bind(brandSlug).first();
+         AND scheduled_utc >= ? AND scheduled_utc < ?
+       ORDER BY scheduled_utc, slot_id LIMIT 1`
+    ).bind(brandSlug, now.toISOString(), end).first();
     if (!nextGap) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_all_filled") });
       await sendText(token, chatId, t(lang, "cal_all_filled"));
