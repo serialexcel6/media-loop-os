@@ -1075,6 +1075,23 @@ class ProjectIntegrityTests(unittest.TestCase):
 
 
 class FormatIsolationTests(unittest.TestCase):
+    def test_council_keeps_static_and_long_form_out_of_short_video_rankings(self):
+        from core import strategist as s
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        rows = [dict(platform="youtube", title=tier, tier=tier, duration_sec=9,
+                     views=100-i, published_at=datetime.now(timezone.utc).isoformat())
+                for i,tier in enumerate(["t1","t1_1","t1_2","t2","t2_1","t2_2","l1","t3","t4","t5"])]
+        with patch.object(s,"_worker_api",return_value={"ok":True,"videos":rows}), \
+             patch.object(s,"get_google_access_token",return_value=None):
+            snap = s._load_council_bundle("demo",False)["data_snapshot"]
+        self.assertEqual([v["title"] for v in snap["top_videos"]],["t3","t4","t5"])
+        self.assertEqual([v["hook"] for v in snap["recent_14d_top_hooks"]],["t3","t4","t5"])
+        self.assertEqual(snap["low_videos"],[])
+        self.assertEqual(snap["retention_diagnostics"]["sample_size"],3)
+        self.assertEqual(snap["retention_diagnostics"]["long_form_l1"][0]["title"],"l1")
+        self.assertEqual(len(snap["non_video_examples"]),6)
+
     def test_offline_calls_never_read_live_brand_or_run_service_actions(self):
         import tempfile
         from unittest.mock import patch
@@ -1086,6 +1103,27 @@ class FormatIsolationTests(unittest.TestCase):
                     self.assertEqual(p.main(),2 if mode=="sync_analytics" else 0)
             sync.assert_not_called()
             fetch.assert_not_called()
+
+
+    def test_still_frames_do_not_trigger_music_or_voice_changes(self):
+        from unittest.mock import patch
+        from core import critic as c
+        prompts = []
+        def reviewer(key, parts, prompt, role):
+            prompts.append(prompt)
+            return {"score":7,"comment":"sample","fix_plan":{"remix_music":True}}
+        with patch.object(c,"_upload_video_to_gemini_files",return_value=("", "")), \
+             patch.object(c,"_extract_video_keyframes",return_value=[Path(__file__)]), \
+             patch.object(c,"_call_single_reviewer",side_effect=reviewer), \
+             patch.object(c,"_synthesize_repair_plan",return_value=({"voice_style":"test"},"test")):
+            result=c.review_rendered_preview("local",[Path(__file__)],{},None,is_video=True,tier="t5")
+        self.assertEqual(len(prompts),3)
+        self.assertFalse(result["full_media_reviewed"])
+        self.assertNotIn("voice_style",result["fix_plan"])
+        self.assertNotIn("remix_music",result["fix_plan"])
+        for prompt in prompts:
+            self.assertIn("still frames only",prompt)
+            self.assertNotIn("ACTUAL VIDEO & AUDIO",prompt)
 
 
 if __name__ == "__main__":

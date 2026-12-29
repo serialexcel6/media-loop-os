@@ -797,3 +797,41 @@ test('quotes and overlong alternatives are never made ready or truncated',async 
   assert.equal(item.status,'empty');
   assert.equal(item.body_text,'');
 });
+
+test('prompt ranks only short videos, including when L1 has a short runtime and no watch URL',async t=>{
+  const {getTopInsightsForPrompt}=await import('../src/analytics.js');
+  const env=setup(t);
+  const addVideo=env.sql.prepare(`INSERT INTO analytics_videos
+    (brand_slug,platform,video_id,title,tier,views,duration_sec,published_at)
+    VALUES ('default','youtube',?,?,?,?,9,datetime('now','-2 days'))`);
+  for(const tier of ['t1','t1_1','t1_2','t2','t2_1','t2_2','l1']) addVideo.run(tier,tier+'-sample',tier,400);
+  const only=await getTopInsightsForPrompt(env,brand);
+  assert.ok(only.includes('youtube/L1'));
+  assert.match(only,/No short videos in this sample/);
+  assert.doesNotMatch(only,/SHORT VIDEO OPENINGS/);
+  for(const tier of ['t3','t4','t5']) addVideo.run(tier,tier+'-example',tier,90);
+  const mixed=await getTopInsightsForPrompt(env,brand);
+  assert.ok(mixed.includes('youtube/L1'));
+  const hooks=mixed.split('SHORT VIDEO OPENINGS')[1].split('Already Published')[0];
+  assert.match(hooks,/t3-example/);
+  assert.doesNotMatch(hooks,/-sample/);
+});
+
+test('saved council advice reaches both brand script context and the Worker pitch',async t=>{
+  const {default:app}=await import('../src/index.js');
+  const {getTopInsightsForPrompt}=await import('../src/analytics.js');
+  const env=setup(t);
+  env.WORKER_API_SECRET='local';
+  const headers={'X-Worker-Secret':'local','Content-Type':'application/json'};
+  const directive='Use an everyday example before the conclusion';
+  const saved=await app.fetch(new Request('https://worker.test/api/strategy/save',{
+    method:'POST',headers,body:JSON.stringify({brand_slug:brand,strategy:{next_week_directives:[directive]}})
+  }),env,{});
+  assert.equal((await saved.json()).ok,true);
+  env.sql.exec("INSERT INTO analytics_videos(brand_slug,platform,video_id,tier,views) VALUES ('default','youtube','clip','t3',30)");
+  const res=await app.fetch(new Request('https://worker.test/api/brands/default',{headers}),env,{});
+  assert.deepEqual((await res.json()).brand.council_directives,[directive]);
+  assert.ok((await getTopInsightsForPrompt(env,brand)).includes(directive));
+  assert.ok(!(await getTopInsightsForPrompt(env,'other')).includes(directive));
+});
+

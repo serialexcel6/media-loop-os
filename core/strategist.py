@@ -435,6 +435,15 @@ def _is_long_form_l1(v: dict[str, Any]) -> bool:
     return False
 
 
+def _is_short_video(row: dict[str, Any]) -> bool:
+    tier = str(row.get("tier") or "").strip().lower()
+    if tier in {"t0", "t1", "t1_1", "t1_2", "t2", "t2_1", "t2_2"}:
+        return False
+    return (str(row.get("platform") or "").lower() in {"youtube", "instagram", "tiktok"}
+            and not _is_long_form_l1(row)
+            and bool(tier in {"t3", "t4", "t5"} or row.get("duration_sec") or row.get("avg_watch_sec")))
+
+
 def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
     """Computes YouTube Studio / TikTok Analytics-style retention, save/share ratios, and duration buckets (excluding L1 16:9 from Shorts buckets)."""
     if not videos:
@@ -443,9 +452,7 @@ def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
     long_form_l1 = []
     buckets: dict[str, list[int]] = {"<25s": [], "25-45s": [], "45-65s": [], "65s+": []}
     for v in videos:
-        if v.get("platform") in ("threads", "telegram", "x") or str(v.get("tier") or "").lower() in (
-            "t0", "t1", "t1_1", "t2", "t2_1"
-        ) or not (v.get("duration_sec") or v.get("avg_watch_sec") or _is_long_form_l1(v)):
+        if not (_is_long_form_l1(v) or _is_short_video(v)):
             continue
         views = max(1, int(v.get("views") or 0))
         dur = float(v.get("duration_sec") or 0)
@@ -611,8 +618,13 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
     yt_comments = _fetch_recent_yt_comments(yt_token, videos)
     retention_diag = _run_retention_diagnostics(videos)
     funnel_diag = _run_funnel_audit_tool(recent_jobs, videos)
-    top_videos = sorted(videos, key=lambda v: int(v.get("views") or 0), reverse=True)[:12]
-    low_videos = sorted(videos, key=lambda v: int(v.get("views") or 0))[:6] if len(videos) >= 8 else []
+    short_videos = sorted((v for v in videos if _is_short_video(v)),
+                          key=lambda v: int(v.get("views") or 0), reverse=True)
+    # Never put the same example into both ends of a small sample.
+    low_count = min(6, len(short_videos) // 3) if len(short_videos) >= 8 else 0
+    top_videos = short_videos[:min(12, len(short_videos) - low_count)]
+    low_videos = list(reversed(short_videos[-low_count:])) if low_count else []
+    non_video = [v for v in videos if not _is_short_video(v) and not _is_long_form_l1(v)]
 
     # Keep recent per-platform evidence visible even when historic leaders dominate.
     latest = {}
@@ -636,9 +648,8 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             _hook_by_title[_t] = _h
 
     _cutoff_14 = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d")
-    _recent_v = [v for v in videos if str(v.get("published_at") or "")[:10] >= _cutoff_14
-                 and v.get("platform") in ("youtube", "tiktok", "instagram")
-                 and v.get("duration_sec") and not _is_long_form_l1(v)]
+    _recent_v = [v for v in short_videos if _cutoff_14 <= str(v.get("published_at") or "")[:10]
+                 <= datetime.now(timezone.utc).strftime("%Y-%m-%d")]
     _recent_sorted = sorted(_recent_v, key=lambda v: int(v.get("views") or 0), reverse=True)
 
     def _fmt_hook_entry(v: dict) -> dict:
@@ -655,7 +666,11 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
 
     data_snapshot = {
         "latest_by_platform": latest,
-        "sample_note": "Historical leaders plus recent posts per platform. Compare within platforms and formats. New posts have less exposure. Treat missing watch data as unknown.",
+        "non_video_examples": [
+            {key: v.get(key) for key in ("platform", "tier", "title", "views", "saves", "comments")}
+            for v in non_video[:12]
+        ],
+        "sample_note": "Short video rankings use views, not measured hook quality. Non-video examples include unclassified posts and are for topic context only. Compare within platforms and formats. New posts have less exposure. Treat missing watch data as unknown.",
         "brand": {
             "slug": brand_slug,
             "name": profile.get("display_name", brand_slug),
@@ -668,6 +683,7 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             {
                 "platform": v.get("platform"),
                 "title": _fix_mojibake(str(v.get("title") or "")),
+                "tier": v.get("tier"),
                 "views": v.get("views"),
                 "likes": v.get("likes"),
                 "saves": v.get("saves") if int(v.get("saves") or 0) > 0 else "N/A",
@@ -680,6 +696,7 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             {
                 "platform": v.get("platform"),
                 "title": _fix_mojibake(str(v.get("title") or "")),
+                "tier": v.get("tier"),
                 "views": v.get("views"),
                 "likes": v.get("likes"),
                 "avg_watch_sec": v.get("avg_watch_sec") or None,

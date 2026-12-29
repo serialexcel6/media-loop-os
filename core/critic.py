@@ -790,6 +790,17 @@ Return ONLY valid JSON:
   ]
 }}"""
 
+        frames_only = is_video and not full_media_reviewed and not is_t1
+        if frames_only:
+            scope = f"""You have still frames only. Score visible evidence only, not the entire video.
+No audio or continuous playback is available. Do not judge voice, music, synchronization,
+motion or pacing. Never infer missing frames or scene numbers. Return only JSON
+{{"score": <number from 0 to 10>, "comment": "<one concrete observation in {report_lang}>"}}."""
+            dima_prompt = f"{scope} Assess text size, contrast and safe zones. {ass_line}"
+            vitya_prompt = f"{scope} As a viewer, describe what you can understand at a glance."
+            izyum_prompt = (f"{scope} Check visible copy and the supplied script in {lang_name}."
+                            f" {uk_izyum_extra} Title: {script.get('title', '')}\n{beats_summary}")
+
         with ThreadPoolExecutor(max_workers=3) as pool:
             f_dima = pool.submit(_call_single_reviewer, api_key, media_parts, dima_prompt, "dima")
             f_vitya = pool.submit(_call_single_reviewer, api_key, media_parts, vitya_prompt, "vitya")
@@ -848,6 +859,14 @@ Return ONLY valid JSON:
             min_score=min_score,
         )
 
+        if is_video:
+            if tier_label == "T5":
+                fix_plan.pop("scene_fixes", None)
+            if frames_only:
+                # Stills cannot establish timing, audio levels or scene indexes.
+                fix_plan = {k: v for k, v in fix_plan.items() if k in ("title_fix", "beat_fixes")}
+                fix_summary = ""
+
         return {
             "score": avg_score,
             "independent_agents": True,
@@ -860,7 +879,7 @@ Return ONLY valid JSON:
             "fix_summary": fix_summary,
             "fix_plan": fix_plan,
             "full_media_reviewed": full_media_reviewed,
-            "slides_reviewed": len(media_paths) if not is_video else 0,
+            "slides_reviewed": len(media_parts) if not is_video else 0,
         }
     except Exception as exc:
         print(f"[critic] review_rendered_preview failed: {exc}", flush=True)
