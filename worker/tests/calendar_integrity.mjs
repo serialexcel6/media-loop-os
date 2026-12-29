@@ -620,3 +620,70 @@ test('parallel syncs create one announcement per video',async t=>{
   const count = env.sql.prepare("SELECT COUNT(*) n FROM calendar_slots WHERE source='yt_l1_crosspost'").get();
   assert.equal(count.n,1);
 });
+
+import { computeOptimalPublishTimes, runWeeklyAdaptiveTiming } from '../src/calendar.js';
+
+function timingBatch(env, platform, format, utcHour, views, count = 5, source = 'template') {
+  for (let i = 0; i < count; i++) {
+    const id = [platform,format,utcHour,i,source].join('-');
+    const at = new Date(Date.now() - 3*86400000);
+    at.setUTCHours(utcHour, 30+i, 0, 0);
+    env.sql.prepare(`INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at,views)
+      VALUES ('default',?,?,?,?)`).run(platform,id,at.toISOString(),views);
+    env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,external_id,source)
+      VALUES (?,'default',?,?,'published',?,?,?)`).run(id,platform,format,at.toISOString(),id,source);
+  }
+}
+
+test('weekly timing matches preview and cannot move another network or rebuild slots', async t => {
+  const env = setup(t);
+  await sync(env);
+  timingBatch(env,'youtube','shorts',16,0);
+  timingBatch(env,'youtube','shorts',19,500);
+  timingBatch(env,'instagram','reels',16,700);
+  timingBatch(env,'instagram','carousel',19,900);
+  const snapshot = () => JSON.stringify(['calendar_slots','settings'].map(table =>
+    env.sql.prepare('SELECT * FROM '+table+(table==='settings'?" WHERE key != 'adaptive_timing_note_default'":"")).all()));
+  const before = snapshot();
+  const preview = await computeOptimalPublishTimes(env,brand);
+  assert.deepEqual(preview.comparisons.map(x=>x.key),['youtube/shorts']);
+  assert.deepEqual(preview.comparisons[0].hours.map(h=>h.median),[500,0]);
+  const weekly = await runWeeklyAdaptiveTiming(env,brand);
+  assert.equal(weekly.changed,false);
+  assert.deepEqual(JSON.parse(weekly.note).comparisons,preview.comparisons);
+  assert.equal(snapshot(),before);
+});
+
+test('old apply callbacks and preview leave template and empty slots intact', async t => {
+  const env = setup(t);
+  await sync(env);
+  const before = env.sql.prepare('SELECT total_changes() AS n').get().n;
+  for (const arg of ['apply','preview']) {
+    await action(env,'cal_autotime',arg);
+    const body = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+    assert.match(body.text,/Preview only/);
+    assert.doesNotMatch(JSON.stringify(body),/cal_autotime:apply/);
+  }
+  assert.equal(env.sql.prepare('SELECT total_changes() AS n').get().n,before);
+});
+
+test('morning and evening Threads stay independent and Telegram announcements do not count',async t=>{
+  const env=setup(t);
+  for(const h of [7,10,16,19]) timingBatch(env,'threads','text',h,h*100);
+  timingBatch(env,'telegram','post',10,50);
+  timingBatch(env,'telegram','post',16,90,5,'yt_l1_crosspost');
+  const { comparisons }=await computeOptimalPublishTimes(env,brand);
+  assert.deepEqual(Object.fromEntries(comparisons.map(x=>[x.key,x.hours.map(h=>h.median)])),
+    {'threads/text_am':[1000,700],'threads/text':[1900,1600]});
+});
+
+test('sparse, unverified, ambiguous and other-brand history cannot supply a second hour',async t=>{
+  const env=setup(t);
+  timingBatch(env,'x','text',8,50);
+  timingBatch(env,'x','text',16,250,7);
+  env.sql.exec(`UPDATE calendar_slots SET status='ready' WHERE slot_id='x-text-16-0-template';
+    UPDATE calendar_slots SET brand_slug='other' WHERE slot_id='x-text-16-1-template';
+    INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,external_id)
+    VALUES ('duplicate','default','x','text','published',datetime('now'),'x-text-16-2-template')`);
+  assert.deepEqual((await computeOptimalPublishTimes(env,brand)).comparisons,[]);
+});

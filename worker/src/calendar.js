@@ -1017,163 +1017,53 @@ function medianOf(nums) {
   return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
 }
 
-export async function runWeeklyAdaptiveTiming(env, brandSlug) {
-  await ensureCalendarTables(env);
-  const rows = await env.DB.prepare(
-    `SELECT platform, published_at, views FROM analytics_videos
-     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 10`
-  ).bind(brandSlug).all().catch(() => ({ results: [] }));
-
-  const buckets = { youtube: {}, tiktok: {}, instagram: {}, telegram: {}, threads: {} };
-  for (const r of rows?.results || []) {
-    const plat = String(r.platform || "").toLowerCase();
-    if (!buckets[plat]) continue;
-    const minViews = plat === "youtube" || plat === "tiktok" ? 30 : 10;
-    if (Number(r.views || 0) < minViews) continue;
-    const dt = new Date(r.published_at);
-    if (Number.isNaN(dt.getTime())) continue;
-    const hh = Number(getKyivParts(dt).hhmm.slice(0, 2));
-    if (hh < 9 || hh > 22) continue;
-    if (!buckets[plat][hh]) buckets[plat][hh] = [];
-    buckets[plat][hh].push(Number(r.views || 0));
-  }
-
-  const tpl = await getCalendarTemplate(env, brandSlug);
-  const changes = [];
-
-  function tryShift(plat, fmt, minuteStr, opts = {}) {
-    const { minSamples = 3, minHour = 10, maxHour = 22, idSuffix = "", labelSuffix = "" } = opts;
-    const platMap = buckets[plat] || {};
-    const eligible = Object.entries(platMap)
-      .map(([h, arr]) => ({ hour: Number(h), n: arr.length, median: medianOf(arr) }))
-      .filter((x) => x.n >= minSamples && x.hour >= minHour && x.hour <= maxHour)
-      .sort((a, b) => b.median - a.median);
-    if (!eligible.length) return null;
-    const best = eligible[0];
-    const matchFn = (x) =>
-      x.platform === plat &&
-      x.format === fmt &&
-      (!idSuffix || String(x.id || "").endsWith(idSuffix));
-    const curSlot = tpl.find((x) => matchFn(x) && x.enabled);
-    if (!curSlot) return null;
-    const curHour = Number(String(curSlot.time || "19:00").slice(0, 2));
-    if (best.hour === curHour) return null;
-    const curMed = platMap[curHour]?.length ? medianOf(platMap[curHour]) : 0;
-    if (curMed > 0 && best.median < curMed * 1.15) return null;
-    const newTime = `${String(best.hour).padStart(2, "0")}:${minuteStr}`;
-    for (const item of tpl) {
-      if (matchFn(item)) item.time = newTime;
-    }
-    changes.push(`${PLATFORMS[plat].short}${labelSuffix} ${curSlot.time}→${newTime}`);
-    return best.hour;
-  }
-
-  const newYtHour = tryShift("youtube", "shorts", "35", { minSamples: 5, minHour: 10, maxHour: 22 });
-  const newTtHour = tryShift("tiktok", "video", "25", { minSamples: 5, minHour: 10, maxHour: 22 });
-  if (newTtHour !== null) {
-    const ttCarTime = `${String(newTtHour).padStart(2, "0")}:25`;
-    for (const item of tpl) {
-      if (item.platform === "tiktok" && item.format === "carousel") item.time = ttCarTime;
-    }
-  }
-  const newIgHour = tryShift("instagram", "reels", "30", { minSamples: 3, minHour: 10, maxHour: 22 });
-  const effIgHour = newIgHour !== null ? newIgHour : newYtHour;
-  if (effIgHour !== null) {
-    const igTime = `${String(effIgHour).padStart(2, "0")}:30`;
-    for (const item of tpl) {
-      if (item.platform === "instagram" && (item.format === "reels" || item.format === "carousel")) item.time = igTime;
-    }
-  }
-  tryShift("telegram", "post", "00", { minSamples: 3, minHour: 10, maxHour: 22 });
-  tryShift("threads", "text", "30", { minSamples: 3, minHour: 9, maxHour: 15, idSuffix: "_th_am", labelSuffix: " AM" });
-  tryShift("threads", "text", "30", { minSamples: 3, minHour: 16, maxHour: 22, idSuffix: "_th_pm", labelSuffix: " PM" });
-
-  if (changes.length > 0) {
-    await saveCalendarTemplate(env, brandSlug, tpl);
-    await env.DB.prepare(
-      `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template' AND scheduled_utc > ?`
-    ).bind(brandSlug, new Date().toISOString()).run();
-    await syncCalendarWindow(env, brandSlug, { force: true });
-    const note = `shifted slots (${changes.join(", ")}) by median views`;
-    await env.DB.prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-    ).bind(`adaptive_timing_note_${brandSlug}`, note).run();
-    return { changed: true, note };
-  }
-  return { changed: false, note: "" };
-}
-
+// The analytics feed holds cumulative totals, not fixed-age observations.
+// Report historical comparisons only. Never rewrite a template from these data.
 export async function computeOptimalPublishTimes(env, brandSlug) {
   const rows = await env.DB.prepare(
-    `SELECT platform, published_at, views FROM analytics_videos
-     WHERE brand_slug = ? AND published_at IS NOT NULL AND published_at != '' AND views >= 10`
-  ).bind(brandSlug).all().catch(() => ({ results: [] }));
-
-  const buckets = { youtube: {}, tiktok: {}, instagram: {}, telegram: {}, threads: {} };
-  for (const r of rows?.results || []) {
-    const plat = String(r.platform || "").toLowerCase();
-    if (!buckets[plat]) continue;
-    const dt = new Date(r.published_at);
-    if (Number.isNaN(dt.getTime())) continue;
-    const hh = Number(getKyivParts(dt).hhmm.slice(0, 2));
-    if (!buckets[plat][hh]) buckets[plat][hh] = [];
-    buckets[plat][hh].push(Number(r.views || 0));
+    `WITH confirmed AS (
+       SELECT platform, external_id, format, source
+       FROM calendar_slots
+       WHERE brand_slug = ?1 AND status = 'published' AND external_id != ''
+       GROUP BY platform, external_id HAVING COUNT(*) = 1
+     )
+     SELECT a.platform, c.format, a.views, unixepoch(a.published_at) AS ts
+     FROM analytics_videos a JOIN confirmed c
+       ON c.platform = a.platform AND c.external_id = a.video_id
+     WHERE a.brand_slug = ?1 AND c.source != 'yt_l1_crosspost'
+       AND a.views >= 0 AND unixepoch(a.published_at) BETWEEN unixepoch('now','-90 days')
+       AND unixepoch('now','-1 day')`
+  ).bind(brandSlug).all();
+  const groups = new Map();
+  for (const { platform, format, views, ts } of rows.results) {
+    if (!Object.hasOwn(PLATFORMS, platform) || !PLATFORMS[platform].formats.includes(format)) continue;
+    const hour = getKyivParts(new Date(ts * 1000)).hhmm.slice(0, 2);
+    const period = platform === "threads" && format === "text" ? (Number(hour) < 16 ? " AM" : " PM") : "";
+    const label = PLATFORMS[platform].name + " · " + FORMAT_LABELS[format] + period;
+    const key = period === " AM" ? "threads/text_am" : platform + "/" + format;
+    if (!groups.has(key)) groups.set(key, { label, hours: new Map() });
+    const { hours } = groups.get(key);
+    if (!hours.has(hour)) hours.set(hour, []);
+    hours.get(hour).push(Number(views));
   }
-
-  function rankPlatform(platMap, fallbackHour, minuteStr = "30", minHour = 9, maxHour = 22) {
-    const stats = Object.entries(platMap)
-      .map(([hStr, arr]) => {
-        const hour = Number(hStr);
-        const med = medianOf(arr);
-        const maxV = Math.max(...arr);
-        const score = med * 0.7 + Math.min(maxV, med * 4) * 0.3;
-        return { hour, n: arr.length, median: med, max: maxV, score };
-      })
-      .filter((x) => x.hour >= minHour && x.hour <= maxHour)
-      .sort((a, b) => b.score - a.score);
-
-    const reliable = stats.filter((x) => x.n >= 3);
-    const best = reliable[0] || stats[0] || null;
-    const bestHour = best ? best.hour : fallbackHour;
-    const altMorning = reliable.find((x) => x.hour >= 9 && x.hour <= 14 && x.hour !== bestHour) || null;
-    return {
-      bestHour,
-      bestTime: `${String(bestHour).padStart(2, "0")}:${minuteStr}`,
-      altMorningTime: altMorning ? `${String(altMorning.hour).padStart(2, "0")}:00` : "11:00",
-      topBuckets: (reliable.length ? reliable : stats).slice(0, 3),
-      sampleSize: Object.values(platMap).reduce((acc, a) => acc + a.length, 0),
-    };
+  const comparisons = [];
+  for (const [key, { label, hours }] of groups) {
+    const eligible = [...hours].filter(([, values]) => values.length >= 5)
+      .map(([hour, values]) => ({ hour, n: values.length, median: medianOf(values) }))
+      .sort((a, b) => b.median - a.median || a.hour.localeCompare(b.hour));
+    if (eligible.length >= 2) comparisons.push({ key, label, hours: eligible.slice(0, 2) });
   }
+  return { comparisons: comparisons.sort((a, b) => a.label.localeCompare(b.label)) };
+}
 
-  const yt = rankPlatform(buckets.youtube, 19, "35");
-  const tt = rankPlatform(buckets.tiktok, 19, "25");
-  const ig = rankPlatform(buckets.instagram, yt.bestHour, "30");
-  const tg = rankPlatform(buckets.telegram, 19, "00");
-  const thAm = rankPlatform(buckets.threads, 11, "30", 9, 15);
-  const thPm = rankPlatform(buckets.threads, 20, "30", 16, 22);
-  const waveHour = String(yt.bestHour).padStart(2, "0");
-  return {
-    youtube: yt,
-    tiktok: tt,
-    instagram: ig,
-    telegram: tg,
-    threads_am: thAm,
-    threads_pm: thPm,
-    recommended: {
-      "youtube/shorts": yt.bestTime,
-      "youtube/post": `${waveHour}:40`,
-      "tiktok/video": tt.bestTime,
-      "tiktok/carousel": tt.bestTime,
-      "instagram/reels": ig.bestTime,
-      "instagram/carousel": ig.bestTime,
-      "instagram/stories": `${waveHour}:45`,
-      "x/text": `${waveHour}:40`,
-      "telegram/post": tg.bestTime,
-      "threads/text": thPm.bestTime,
-      "threads/text_am": thAm.bestTime,
-    },
-  };
+export async function runWeeklyAdaptiveTiming(env, brandSlug) {
+  const analysis = await computeOptimalPublishTimes(env, brandSlug);
+  const note = JSON.stringify({ mode: "preview", at: new Date().toISOString(), ...analysis });
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(`adaptive_timing_note_${brandSlug}`, note).run();
+  return { changed: false, note };
 }
 
 export async function getJobCrossPostLine(env, jobId) {
@@ -2989,7 +2879,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   const token = env.TELEGRAM_BOT_TOKEN;
   const msgId = cb?.message?.message_id || null;
   const brandSlug = await getActiveBrand(env);
-  await ensureCalendarTables(env);
+  if (action !== "cal_autotime") await ensureCalendarTables(env);
 
   if (action === "cal_view") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_cal") });
@@ -3115,57 +3005,24 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_autotime") {
-    const analysis = await computeOptimalPublishTimes(env, brandSlug);
-    if (arg === "apply") {
-      const tpl = await getCalendarTemplate(env, brandSlug);
-      for (const item of tpl) {
-        const isThAm = item.platform === "threads" && String(item.id || "").endsWith("_th_am");
-        const key = isThAm ? "threads/text_am" : `${item.platform}/${item.format}`;
-        if (analysis.recommended[key]) {
-          // Keep Tuesday Telegram lunch slot at 13:30, apply prime evening to others
-          if (key === "telegram/post" && item.dow === 2) continue;
-          item.time = analysis.recommended[key];
-        }
-      }
-      await saveCalendarTemplate(env, brandSlug, tpl);
-      await env.DB.prepare(
-        `DELETE FROM calendar_slots WHERE brand_slug = ? AND status = 'empty' AND source = 'template'`
-      ).bind(brandSlug).run();
-      await syncCalendarWindow(env, brandSlug, { force: true });
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_autotime_done") });
-      await sendCalendarView(env, chatId, "week", msgId);
-      return true;
-    }
-
-    const fmtBuckets = (arr) =>
-      arr.length
-        ? arr.map((b) => t(lang, "cal_at_bucket", { hh: String(b.hour).padStart(2, "0"), n: b.n, med: fmtNum(lang, b.median), max: fmtNum(lang, b.max) })).join("\n")
-        : t(lang, "cal_at_nodata");
-
+    // Legacy apply buttons are intentionally read-only too.
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_at_safe") });
+    const { comparisons } = await computeOptimalPublishTimes(env, brandSlug);
     const report = [
       t(lang, "cal_at_hdr"),
-      "",
-      t(lang, "cal_at_yt", { n: analysis.youtube.sampleSize }),
-      fmtBuckets(analysis.youtube.topBuckets),
-      t(lang, "cal_at_rec", { val: analysis.recommended["youtube/shorts"] }),
-      "",
-      t(lang, "cal_at_tt", { n: analysis.tiktok.sampleSize }),
-      fmtBuckets(analysis.tiktok.topBuckets),
-      t(lang, "cal_at_tt_rec", { vid: analysis.recommended["tiktok/video"], car: analysis.recommended["tiktok/carousel"] }),
-      "",
-      t(lang, "cal_at_other_hdr"),
-      t(lang, "cal_at_ig", { reels: analysis.recommended["instagram/reels"], car: analysis.recommended["instagram/carousel"], st: analysis.recommended["instagram/stories"] }),
-      t(lang, "cal_at_xtg", { x: analysis.recommended["x/text"] }),
+      t(lang, "cal_at_safe"),
+      t(lang, "cal_at_hint"),
+      ...comparisons.map(({ label, hours }) => "\n<b>" + escapeHtml(label) + "</b>\n" +
+        hours.map(h => h.hour + ":00 · " + fmtNum(lang, h.median) + " (n=" + h.n + ")").join("\n")),
+      comparisons.length ? "" : t(lang, "cal_at_nodata"),
     ].join("\n");
 
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     const payload = {
       chat_id: chatId,
       text: report,
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
-          [{ text: t(lang, "cal_btn_at_apply"), callback_data: "cal_autotime:apply" }],
           [{ text: t(lang, "cal_btn_back_grid"), callback_data: "cal_view:grid" }],
         ],
       },
