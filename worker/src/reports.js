@@ -1,4 +1,4 @@
-import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, statusIcon } from "./calendar.js";
+import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, slotReceipt, statusIcon } from "./calendar.js";
 /**
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
@@ -195,10 +195,6 @@ function _trimWord(str, maxLen = 52) {
 export async function buildMorningPage(env, trendScout = null) {
   const uiLang = await getUiLang(env);
   const activeBrand = await getActiveBrand(env);
-  const counts = await env.DB.prepare(
-    `SELECT status, COUNT(*) AS cnt FROM jobs WHERE created_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') GROUP BY status`
-  ).bind(activeBrand).all();
-
   const readyRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
@@ -206,17 +202,15 @@ export async function buildMorningPage(env, trendScout = null) {
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
 
-  const statusMap = {};
-  for (const r of counts?.results || []) statusMap[r.status] = Number(r.cnt || 0);
+  // A job can have many posts. Never substitute job counts for missing calendar data.
   const pubSlots24hRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'published' AND brand_slug = ?
+       AND datetime(COALESCE(CASE WHEN json_valid(publish_receipt_json) THEN
+         CASE WHEN json_extract(publish_receipt_json,'$.confirmed_status') = 'published'
+              THEN json_extract(publish_receipt_json,'$.recorded_at') END END, updated_at))
+           BETWEEN datetime('now','-24 hours') AND datetime('now')`
   ).bind(activeBrand).first().catch(() => null);
-  const pubJobs24hRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'published' AND updated_at >= datetime('now', '-24 hours') AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
-  ).bind(activeBrand).first().catch(() => null);
-  const pub24h = pubSlots24hRow?.cnt != null
-    ? Number(pubSlots24hRow.cnt)
-    : Math.max(Number(pubJobs24hRow?.cnt || 0), Number(statusMap.published || 0));
+  const pub24h = pubSlots24hRow?.cnt ?? "—";
 
   let analyticsLine = t(uiLang, "rep_mp_an_auto");
   try {
@@ -256,10 +250,11 @@ export async function buildMorningPage(env, trendScout = null) {
         }).format(dt);
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
         const f = FORMAT_LABELS[s.format] || s.format;
-        const st = statusIcon(s.status);
+        const st = statusIcon(s.status, slotReceipt(s));
         const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);
       }
+      if (cal.todaySlots.length > 12) lines.push(t(uiLang, "rep_mp_more", { n: cal.todaySlots.length - 12 }));
     } else {
       lines.push(t(uiLang, "rep_mp_no_slots"));
     }
@@ -279,7 +274,7 @@ export async function buildMorningPage(env, trendScout = null) {
         }
       }
     }
-  } catch {}
+  } catch { lines.push(t(uiLang, "rep_mp_missing")); }
 
   // Block 2: Channel Pulse
   lines.push(

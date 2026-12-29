@@ -501,3 +501,91 @@ test('identical receipt replay succeeds while conflicting IDs are rejected', asy
   assert.equal((await confirm('two')).ok,false);
   assert.equal(slot(env,'yt').external_id,'one');
 });
+
+async function internalGet(env, path) {
+  const app = (await import('../src/index.js')).default;
+  env.WORKER_API_SECRET = 'test';
+  return app.fetch(new Request('https://example.test/api/' + path, {
+    headers: {'X-Worker-Secret': 'test'},
+  }),env,{});
+}
+
+test('backup pages report the table count and mask credentials', async t => {
+  const env = setup(t);
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('api_key','test-value')");
+  const keys = [];
+  for (let start = 0; start < 5; start += 2) {
+    const data = await (await internalGet(env, 'backup/export?table=settings&limit=2&offset='+start)).json();
+    assert.equal(data.table_counts.settings,5);
+    assert.equal(data.total_rows,Math.min(2,5-start));
+    keys.push(...data.tables.settings);
+  }
+  assert.equal(new Set(keys.map(row => row.key)).size,5);
+  assert.equal(keys.find(row => row.key === 'api_key').value,'[REDACTED_IN_BACKUP]');
+  assert.equal((await internalGet(env,'backup/export?table=bad')).status,400);
+});
+test('table errors never return a successful partial export', async t => {
+  const env = setup(t);
+  env.sql.exec('DROP TABLE jobs');
+  const response = await internalGet(env,'backup/export');
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).ok,false);
+});
+test('stalled sends get one review prompt, never an automatic retry, and accept late confirmation', async t => {
+  const {flagLateDeliveries} = await import('../src/calendar.js');
+  const env = setup(t);
+  const calls = mockPublisher(env);
+  add(env,'yt','publishing');
+  add(env,'tt','dispatched','tiktok');
+  add(env,'recent','publishing');
+  add(env,'inbox','dispatched','tiktok');
+  env.sql.exec("UPDATE calendar_slots SET updated_at=datetime('now','-1 hour') WHERE slot_id!='recent'");
+  env.sql.prepare("UPDATE calendar_slots SET publish_receipt_json=? WHERE slot_id='tt'").run('{"stage":"dispatched"}');
+  env.sql.prepare("UPDATE calendar_slots SET publish_receipt_json=? WHERE slot_id='inbox'").run('{"mode":"inbox","confirmed_status":"manual_required"}');
+  await Promise.all([flagLateDeliveries(env,'en'),flagLateDeliveries(env,'en')]);
+  assert.equal(await flagLateDeliveries(env,'en'),0);
+  assert.equal(slot(env,'recent').status,'publishing');
+  assert.equal(JSON.parse(slot(env,'inbox').publish_receipt_json).mode,'inbox');
+  assert.equal(env.sql.prepare('SELECT count(*) n FROM interruptions').get().n,2);
+  await action(env,'cal_pub_now','yt');
+  assert.equal(calls(),0);
+  await finalize(env,'published');
+  assert.equal(slot(env,'yt').status,'published');
+  assert.equal(env.sql.prepare('SELECT count(*) n FROM interruptions WHERE resolved=0').get().n,1);
+  await action(env,'cal_done','tt');
+  assert.equal(env.sql.prepare('SELECT count(*) n FROM interruptions WHERE resolved=0').get().n,0);
+});
+test('48-hour gaps exclude missed windows and include rows beyond the first 20', async t => {
+  const {getCalendarDigestSummary} = await import('../src/calendar.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-29T18:00:00Z')});
+  await sync(env);
+  env.sql.exec("UPDATE calendar_slots SET status='published'");
+  for (let n=0;n<25;n++) {
+    add(env,'extra'+n,'draft');
+  }
+  env.sql.exec("UPDATE calendar_slots SET scheduled_utc='2026-12-30T20:00:00.000Z' WHERE slot_id LIKE 'extra%'; UPDATE calendar_slots SET scheduled_utc='2026-12-29T10:00:00.000Z' WHERE slot_id='extra0'");
+  const digest = await getCalendarDigestSummary(env,brand);
+  assert.equal(digest.gaps48h.length,24);
+});
+test('strategy keeps recent posts on small platforms alongside historical leaders', async t => {
+  const env = setup(t);
+  const insert = env.sql.prepare("INSERT INTO analytics_videos(brand_slug,platform,video_id,views,published_at,tier) VALUES('default',?,?,?,?,?)");
+  for (let i=0;i<70;i++) insert.run('youtube',String(i),200+i,'2026-01-01','t3');
+  for (const platform of ['youtube','threads','instagram','tiktok','telegram']) insert.run(platform,'latest',0,'2026-12-01','t1');
+  const data = await (await internalGet(env,'strategy/context?brand=default')).json();
+  const fresh = data.videos.filter(row => row.video_id==='latest');
+  assert.equal(fresh.length,5);
+  assert.ok(fresh.every(row => row.tier==='t1'));
+  assert.ok(data.videos.some(row => row.views===269));
+});
+test('24h counter prefers confirmed time and excludes future or other-brand entries', async t => {
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('ui_lang','en')");
+  for (const id of ['recent','old','foreign','future']) add(env,id,'published');
+  env.sql.exec("UPDATE calendar_slots SET brand_slug='unrelated' WHERE slot_id='foreign'; UPDATE calendar_slots SET updated_at=datetime('now','+3 hours') WHERE slot_id='future'");
+  env.sql.prepare("UPDATE calendar_slots SET publish_receipt_json=? WHERE slot_id='old'").run('{"confirmed_status":"published","recorded_at":"2020-01-01T00:00:00Z"}');
+  const page = await buildMorningPage(env);
+  assert.ok(page.includes('Last 24h: published <b>1</b>'));
+});

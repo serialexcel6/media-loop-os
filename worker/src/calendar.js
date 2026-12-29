@@ -585,6 +585,9 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
     }
     return { ok: true, slot_id: targetSlot.slot_id, status: current.status, external_id: current.external_id, ignored: true };
   }
+  if (slotReceipt(targetSlot).review_at) {
+    await resolveLateDelivery(env, targetSlot.brand_slug, targetSlot.slot_id);
+  }
   if (dbStatus === "published" && targetSlot.job_id) {
     await maybeArchiveJobIfComplete(env, targetSlot.job_id).catch(() => {});
   }
@@ -1211,11 +1214,12 @@ export async function getCalendarDigestSummary(env, brandSlug) {
   const rows = await env.DB.prepare(
     `SELECT * FROM calendar_slots
      WHERE brand_slug = ? AND status != 'skipped' AND scheduled_utc >= ? AND scheduled_utc <= ?
-     ORDER BY scheduled_utc ASC LIMIT 20`
+     ORDER BY scheduled_utc ASC`
   ).bind(brandSlug, startTodayUtc, in48h).all();
   const list = rows?.results || [];
   const todaySlots = list.filter((s) => getKyivParts(new Date(s.scheduled_utc)).ymd === todayYmd);
-  const gaps48h = list.filter((s) => s.status === "empty" || s.status === "draft");
+  const gaps48h = list.filter(s => Date.parse(s.scheduled_utc) >= now.getTime() &&
+    (s.status === "empty" || s.status === "draft"));
   return { todaySlots, gaps48h, all48h: list };
 }
 
@@ -2139,7 +2143,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   }
 }
 
-function slotReceipt(slot) {
+export function slotReceipt(slot) {
   try {
     return JSON.parse(slot?.publish_receipt_json || "{}") || {};
   } catch {
@@ -2277,9 +2281,54 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
   }
 }
 
+function lateReason(slotId) {
+  return `Missing publication receipt after 45 min (slot ${slotId})`;
+}
+
+async function resolveLateDelivery(env, brand, slotId) {
+  await env.DB.prepare(
+    "UPDATE interruptions SET resolved = 1 WHERE brand_slug = ? AND resolved = 0 AND reason = ?"
+  ).bind(brand, lateReason(slotId)).run().catch(() => console.warn("[calendar] cannot resolve delivery alert"));
+}
+
+// A timeout is not proof of failure. Never requeue a post that may already be live.
+export async function flagLateDeliveries(env, lang) {
+  const brand = await getActiveBrand(env);
+  const pending = await env.DB.prepare(
+    `SELECT slot_id, job_id, platform, status, updated_at, publish_receipt_json
+     FROM calendar_slots WHERE brand_slug = ? AND datetime(updated_at) <= datetime('now','-45 minutes')
+       AND (status = 'publishing' OR (status = 'dispatched' AND
+         CASE WHEN json_valid(publish_receipt_json) THEN
+           json_extract(publish_receipt_json,'$.stage') = 'dispatched'
+           AND json_extract(publish_receipt_json,'$.confirmed_status') IS NULL ELSE 0 END))
+     ORDER BY updated_at LIMIT 5`
+  ).bind(brand).all();
+  const buttons = [];
+  for (const row of pending.results || []) {
+    const receipt = { ...slotReceipt(row), confirmed_status: "manual_required",
+      mode: "unconfirmed", review_at: new Date().toISOString() };
+    const result = await env.DB.prepare(
+      `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
+       WHERE slot_id=? AND brand_slug=? AND job_id=? AND status=? AND updated_at=? AND publish_receipt_json=?`
+    ).bind(JSON.stringify(receipt), row.slot_id, brand, row.job_id, row.status, row.updated_at, row.publish_receipt_json).run();
+    if (!result.meta?.changes) continue;
+    await recordInterruption(env, { brandSlug: brand, jobId: row.job_id,
+      reason: lateReason(row.slot_id) });
+    buttons.push([{ text: PLATFORMS[row.platform]?.name || row.platform, callback_data: `cal_open:${row.slot_id}` }]);
+  }
+  if (buttons.length) {
+    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: env.TELEGRAM_CHAT_ID, text: t(lang, "cal_late_receipts"),
+      reply_markup: { inline_keyboard: buttons },
+    });
+  }
+  return buttons.length;
+}
+
 export async function runCalendarReminders(env) {
   const lang = await getUiLang(env);
   await ensureCalendarTables(env);
+  await flagLateDeliveries(env, lang).catch(() => console.warn("[calendar] late delivery check failed"));
   const nowMs = Date.now();
 
   const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
@@ -3892,6 +3941,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
       return true;
     }
+    await resolveLateDelivery(env, brandSlug, arg);
     const archived = slotRow?.job_id ? await maybeArchiveJobIfComplete(env, slotRow.job_id) : false;
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: archived ? t(lang, "cal_toast_archived") : t(lang, "cal_toast_marked") });
     if (msgId) {

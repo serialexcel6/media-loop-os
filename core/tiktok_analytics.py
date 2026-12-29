@@ -105,7 +105,9 @@ def sync_tiktok_display_api(brand_slug: str, max_pages: int = 5) -> dict[str, An
             body["cursor"] = cursor
         res = _tiktok_api(access_token, "POST", list_url, body)
         data = res.get("data") or {}
-        batch = data.get("videos") or []
+        if (res.get("error") or {}).get("code") not in (None, "ok") or not isinstance(data.get("videos"), list):
+            raise RuntimeError("TikTok video list unavailable")
+        batch = data["videos"]
         for item in batch:
             vid = str(item.get("id", "")).strip()
             if not vid:
@@ -153,6 +155,8 @@ def sync_tiktok_display_api(brand_slug: str, max_pages: int = 5) -> dict[str, An
         "/api/analytics/sync",
         {"brand_slug": brand_slug, "videos": videos, "daily": daily},
     ) or {}
+    if sync_res.get("ok") is not True or sync_res.get("upserted_videos") != len(videos):
+        raise RuntimeError("TikTok analytics write incomplete")
     spikes = sync_res.get("spikes") or []
     print(f"[tiktok] Display API synced {len(videos)} videos for {brand_slug}, spikes={len(spikes)}", flush=True)
     return {"connected": True, "profile": profile, "videos": videos, "spikes": spikes}
@@ -639,12 +643,12 @@ def ingest_drive_analytics_inbox(
             if i == 0 and audience_profile:
                 payload["audience_profile"] = audience_profile
             res = _worker_request("POST", "/api/analytics/sync", payload)
-            if not isinstance(res, dict) or not res.get("ok"):
+            if not isinstance(res, dict) or not res.get("ok") or res.get("upserted_videos") != len(chunk):
                 sync_ok = False
                 error_count += 1
                 print(f"[tiktok:inbox] Worker sync failed on chunk {i // 25 + 1}; keeping files in inbox/", flush=True)
                 break
-            upserted += int(res.get("upserted_videos") or len(chunk))
+            upserted += res["upserted_videos"]
     elif audience_profile:
         res = _worker_request(
             "POST",

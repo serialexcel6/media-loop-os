@@ -487,7 +487,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             ],
         }
         trashed_ids = []
-        with mock.patch.object(dc, "ensure_folder", return_value="root"), \
+        with mock.patch.object(dc, "_project_root", return_value="root"), \
              mock.patch.object(dc, "list_subfolders_in_folder", side_effect=lambda tok, pid: subfolders_map.get(pid, [])), \
              mock.patch.object(dc, "list_files_in_folder", side_effect=lambda tok, pid: files_map.get(pid, [])), \
              mock.patch.object(dc, "trash_drive_item", side_effect=lambda tok, fid: trashed_ids.append(fid) or True):
@@ -498,9 +498,13 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             self.assertEqual([x["id"] for x in rep_dry["flow_candidates"]], ["f_elig"])
             self.assertEqual([x["id"] for x in rep_dry["archive_zip_candidates"]], ["z1"])
 
-            rep_apply = dc.run_drive_cleanup("tok", payload, cooldown_days=7, keep_archive_zips=3, dry_run=False, now_utc=now)
-            self.assertEqual(rep_apply["trashed_count"], 3)
-            self.assertEqual(trashed_ids, ["s_elig", "f_elig", "z1"])
+            with self.assertRaises(ValueError):
+                dc.run_drive_cleanup("tok", payload, dry_run=False, now_utc=now)
+            self.assertEqual(trashed_ids, [])
+            with mock.patch("core.d1_backup.verify", return_value={"legacy": False, "unmatched_slots": 0}):
+                rep_apply = dc.run_drive_cleanup("tok", payload, dry_run=False, now_utc=now)
+            self.assertEqual(rep_apply["trashed_count"], 1)
+            self.assertEqual(trashed_ids, ["z1"])
 
     def test_v655_audio_director_dual_links_and_cleanup(self):
         from core.brain import _build_sfx_prompt_block
@@ -854,6 +858,130 @@ class CalendarDeliveryTests(unittest.TestCase):
             with self.assertRaises((TimeoutError,RuntimeError)):
                 tg._post_with_retry("https://example.test/sendVideo", b"data", "text/plain", 5, "channel sendVideo")
             self.assertEqual(attempt.call_count,1)
+
+
+class BackupRecoveryTests(unittest.TestCase):
+    def snapshot(self, n=1):
+        from core import d1_backup as backup
+        def page(name, offset, size):
+            count = n if name == "settings" else 0
+            rows = [{"key": str(i), "value": "v", "updated_at": "2026-01-01"}
+                    for i in range(offset, min(count, offset + size))]
+            return {"ok": True, "version": "test", "tables": {name: rows},
+                    "table_counts": {name: count}, "total_rows": len(rows)}
+        return backup.collect(page)
+
+    def test_restore_multiple_pages_and_detect_duplicate_keys(self):
+        import sqlite3
+        from core import d1_backup as backup
+        payload = self.snapshot(2103)
+        self.assertEqual(backup.verify(payload)["rows"], 2103)
+        payload["tables"]["settings"][-1]["key"] = "1"
+        with self.assertRaises(sqlite3.IntegrityError):
+            backup.verify(payload)
+
+    def test_bad_pages_and_partial_snapshots_are_rejected(self):
+        from core import d1_backup as backup
+        for batch in [[], {"error": "missing"}]:
+            with self.assertRaises(ValueError):
+                backup.collect(lambda name, *args: {"ok": True, "version": "test", "total_rows": 0,
+                               "tables": {name: batch}, "table_counts": {name: 1}})
+        for key in ["jobs", "calendar_slots"]:
+            payload = self.snapshot()
+            del payload["tables"][key]
+            with self.assertRaises(ValueError):
+                backup.verify(payload)
+
+    def test_readback_failure_blocks_cleanup_and_success_message(self):
+        from unittest.mock import patch
+        import tempfile
+        from core import pipeline
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(pipeline.d1_backup, "collect", return_value=self.snapshot()), \
+             patch.object(pipeline, "get_google_access_token", return_value="test"), \
+             patch.object(pipeline, "upload_d1_backup", return_value={"id": "copy"}), \
+             patch.object(pipeline, "download_file", return_value=Path(__file__)), \
+             patch.object(pipeline, "run_drive_cleanup") as cleanup, \
+             patch.object(pipeline, "send_alert") as alert:
+            with self.assertRaisesRegex(RuntimeError, "read-back"):
+                pipeline._run_d1_backup(Path(root), cleanup_mode="apply")
+            cleanup.assert_not_called()
+            alert.assert_not_called()
+
+    def test_weekly_backup_is_separate_from_cleanup(self):
+        import tempfile
+        from unittest.mock import patch
+        from core import pipeline
+        with tempfile.TemporaryDirectory() as root, patch.object(pipeline, "_run_d1_backup") as run:
+            args = ["pipeline", "--mode", "d1_backup", "--topic", "weekly_d1_backup", "--output-dir", root]
+            with patch.object(sys, "argv", args):
+                pipeline.main()
+            run.assert_called_once_with(Path(root), silent=True, cleanup_mode="skip")
+            with patch.object(sys, "argv", args + ["--dry-run"]):
+                pipeline.main()
+            self.assertEqual(run.call_count, 1)
+
+
+
+class AnalyticsIntegrityTests(unittest.TestCase):
+    def test_no_council_calls_without_real_input(self):
+        from core import strategist as s
+        from unittest.mock import patch
+        with patch.object(s, "_worker_api", return_value={"ok": True, "videos": []}), \
+             patch.object(s, "_call_gemini_role") as gemini, patch.object(s, "get_google_access_token") as token:
+            with self.assertRaises(RuntimeError):
+                s.run_weekly_strategy("demo", silent=True)
+            gemini.assert_not_called()
+            token.assert_not_called()
+
+    def test_no_empty_strategy_replaces_previous_advice(self):
+        from core import strategist as s
+        from unittest.mock import patch
+        with patch.object(s, "_worker_api", return_value={"ok": True, "videos": [
+            {"platform": "youtube", "views": 10, "duration_sec": 20}
+        ]}) as api, patch.object(s, "get_google_access_token", return_value=None), \
+             patch.object(s, "_call_gemini_role", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "Incomplete council"):
+                s.run_weekly_strategy("demo", silent=True)
+            self.assertTrue(all(call.args[0] == "GET" for call in api.call_args_list))
+
+    def test_post_and_static_card_do_not_count_as_video_retention(self):
+        from core.strategist import _run_retention_diagnostics
+        stats = _run_retention_diagnostics([
+            {"platform":"threads", "views":3000},
+            {"platform":"instagram", "tier":"t1", "duration_sec":9, "views":999},
+            {"platform":"youtube", "duration_sec":12, "views":17},
+        ])
+        self.assertEqual(stats["sample_size"], 1)
+        self.assertEqual(stats["avg_views_by_duration_bucket"]["<25s"], 17)
+
+    def test_tiktok_error_cannot_write_empty_daily_snapshot(self):
+        from core import tiktok_analytics as tt
+        from unittest.mock import patch
+        with patch.object(tt, "_worker_request", return_value={
+                "connected": True, "ok": True, "access_token": "test"}) as api, \
+             patch.object(tt, "_tiktok_api", return_value={"error": {"code": "failed"}}):
+            with self.assertRaises(RuntimeError):
+                tt.sync_tiktok_display_api("demo")
+            self.assertTrue(all(call.args[0] == "GET" for call in api.call_args_list))
+
+    def test_unconfirmed_analytics_writes_never_report_success(self):
+        from core import analytics as a
+        import os
+        from unittest.mock import patch
+        row = {"views": 11, "likes": 1, "comments": 1}
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_CHAT_ID": "1"}, clear=True), \
+             patch.object(a, "get_google_access_token", side_effect=lambda name: "test" if name=="YT_REFRESH_TOKEN" else None), \
+             patch.object(a, "fetch_youtube_channel_videos", return_value=({"title":"test"}, [row])), \
+             patch.object(a, "fetch_youtube_deep_analytics", return_value={}), \
+             patch.object(a, "_push_analytics_to_worker", return_value={"ok":True,"upserted_videos":0}), \
+             patch.object(a, "sync_tiktok_display_api", return_value={"connected":True,"error":"unavailable"}), \
+             patch.object(a, "send_alert") as send:
+            self.assertEqual(a.run_sync_analytics("demo"), 1)
+            message = send.call_args.args[2]
+            self.assertIn("YouTube, TikTok",message)
+            self.assertNotIn("✅",message)
+
 
 if __name__ == "__main__":
     unittest.main()

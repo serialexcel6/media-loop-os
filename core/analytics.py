@@ -546,6 +546,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     yt_videos: list[dict[str, Any]] = []
     yt_deep: dict[str, Any] = {"ok": False, "needs_scope": False, "enriched_count": 0, "yt_audience": {}}
     yt_warning = ""
+    yt_saved = False
     g_token: str | None = None
     yt_token: str | None = None
     try:
@@ -553,7 +554,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     except Exception as exc:
         print(f"[analytics] Google Drive OAuth warning (continuing without Drive): {exc}", flush=True)
     try:
-        yt_token = get_google_access_token("YT_REFRESH_TOKEN") or g_token
+        yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("YOUTUBE_REFRESH_TOKEN") or g_token
     except Exception as exc:
         yt_warning = f"⚠️ YouTube OAuth error: {exc}"
         print(f"[analytics] {yt_warning}", flush=True)
@@ -563,6 +564,8 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
     if yt_token:
         try:
             ch_summary, yt_videos = fetch_youtube_channel_videos(yt_token, max_results=30)
+            if not ch_summary:
+                raise RuntimeError("Channel unavailable")
             if yt_videos:
                 yt_deep = fetch_youtube_deep_analytics(yt_token, yt_videos)
             yt_daily = {
@@ -581,7 +584,11 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             }
             if yt_deep.get("yt_audience"):
                 sync_payload["audience_profile"] = {"youtube_audience": yt_deep["yt_audience"]}
-            _push_analytics_to_worker(sync_payload)
+            result = _push_analytics_to_worker(sync_payload) or {}
+            if not result.get("ok") or result.get("upserted_videos") != len(yt_videos):
+                raise RuntimeError("YouTube analytics write incomplete")
+            yt_saved = True
+            yt_warning = ""
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
             if exc.code == 403 and ("insufficient" in body.lower() or "scope" in body.lower()):
@@ -614,6 +621,7 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         try:
             inbox_res = ingest_drive_analytics_inbox(g_token, brand_slug, max_files=40)
         except Exception as exc:
+            inbox_res["errors"] = 1
             print(f"[analytics] Drive inbox warning: {exc}", flush=True)
 
     combined_aud = dict(inbox_res.get("audience_profile") or {})
@@ -654,11 +662,24 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         )
         send_alert(tg_token, tg_chat, t("an_spike_title", brand=brand_slug, lines=spike_lines))
 
+    tt_saved = bool(tt_res.get("connected") and not tt_res.get("error"))
+    saved_any = yt_saved or tt_saved or bool(inbox_res.get("processed_files"))
+    issues = []
+    if not yt_saved:
+        issues.append("YouTube")
+    if not tt_saved:
+        issues.append("TikTok")
+    if inbox_res.get("errors"):
+        issues.append("Drive")
+    if issues:
+        print("[analytics] Unconfirmed sources: " + ", ".join(issues), flush=True)
+
     # 6. Clean iPhone-native summary message on manual /sync_analytics
     if tg_token and tg_chat and not silent:
-        blocks: list[str] = [t("an_updated_title", brand=brand_slug)]
+        blocks: list[str] = [t("an_sync_warning", sources=", ".join(issues)) if issues
+                             else t("an_updated_title", brand=brand_slug)]
 
-        if yt_videos:
+        if yt_saved and yt_videos:
             yt_lines = [
                 "▶️ YouTube",
                 t("an_videos_views", cnt=len(yt_videos), views=_fmt_num(sum(v["views"] for v in yt_videos))),
@@ -669,10 +690,10 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
             elif yt_deep.get("needs_scope"):
                 yt_lines.append(t("an_needs_scope"))
             blocks.append("\n".join(yt_lines))
-        elif yt_warning:
+        elif yt_warning == t("an_yt_403"):
             blocks.append(yt_warning)
 
-        if tt_res.get("connected"):
+        if tt_saved:
             tt_vids = tt_res.get("videos") or []
             tt_subs = (tt_res.get("profile") or {}).get("follower_count", 0)
             blocks.append(
@@ -684,8 +705,6 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
                     ]
                 )
             )
-        elif tt_res.get("error"):
-            blocks.append(f"⚠️ TikTok API: {tt_res['error']}")
 
         if inbox_res["processed_files"] > 0:
             rem_note = t("an_inbox_rem", n=inbox_res["remaining_files"]) if inbox_res["remaining_files"] > 0 else ""
@@ -702,4 +721,4 @@ def run_sync_analytics(brand_slug: str, silent: bool = False) -> int:
         blocks.append(t("an_footer"))
         send_alert(tg_token, tg_chat, "\n\n".join(blocks))
 
-    return 0
+    return 0 if saved_any else 1

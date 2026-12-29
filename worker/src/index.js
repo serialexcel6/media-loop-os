@@ -1032,15 +1032,22 @@ export default {
         "settings", "calendar_slots",
       ];
       const reqTable = String(url.searchParams.get("table") || "").trim();
-      const tables = reqTable && allTables.includes(reqTable) ? [reqTable] : allTables;
+      if (reqTable && !allTables.includes(reqTable)) {
+        return Response.json({ ok: false, error: "invalid_table" }, { status: 400 });
+      }
+      const tables = reqTable ? [reqTable] : allTables;
+      const tableCounts = {};
       const rowLimit = Math.max(1, Math.min(2000, Number(url.searchParams.get("limit")) || 2000));
       const rowOffset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
       const dump = {};
       let totalRows = 0;
       for (const tbl of tables) {
         try {
-          const res = await env.DB.prepare(`SELECT * FROM ${tbl} LIMIT ? OFFSET ?`).bind(rowLimit, rowOffset).all();
-          let rows = res?.results || [];
+          const res = await env.DB.prepare(`SELECT * FROM ${tbl} ORDER BY rowid LIMIT ? OFFSET ?`).bind(rowLimit, rowOffset).all();
+          const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${tbl}`).first();
+          if (!Array.isArray(res?.results) || !Number.isSafeInteger(count?.n)) throw new Error("export_failed");
+          tableCounts[tbl] = count.n;
+          let rows = res.results;
           if (tbl === "jobs") {
             rows = rows.map((r) => (r && r.video_meta_json ? { ...r, video_meta_json: stripPreviewThumbB64(r.video_meta_json) } : r));
           } else if (tbl === "tiktok_accounts") {
@@ -1052,7 +1059,7 @@ export default {
           } else if (tbl === "settings") {
             rows = rows.map((r) => {
               const k = String(r.key || "").toLowerCase();
-              if (k.includes("token") || k.includes("secret") || k.includes("oauth") || k.includes("ig_config") || k.includes("threads_config")) {
+              if (/api[_-]?key|password|credential|private[_-]?key/i.test(k) || k.includes("token") || k.includes("secret") || k.includes("oauth") || k.includes("ig_config") || k.includes("threads_config")) {
                 return { ...r, value: "[REDACTED_IN_BACKUP]" };
               }
               return r;
@@ -1061,7 +1068,7 @@ export default {
           dump[tbl] = rows;
           totalRows += rows.length;
         } catch (err) {
-          dump[tbl] = { error: String(err) };
+          return Response.json({ ok: false, table: tbl, error: "export_failed" }, { status: 503 });
         }
       }
       return Response.json({
@@ -1069,6 +1076,7 @@ export default {
         version: `v${OS_VERSION}`,
         exported_at: new Date().toISOString(),
         total_rows: totalRows,
+        table_counts: tableCounts,
         tables: dump,
       });
     }
@@ -1092,9 +1100,16 @@ export default {
       const brandSlug = String(url.searchParams.get("brand") || (await getActiveBrand(env))).trim();
       const brand = await getBrandProfile(env, brandSlug);
       const vidsRes = await env.DB.prepare(
-        `SELECT platform, video_id, title, url, published_at, duration_sec, views, likes, comments, shares, saves, avg_watch_sec, full_watch_rate
-         FROM analytics_videos WHERE brand_slug = ? ORDER BY views DESC LIMIT 60`
-      ).bind(brandSlug).all().catch(() => ({ results: [] }));
+        `WITH ranked AS (
+           SELECT platform, video_id, title, url, published_at, updated_at, duration_sec, tier, source,
+                  views, likes, comments, shares, saves, avg_watch_sec, full_watch_rate,
+                  ROW_NUMBER() OVER (ORDER BY views DESC, id DESC) AS by_views,
+                  ROW_NUMBER() OVER (PARTITION BY platform ORDER BY
+                    COALESCE(NULLIF(published_at,''), updated_at) DESC, id DESC) AS by_date
+           FROM analytics_videos WHERE brand_slug = ?
+         )
+         SELECT * FROM ranked WHERE by_views <= 60 OR by_date <= 20 ORDER BY by_views`
+      ).bind(brandSlug).all();
       const audRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(`audience_profile:${brandSlug}`).first().catch(() => null);
       const outRes = await env.DB.prepare(
         `SELECT handle, title, url, views, median_views, outlier_score, analysis_json

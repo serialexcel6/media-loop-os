@@ -443,6 +443,10 @@ def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
     long_form_l1 = []
     buckets: dict[str, list[int]] = {"<25s": [], "25-45s": [], "45-65s": [], "65s+": []}
     for v in videos:
+        if v.get("platform") in ("threads", "telegram", "x") or str(v.get("tier") or "").lower() in (
+            "t0", "t1", "t1_1", "t2", "t2_1"
+        ) or not (v.get("duration_sec") or v.get("avg_watch_sec") or _is_long_form_l1(v)):
+            continue
         views = max(1, int(v.get("views") or 0))
         dur = float(v.get("duration_sec") or 0)
         avg_w = float(v.get("avg_watch_sec") or 0)
@@ -460,7 +464,7 @@ def _run_retention_diagnostics(videos: list[dict[str, Any]]) -> dict[str, Any]:
             "duration_sec": int(dur) if dur else None,
             "avg_watch_sec": round(avg_w, 1) if avg_w > 0 else None,
             "avg_pct_viewed": pct_viewed,
-            "full_watch_rate": v.get("full_watch_rate"),
+            "full_watch_rate": v.get("full_watch_rate") or None,
             "save_rate_pct": round((saves / views) * 100, 2) if saves > 0 else None,
             "share_rate_pct": round((shares / views) * 100, 2) if shares > 0 else None,
             "engagement_velocity": eng_vel,
@@ -582,9 +586,11 @@ def _get_agent_names(brand: dict[str, Any] | None) -> dict[str, str]:
 
 
 def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[str, Any]:
-    yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("GOOGLE_REFRESH_TOKEN")
-    g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
     ctx = _worker_api("GET", f"/api/strategy/context?brand={urllib.parse.quote(brand_slug)}") or {}
+    if ctx.get("ok") is not True or not ctx.get("videos"):
+        raise RuntimeError("No analytics available for the council. Sync analytics first.")
+    g_token = get_google_access_token("GOOGLE_REFRESH_TOKEN")
+    yt_token = get_google_access_token("YT_REFRESH_TOKEN") or get_google_access_token("YOUTUBE_REFRESH_TOKEN") or g_token
     profile = ctx.get("brand") or {}
     names = _get_agent_names(profile)
     videos = ctx.get("videos") or []
@@ -608,7 +614,14 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
     top_videos = sorted(videos, key=lambda v: int(v.get("views") or 0), reverse=True)[:12]
     low_videos = sorted(videos, key=lambda v: int(v.get("views") or 0))[:6] if len(videos) >= 8 else []
 
-    # 14-day (fallback 30-day) Top-3 / Worst-3 spoken hooks matched from recent_jobs
+    # Keep recent per-platform evidence visible even when historic leaders dominate.
+    latest = {}
+    for video in sorted(videos, key=lambda v: str(v.get("published_at") or v.get("updated_at") or ""), reverse=True):
+        group = latest.setdefault(video.get("platform") or "unknown", [])
+        if len(group) < 4:
+            group.append({k: video.get(k) for k in ("published_at", "views", "likes", "tier", "source")})
+            group[-1]["title"] = str(video.get("title") or "")[:90]
+
     _hook_by_title: dict[str, str] = {}
     for _j in recent_jobs:
         _sj = _j.get("script") if isinstance(_j.get("script"), dict) else {}
@@ -623,9 +636,9 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             _hook_by_title[_t] = _h
 
     _cutoff_14 = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d")
-    _recent_v = [v for v in videos if str(v.get("published_at") or v.get("updated_at") or "")[:10] >= _cutoff_14]
-    if len(_recent_v) < 4:
-        _recent_v = list(videos)
+    _recent_v = [v for v in videos if str(v.get("published_at") or "")[:10] >= _cutoff_14
+                 and v.get("platform") in ("youtube", "tiktok", "instagram")
+                 and v.get("duration_sec") and not _is_long_form_l1(v)]
     _recent_sorted = sorted(_recent_v, key=lambda v: int(v.get("views") or 0), reverse=True)
 
     def _fmt_hook_entry(v: dict) -> dict:
@@ -641,6 +654,8 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
     recent_14d_worst_hooks = [_fmt_hook_entry(v) for v in reversed(_recent_sorted[-3:])] if len(_recent_sorted) >= 6 else []
 
     data_snapshot = {
+        "latest_by_platform": latest,
+        "sample_note": "Historical leaders plus recent posts per platform. Compare within platforms and formats. New posts have less exposure. Treat missing watch data as unknown.",
         "brand": {
             "slug": brand_slug,
             "name": profile.get("display_name", brand_slug),
@@ -656,8 +671,8 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
                 "views": v.get("views"),
                 "likes": v.get("likes"),
                 "saves": v.get("saves") if int(v.get("saves") or 0) > 0 else "N/A",
-                "avg_watch_sec": v.get("avg_watch_sec"),
-                "full_watch_rate": v.get("full_watch_rate"),
+                "avg_watch_sec": v.get("avg_watch_sec") or None,
+                "full_watch_rate": v.get("full_watch_rate") or None,
             }
             for v in top_videos
         ],
@@ -667,7 +682,7 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
                 "title": _fix_mojibake(str(v.get("title") or "")),
                 "views": v.get("views"),
                 "likes": v.get("likes"),
-                "avg_watch_sec": v.get("avg_watch_sec"),
+                "avg_watch_sec": v.get("avg_watch_sec") or None,
             }
             for v in low_videos
         ],
@@ -825,7 +840,12 @@ Return ONLY valid JSON (in {report_lang}, topic examples in brand's target langu
     consensus["generated_at"] = datetime.now(timezone.utc).isoformat()
     consensus["date"] = today
 
-    _worker_api(
+    directives = consensus.get("next_week_directives")
+    summary = consensus.get("executive_summary")
+    if (not isinstance(summary, str) or not summary.strip() or not isinstance(directives, list)
+            or not directives or not all(isinstance(item, str) and item.strip() for item in directives)):
+        raise RuntimeError("Incomplete council result. Previous strategy retained.")
+    saved = _worker_api(
         "POST",
         "/api/strategy/save",
         {
@@ -834,6 +854,9 @@ Return ONLY valid JSON (in {report_lang}, topic examples in brand's target langu
             "breakouts": breakouts,
         },
     )
+
+    if not saved or saved.get("ok") is not True:
+        raise RuntimeError("Strategy save was not acknowledged")
 
     # Save full 5-agent Council transcript to Google Drive 06-ANALYTICS/
     if g_token:
