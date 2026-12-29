@@ -835,3 +835,19 @@ test('saved council advice reaches both brand script context and the Worker pitc
   assert.ok(!(await getTopInsightsForPrompt(env,'other')).includes(directive));
 });
 
+test('public tier labels preserve both variants of each static format',async()=>{
+  const {prettyTier}=await import('../src/calendar.js');
+  assert.deepEqual(['t1','t1_1','t2','t2_1','t3','t4','t5'].map(prettyTier),
+    ['T1.1','T1.2','T2.1','T2.2','T3','T4','T5']);
+});
+
+test('pitch, launch and vault use the same four labels as calendar buttons',async()=>{
+  const {t}=await import('../src/i18n.js');
+  const {prettyTier}=await import('../src/calendar.js');
+  for(const lang of ['en','uk','ru']) for(const code of ['t1','t1_1','t2','t2_1']){
+    const label=prettyTier(code);
+    for(const key of ['v_btn_'+code,'p_'+code+'_toast','p_'+code+'_msg','p_btn_'+label.toLowerCase().replace('.','_')]){
+      assert.ok(t(lang,key).includes(label),lang+' '+key+' '+t(lang,key));
+    }
+  }
+});

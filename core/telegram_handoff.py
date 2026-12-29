@@ -450,6 +450,7 @@ def send_preview_review_report(
     else:
         scope_tag = t("th_rev_full_vid") if review.get("full_media_reviewed") else t("th_rev_frames")
 
+    tier_label = {"t1":"T1.1", "t1_1":"T1.2", "t2":"T2.1", "t2_1":"T2.2"}.get(tier.lower(), tier.upper())
     d_sc = f" ({review['dima_score']}/10)" if review.get("dima_score") is not None else ""
     v_sc = f" ({review['vitya_score']}/10)" if review.get("vitya_score") is not None else ""
     i_sc = f" ({review['izyum_score']}/10)" if review.get("izyum_score") is not None else ""
@@ -457,7 +458,7 @@ def send_preview_review_report(
     lines = [
         t("th_rev_total", tag=indep_tag, scope=html.escape(scope_tag), score=html.escape(str(score))),
         f"📌 <b>{html.escape(str(title or job_id))}</b>",
-        f"<code>[{html.escape(brand_slug)} • {html.escape(tier.upper())} • Job: {html.escape(job_id)}]</code>",
+        f"<code>[{html.escape(brand_slug)} • {html.escape(tier_label)} • Job: {html.escape(job_id)}]</code>",
         "",
     ]
     if review.get("dima"):

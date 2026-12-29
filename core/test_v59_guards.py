@@ -83,7 +83,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 self.assertEqual(im.size, (1080, 1350))
             with Image.open(t1_1["9x16"]) as im:
                 self.assertEqual(im.size, (1080, 1920))
-                # Top edge of T1.1 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
+                # Top edge of T1.2 must melt cleanly to matte obsidian #0E0F11 (no sharp border)
                 self.assertEqual(im.getpixel((540, 10)), (14, 15, 17))
             with Image.open(t1_1["4x5"]) as im:
                 self.assertEqual(im.size, (1080, 1350))
@@ -97,6 +97,19 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 self.assertEqual(im.size, (1080, 1350))
             with Image.open(t2_1["slides_9x16"][0]) as im:
                 self.assertEqual(im.size, (1080, 1920))
+            for bundle in (t2, t2_1):
+                for ratio, size in (("4x5", (1080,1350)), ("9x16", (1080,1920))):
+                    slides = bundle["slides_"+ratio]
+                    self.assertEqual(len(set(slides)),5)
+                    for slide in slides:
+                        with Image.open(slide) as im:
+                            self.assertEqual(im.format,"PNG")
+                            self.assertEqual(im.size,size)
+                            im.verify()
+                self.assertEqual(bundle["cover_4x5"].read_bytes(),bundle["slides_4x5"][0].read_bytes())
+            for ratio in ("4x5","9x16"):
+                self.assertNotEqual(t1[ratio].read_bytes(), t1_1[ratio].read_bytes())
+            self.assertFalse(list(td_p.rglob("*.mp4")))
             from core.uk_purity import audit_ukrainian_text
             hits = audit_ukrainian_text("Avoid old cliche phrase.", rules=[{"wrong": "old cliche", "right": "fresh line"}])
             self.assertTrue(any("old cliche" in h["found"].lower() for h in hits))
@@ -1124,6 +1137,14 @@ class FormatIsolationTests(unittest.TestCase):
         for prompt in prompts:
             self.assertIn("still frames only",prompt)
             self.assertNotIn("ACTUAL VIDEO & AUDIO",prompt)
+
+
+    def test_static_labels_match_calendar_codes_in_all_locales(self):
+        from core.i18n import t
+        for lang in ("en","uk","ru"):
+            for key, label in (("t1","T1.1"),("t1_1","T1.2"),("t2","T2.1"),("t2_1","T2.2")):
+                self.assertIn(label,t("th_btn_"+key,lang))
+                self.assertIn(label,t("th_"+key+"_lbl",lang))
 
 
 if __name__ == "__main__":
