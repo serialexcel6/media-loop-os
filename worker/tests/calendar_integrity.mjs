@@ -589,3 +589,34 @@ test('24h counter prefers confirmed time and excludes future or other-brand entr
   const page = await buildMorningPage(env);
   assert.ok(page.includes('Last 24h: published <b>1</b>'));
 });
+
+test('a YouTube announcement does not consume the daily Telegram post on the next sync', async t => {
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:25Z')});
+  env.sql.exec("UPDATE settings SET value='9' WHERE key='calendar_tpl_ver_default'; INSERT INTO analytics_videos(brand_slug,platform,video_id,title,tier,published_at) VALUES('default','youtube','demo','Sample','l1',datetime('now'))");
+  const day = () => env.sql.prepare("SELECT slot_id, source, platform, status FROM calendar_slots WHERE date(scheduled_utc,'+2 hours') = '2026-12-29' AND status != 'skipped' ORDER BY scheduled_utc").all();
+  await sync(env);
+  const before = day();
+  assert.equal(before.length,8);
+  assert.equal(before[1].source,'yt_l1_crosspost');
+  assert.equal(before[2].platform,'telegram');
+  assert.equal(before[2].status,'empty');
+  t.mock.timers.tick(20*60*1000);
+  await sync(env);
+  assert.deepEqual(day(), before);
+  const page = await buildMorningPage(env);
+  for (const time of ['11:30','18:00','19:00','19:25','19:30','19:35','19:40','20:30']) assert.ok(page.includes(time),time);
+  assert.match(page,/18:00.*YouTube/);
+  await action(env,'cal_del',before[2].slot_id);
+  await sync(env);
+  assert.deepEqual(day(),before.filter(row=>row.slot_id!==before[2].slot_id));
+});
+test('parallel syncs create one announcement per video',async t=>{
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T05:00:25Z')});
+  env.sql.exec("INSERT INTO analytics_videos(brand_slug,platform,video_id,tier,published_at) VALUES('default','youtube','demo','l1',datetime('now'))");
+  await Promise.all([sync(env),sync(env)]);
+  const count = env.sql.prepare("SELECT COUNT(*) n FROM calendar_slots WHERE source='yt_l1_crosspost'").get();
+  assert.equal(count.n,1);
+});

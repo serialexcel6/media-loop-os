@@ -249,7 +249,8 @@ export async function buildMorningPage(env, trendScout = null) {
           hour12: false,
         }).format(dt);
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
-        const f = FORMAT_LABELS[s.format] || s.format;
+        const f = s.source === "yt_l1_crosspost" ? t(uiLang, "rep_mp_youtube_link")
+          : FORMAT_LABELS[s.format] || s.format;
         const st = statusIcon(s.status, slotReceipt(s));
         const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);

@@ -911,7 +911,8 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
     const ymd = addDaysYmd(todayKyiv, offset);
     const probeUtc = kyivYmdTimeToUtcIso(ymd, "12:00");
     const dow = getKyivParts(new Date(probeUtc)).dow;
-    const daySlots = byDay.get(ymd) || [];
+    // YouTube announcements are additional posts, outside the weekly template.
+    const daySlots = (byDay.get(ymd) || []).filter(row => row.source !== "yt_l1_crosspost");
     const sameDayTplCount = (plat, fmt) =>
       tpl.filter((x) => x.enabled && x.dow === dow && x.platform === plat && x.format === fmt).length;
 
@@ -987,13 +988,6 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       const vid = String(v.video_id || "").trim();
       if (!vid) continue;
       const l1Key = `yt_l1_tg|${vid}`;
-      const existsL1 = await env.DB.prepare(
-        `SELECT slot_id FROM calendar_slots
-         WHERE brand_slug = ? AND platform = 'telegram'
-           AND (template_key = ? OR body_text LIKE ?)
-         LIMIT 1`
-      ).bind(brandSlug, l1Key, `%${vid}%`).first().catch(() => null);
-      if (existsL1) continue;
       let targetYmd = todayKyiv;
       let candUtc = kyivYmdTimeToUtcIso(targetYmd, "18:00");
       if (candUtc <= now.toISOString()) {
@@ -1005,8 +999,12 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
       await env.DB.prepare(
         `INSERT OR IGNORE INTO calendar_slots
          (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, template_key, target_tier)
-         VALUES (?, ?, ?, 'telegram', 'post', 'ready', '', ?, ?, '', '', 'yt_l1_crosspost', ?, 'l1')`
-      ).bind(makeSlotId(), brandSlug, candUtc, cleanTitle, bodyTxt, l1Key).run().catch(() => {});
+         SELECT ?, ?, ?, 'telegram', 'post', 'ready', '', ?, ?, '', '', 'yt_l1_crosspost', ?, 'l1'
+         WHERE NOT EXISTS (
+           SELECT 1 FROM calendar_slots WHERE brand_slug = ? AND platform = 'telegram'
+             AND (template_key = ? OR instr(body_text, ?) > 0)
+         )`
+      ).bind(makeSlotId(), brandSlug, candUtc, cleanTitle, bodyTxt, l1Key, brandSlug, l1Key, vid).run();
     }
   } catch {}
   _lastSyncTs.set(brandSlug, Date.now());
