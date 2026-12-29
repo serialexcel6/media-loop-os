@@ -1074,5 +1074,19 @@ class ProjectIntegrityTests(unittest.TestCase):
                 self.assertIn("Drive",alert.call_args.args[2])
 
 
+class FormatIsolationTests(unittest.TestCase):
+    def test_offline_calls_never_read_live_brand_or_run_service_actions(self):
+        import tempfile
+        from unittest.mock import patch
+        from core import pipeline as p, brand_loader as loader
+        with tempfile.TemporaryDirectory() as tmp, patch.object(loader,"_fetch_brand_from_worker") as fetch, \
+             patch.object(p,"run_sync_analytics",return_value=0) as sync:
+            for mode in ("sync_analytics","pitch"):
+                with patch.object(sys,"argv",["pipeline","--mode",mode,"--dry-run","--output-dir",tmp]):
+                    self.assertEqual(p.main(),2 if mode=="sync_analytics" else 0)
+            sync.assert_not_called()
+            fetch.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

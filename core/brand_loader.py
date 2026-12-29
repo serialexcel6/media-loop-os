@@ -187,9 +187,9 @@ def _fetch_brand_from_worker(brand_slug: str) -> dict[str, Any] | None:
     return None
 
 
-def load_brand(repo_root: Path, brand_slug: str) -> BrandKnowledge:
+def load_brand(repo_root: Path, brand_slug: str, *, offline: bool = False) -> BrandKnowledge:
     # 1. Primary: Private Brand Cartridge from Cloudflare D1 via Worker API (~150ms)
-    remote = _fetch_brand_from_worker(brand_slug)
+    remote = None if offline else _fetch_brand_from_worker(brand_slug)
     if remote:
         cfg = remote.get("raw_config") or {}
         files = {k: "" for k in KNOWLEDGE_FILES}

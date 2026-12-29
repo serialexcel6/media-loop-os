@@ -203,6 +203,23 @@ def _save_preview_review(existing: dict, review: dict) -> None:
         raise RuntimeError(f"Review not confirmed for {job_id}. Check the current preview.")
 
 
+def _dry_run_scenes(out_dir: Path, count: int) -> list[Path]:
+    """Local test patterns with moving landmarks for the normal scene and QA path."""
+    from PIL import Image, ImageDraw
+
+    paths = []
+    for index in range(count):
+        frame = Image.new("RGB", (540, 960), ("#366380", "#904c37", "#34705c")[index % 3])
+        draw = ImageDraw.Draw(frame)
+        x = 70 + (index * 130) % 360
+        draw.rectangle((x, 120, x + 92, 785), fill="#e1c486")
+        draw.ellipse((115, 290, 425, 600), outline="#e7eeee", width=12)
+        path = out_dir / f"offline-scene-{index:02d}.png"
+        frame.save(path)
+        paths.append(path)
+    return paths
+
+
 def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
     script = {
         "title": "Why the brain avoids big decisions",
@@ -1253,6 +1270,11 @@ def main() -> int:
     elif mode in ("t5_kit", "t5_assemble"):
         tier = "t5"
 
+    if args.dry_run and mode not in {
+        "pitch", "render", "full", "t4_kit", "t4_assemble", "t5_kit", "t5_assemble", "d1_backup"
+    }:
+        print(f"[pipeline] No offline fixture for {mode}. No action taken.", flush=True)
+        return 2
     if mode == "sync_brands":
         return _run_sync_brands()
     if mode == "d1_backup":
@@ -1283,7 +1305,7 @@ def main() -> int:
     if mode == "repair":
         return _run_repair_video(job_id, repo_root, out_dir)
 
-    brand = load_brand(repo_root, args.brand)
+    brand = load_brand(repo_root, args.brand, offline=args.dry_run)
     if not args.dry_run:
         _ensure_brand_fonts(get_google_access_token(), args.brand)
     voice_name = args.voice.strip() or brand.default_voice
@@ -1332,7 +1354,7 @@ def main() -> int:
                 telegram_message_id=msg_id,
                 status="pending_pitch",
             )
-        print(f"[pipeline] Pitch sent for approval (Job {job_id}).", flush=True)
+        print("[pipeline] Offline pitch fixture ready." if args.dry_run else f"[pipeline] Pitch sent for approval (Job {job_id}).", flush=True)
         return 0
 
     # MODE: t4_kit (prepare Two-Voice Dialogue OTS/Reaction Shot List + Drive inbox folder)
@@ -1560,7 +1582,9 @@ def main() -> int:
     g_token = None
     drive_music_path: Path | None = None
     scene_media: list[Path] = []
-    if not args.dry_run:
+    if args.dry_run:
+        scene_media = _dry_run_scenes(out_dir, len(script["beats"]))
+    else:
         try:
             g_token = get_google_access_token()
             if g_token:
@@ -1639,8 +1663,8 @@ def main() -> int:
     qa_info["scene_count"] = len(scene_media)
     qa_info["music_volume_pct"] = 8 if tier == "t4" else 10
     qa_info["voice_label"] = resolved_voice_label
-    qa_info["tts_calls"] = len(turn_segments) if turn_segments else 1
-    qa_info["flux_calls"] = 0 if mode in ("t4_assemble", "t5_assemble") else len(scene_media)
+    qa_info["tts_calls"] = 0 if args.dry_run else (len(turn_segments) if turn_segments else 1)
+    qa_info["flux_calls"] = 0 if args.dry_run or mode in ("t4_assemble", "t5_assemble") else len(scene_media)
     if turn_segments:
         qa_info["dialogue_turns"] = turn_segments
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
