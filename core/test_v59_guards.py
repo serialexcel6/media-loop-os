@@ -973,9 +973,10 @@ class AnalyticsIntegrityTests(unittest.TestCase):
         with patch.object(s, "_worker_api", return_value={"ok": True, "videos": [
             {"platform": "youtube", "views": 10, "duration_sec": 20}
         ]}) as api, patch.object(s, "get_google_access_token", return_value=None), \
-             patch.object(s, "_call_gemini_role", return_value={}):
+             patch.object(s, "_call_gemini_role", side_effect=[{"thesis":"draft"}, {"critic_objections":["revise"]}, {}]) as role:
             with self.assertRaisesRegex(RuntimeError, "Incomplete council"):
                 s.run_weekly_strategy("demo", silent=True)
+            self.assertEqual(role.call_count, 3)
             self.assertTrue(all(call.args[0] == "GET" for call in api.call_args_list))
 
     def test_post_and_static_card_do_not_count_as_video_retention(self):
@@ -1105,6 +1106,72 @@ class ProjectIntegrityTests(unittest.TestCase):
                 self.assertEqual(a.run_sync_analytics("demo"),0)
                 self.assertEqual(save.call_count,int(connected))
                 self.assertIn("Drive",alert.call_args.args[2])
+
+
+class OpeningEvidenceTests(unittest.TestCase):
+    def test_only_comparable_measured_openings_contribute_to_median(self):
+        from datetime import datetime, timedelta, timezone
+        from core import strategist as s
+        def row(i, days=2, **kwargs):
+            return dict(dict(platform="youtube", video_id=str(i), tier="t3", views=9, duration_sec=20,
+                             script_hook="Planned line", avg_watch_sec=10,
+                             published_at=(datetime.now(timezone.utc)-timedelta(days=days)).isoformat()), **kwargs)
+        rows = [row(1), row(2,avg_watch_sec=4), row(3,avg_watch_sec=23), row(4,avg_watch_sec=None),
+                row(5,views=0), row(6,script_hook=None), row(7,0), row(8,31), row(9,-1),
+                row(10,published_at="bad"), row(1), row(11,tier="t4"), row(1,platform="tiktok"),
+                row(12,tier="t1_1"), row(13,tier="t2_1"), row(14,tier="l1")]
+        groups = s._opening_evidence(rows)["groups"]
+        self.assertEqual([(g["platform"],g["tier"],g["matched"]) for g in groups],
+                         [("tiktok","t3",1),("youtube","t3",5),("youtube","t4",1)])
+        self.assertEqual(groups[1]["measured"],3)
+        self.assertEqual(groups[1]["median_avg_pct_viewed"],50)
+        self.assertIsNone(groups[0]["median_avg_pct_viewed"])
+        self.assertEqual(len(groups[1]["recent"]),2)
+
+    def test_both_critics_receive_planned_opening_and_incomplete_review_stops(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from core import strategist as s
+        rows = [dict(platform="youtube", tier="t3", video_id="v", script_hook="Example planned question",
+                     published_at=(datetime.now(timezone.utc)-timedelta(days=3)).isoformat())]
+        with patch.object(s,"_worker_api",return_value={"ok":True,"videos":rows}) as api, \
+             patch.object(s,"get_google_access_token",return_value=None), \
+             patch.object(s,"_call_gemini_role",side_effect=[{"thesis":"draft"},{},{}]) as role, \
+             patch.dict(s.os.environ,{"TELEGRAM_BOT_TOKEN":""}):
+            with self.assertRaisesRegex(RuntimeError,"Incomplete council review"):
+                s.run_council_debate("demo",silent=True)
+            self.assertEqual(role.call_count,2)
+            s.run_single_agent("demo","critic")
+            for call in role.call_args_list[1:]:
+                self.assertIn("Example planned question",call.args[0])
+                self.assertIn("no verified first frame",call.args[0])
+            self.assertTrue(all(c.args[0]=="GET" for c in api.call_args_list))
+
+    def test_service_unavailable_can_recover_on_retry(self):
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        from io import BytesIO
+        import json
+        from core import strategist as s
+        response = {"candidates":[{"content":{"parts":[{"text":'{"thesis":"ok"}'}]}}]}
+        failures = [HTTPError("test",503,"busy",{},None) for _ in range(2)]
+        with patch.dict(s.os.environ,{"GEMINI_API_KEY":"dummy"}), patch("time.sleep"), \
+             patch("urllib.request.urlopen",side_effect=failures+[BytesIO(json.dumps(response).encode())]) as http:
+            self.assertEqual(s._call_gemini_role("test")["thesis"],"ok")
+            self.assertEqual(http.call_count,3)
+            self.assertEqual(http.call_args_list[1].args[0].full_url,http.call_args_list[2].args[0].full_url)
+
+    def test_rate_limit_skips_duplicate_models_and_auth_failure_stops(self):
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        from core import strategist as s
+        for code, expected, error in [(401,1,PermissionError),(429,4,RuntimeError)]:
+            with patch.dict(s.os.environ,{"GEMINI_API_KEY":"dummy"}), patch("time.sleep"), \
+                 patch("urllib.request.urlopen",side_effect=HTTPError("test",code,"test",{},None)) as http:
+                with self.assertRaises(error):
+                    s._call_gemini_role("test",allow_search=True)
+                self.assertEqual(http.call_count,expected)
+                self.assertEqual(len({c.args[0].full_url for c in http.call_args_list}),expected)
 
 
 class FormatIsolationTests(unittest.TestCase):
