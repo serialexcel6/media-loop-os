@@ -2337,6 +2337,24 @@ export async function runCalendarReminders(env) {
   ).bind(autoFillFrom, autoFillTo).all().catch(() => ({ results: [] }));
 
   for (const es of emptyTextRows?.results || []) {
+    // Let an in-flight evening feed post finish, leaving the last five minutes
+    // for an independent text if Instagram never confirms. No lock while waiting.
+    if (es.platform === "threads" && es.format === "text" &&
+        Date.parse(es.scheduled_utc) > nowMs + 5 * 60_000) {
+      const target = getKyivParts(new Date(es.scheduled_utc));
+      if (target.hhmm >= "16:00") {
+        const pending = await env.DB.prepare(
+          `SELECT 1 AS waiting FROM calendar_slots
+           WHERE brand_slug = ? AND platform = 'instagram' AND format IN ('reels','carousel','post')
+             AND status IN ('publishing','dispatched')
+             AND unixepoch(scheduled_utc) BETWEEN unixepoch(?) AND unixepoch(?)
+             AND CASE WHEN json_valid(publish_receipt_json)
+               THEN json_extract(publish_receipt_json,'$.confirmed_status') IS NULL ELSE 1 END LIMIT 1`
+        ).bind(es.brand_slug, kyivYmdTimeToUtcIso(target.ymd,"16:00"), new Date(nowMs).toISOString())
+          .first().catch(() => null);
+        if (pending) continue;
+      }
+    }
     const claimGen = await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty'`
     ).bind(es.slot_id).run().catch(() => null);

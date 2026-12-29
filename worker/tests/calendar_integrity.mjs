@@ -738,7 +738,7 @@ test('unavailable analytics cannot masquerade as an empty channel during import'
   assert.equal((await res.json()).ok,false);
 });
 
-async function simulateThreads(t, evening, reply, published = true) {
+async function simulateThreads(t, evening, reply, published = true, confirmLate = false) {
   const {runCalendarReminders} = await import('../src/calendar.js');
   const env=setup(t);
   env.GEMINI_API_KEY='mock';
@@ -762,6 +762,19 @@ async function simulateThreads(t, evening, reply, published = true) {
     return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(reply)}]}}]});
   });
   await runCalendarReminders(env);
+  if (evening && !published) {
+    assert.equal(prompts.length,0);
+    assert.equal(slot(env,'th').status,'empty');
+    t.mock.timers.tick(5*60000);
+    if (confirmLate) env.sql.exec("UPDATE calendar_slots SET status='published' WHERE slot_id='d'");
+    await runCalendarReminders(env);
+    if (!confirmLate) {
+      assert.equal(prompts.length,0);
+      t.mock.timers.tick(5*60000);
+      await runCalendarReminders(env);
+    }
+    await runCalendarReminders(env);
+  }
   assert.equal(prompts.length,1);
   assert.doesNotMatch(prompts[0],/UnconfirmedScene|lead content strategist|80-240/);
   return {prompt:prompts[0],item:slot(env,'th')};
@@ -784,6 +797,13 @@ test('Kyiv evening uses today and selects the conversational option in one reque
   assert.match(prompt,/TodayScene/);
   assert.doesNotMatch(prompt,/YesterdayScene/);
   assert.equal(item.body_text,body);
+});
+
+test('evening text waits for late Instagram confirmation without generating twice',async t=>{
+  const {prompt,item}=await simulateThreads(t,true,{body_text:'Ти теж іноді передумуєш уже в ліфті?'},false,true);
+  assert.match(prompt,/TodayScene/);
+  assert.doesNotMatch(prompt,/YesterdayScene|UnconfirmedScene/);
+  assert.equal(item.status,'ready');
 });
 
 test('an unconfirmed Instagram post leaves Threads independent',async t=>{
