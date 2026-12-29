@@ -386,6 +386,11 @@
   "cr_ass_crit": "Critical subtitle defect ({issues}).",
   "pub_btn_mark_done": "✅ Published",
   "pub_ig_stories_too_long": "IG Stories: skipped auto-repost ({sec}s > 60s Stories API limit; share Reels to Story manually)",
-  "pub_tt_dup_blocked": "TikTok: duplicate blocked (already live on channel: {title})",
-  "pub_yt_dup_blocked": "YouTube Shorts: duplicate blocked (already live on channel: {title})"
+  "pub_tt_processing": "TikTok accepted the file ({st}). Inbox delivery is still unconfirmed.",
+  "pub_media_missing": "Video unavailable. Check the file in Drive.",
+  "pub_check_platform": "Check the platform before sending again.",
+  "pub_save_error": "Could not confirm the saved result. Check the calendar against the platform.",
+  "pub_cleanup_error": "Check public access to the video file in Drive.",
+  "pub_tt_dup_blocked": "TikTok · Similar title found “{title}”. Sending paused. Check the platform.",
+  "pub_yt_dup_blocked": "YouTube Shorts · Similar title found “{title}”. Sending paused. Check the platform."
 }

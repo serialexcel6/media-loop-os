@@ -316,7 +316,7 @@ async function screen(env, name, arg) {
   const buttons = reply.reply_markup.inline_keyboard.flat();
   for (const b of buttons) assert.ok(Buffer.byteLength(b.callback_data) <= 64);
   assert.ok(reply.text.length < 4096);
-  return { text: reply.text, actions: buttons.map(b => b.callback_data) };
+  return { text: reply.text, labels: buttons.map(b => b.text), actions: buttons.map(b => b.callback_data) };
 }
 test('all 49 weekly occurrences have an accessible card, including the last page', async t => {
   const env = setup(t);
@@ -412,4 +412,92 @@ test('morning briefing after template 9 includes both Threads times and seven da
   const msg = await buildMorningPage(env);
   for (const time of ['11:30','19:00','19:25','19:30','19:35','19:40','20:30']) assert.ok(msg.includes(time),time);
   assert.equal(env.sql.prepare("SELECT value FROM settings WHERE key='calendar_tpl_ver_sample'").get().value,'10');
+});
+
+test('receipt must match the slot, its job and its platform', async t => {
+  const env = setup(t);
+  add(env,'yt','dispatched');
+  const before = slot(env,'yt');
+  for (const [jobId, platform] of [['other','youtube'], ['j','telegram']]) {
+    const result = await finalizeCalendarSlotResult(env, {slotId:'yt',jobId,platform,status:'published'});
+    assert.equal(result.ok,false);
+    assert.deepEqual(slot(env,'yt'),before);
+  }
+});
+test('a late receipt cannot close a newly prepared slot', async t => {
+  const env = setup(t);
+  add(env,'yt','ready');
+  assert.equal((await finalize(env,'published')).ok,false);
+  assert.equal(slot(env,'yt').status,'ready');
+});
+test('job fallback refuses to guess between two pending slots', async t => {
+  const env = setup(t);
+  add(env,'first','publishing');
+  add(env,'second','dispatched');
+  const result = await finalizeCalendarSlotResult(env,{jobId:'j',platform:'youtube',status:'published'});
+  assert.equal(result.ok,false);
+  assert.equal(slot(env,'first').status,'publishing');
+  assert.equal(slot(env,'second').status,'dispatched');
+});
+test('old retry buttons cannot bypass the current calendar or resurrect deleted jobs', async t => {
+  const {handlePitchAndRenderCallback} = await import('../src/pitch.js');
+  const env = setup(t);
+  addJob(env);
+  add(env,'yt','published');
+  const count = mockPublisher(env);
+  const retry = (job, action) => handlePitchAndRenderCallback(env,{},1,{id:'old'},action,job);
+  await retry('j','retry_yt');
+  await retry('missing','retry_tt');
+  env.sql.exec("UPDATE jobs SET status='deleted'");
+  await retry('j','retry_ig');
+  assert.equal(count(),0);
+  assert.equal(slot(env,'yt').status,'published');
+});
+test('slot card distinguishes a TikTok upload in progress from a delivered draft', async t => {
+  const env = setup(t);
+  add(env,'tt','publishing','tiktok');
+  const save = mode => finalizeCalendarSlotResult(env,{slotId:'tt', status:'manual_required', receipt:{mode}});
+  await save('processing');
+  const pending = await screen(env,'cal_open','tt');
+  assert.ok(pending.actions.includes('cal_done:tt'));
+  assert.ok(!pending.actions.includes('cal_pub_now:tt'));
+  await save('inbox');
+  const inbox = await screen(env,'cal_open','tt');
+  assert.ok(inbox.actions.includes('cal_done:tt'));
+  assert.notEqual(pending.text,inbox.text);
+  assert.notDeepEqual(pending.labels,inbox.labels);
+});
+test('today shows distinct failed, draft and verification labels in both rows and buttons', async t => {
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-29T02:00:00Z')});
+  await sync(env);
+  const rows = env.sql.prepare("SELECT slot_id FROM calendar_slots ORDER BY scheduled_utc LIMIT 3").all();
+  for (const [i,mode] of ['preflight','inbox','possible_duplicate'].entries()) {
+    env.sql.prepare("UPDATE calendar_slots SET status='publishing' WHERE slot_id=?").run(rows[i].slot_id);
+    await finalizeCalendarSlotResult(env,{slotId:rows[i].slot_id, status:i===0?'failed':'manual_required', receipt:{mode}});
+  }
+  const view = await screen(env,'cal_view','today');
+  for (const icon of ['⚠️','📥','🔎']) {
+    assert.ok(view.labels.some(label => label.includes(icon)));
+    assert.ok(view.text.split(icon).length >= 3);
+  }
+});
+test('old unlinked retry cannot duplicate a successful platform on a partial job', async t => {
+  const {handlePitchAndRenderCallback} = await import('../src/pitch.js');
+  const env = setup(t);
+  addJob(env);
+  env.sql.prepare("UPDATE jobs SET status='partial_error',video_meta_json=?")
+    .run(JSON.stringify({publish_receipts:{instagram_media_id:'media'}}));
+  const count = mockPublisher(env);
+  await handlePitchAndRenderCallback(env,{},1,{id:'old'},'retry_ig','j');
+  assert.equal(count(),0);
+});
+test('identical receipt replay succeeds while conflicting IDs are rejected', async t => {
+  const env = setup(t);
+  add(env,'yt','publishing');
+  const confirm = externalId => finalizeCalendarSlotResult(env,{slotId:'yt',status:'published',externalId});
+  assert.ok((await confirm('one')).ok);
+  assert.ok((await confirm('one')).ignored);
+  assert.equal((await confirm('two')).ok,false);
+  assert.equal(slot(env,'yt').external_id,'one');
 });

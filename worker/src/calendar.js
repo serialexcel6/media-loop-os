@@ -378,7 +378,16 @@ function clampXText(raw, maxLen = 268) {
   return (lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trim() + "…";
 }
 
-export function statusIcon(status) {
+export function statusIcon(status, receipt = {}) {
+  if (status === "dispatched") {
+    switch (deliveryLabel(receipt)) {
+      case "cal_st_failed": return "⚠️";
+      case "cal_st_inbox": return "📥";
+      case "cal_st_manual": return "✋";
+      case "cal_st_check":
+      case "cal_st_match": return "🔎";
+    }
+  }
   if (status === "published") return "✅";
   if (status === "dispatched" || status === "publishing") return "⏳";
   if (status === "ready") return "🟢";
@@ -525,11 +534,17 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
     targetSlot = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(String(slotId)).first();
   } else if (jobId && platform) {
     targetSlot = await env.DB.prepare(
-      `SELECT * FROM calendar_slots WHERE job_id = ? AND platform = ? AND status IN ('dispatched', 'publishing') ORDER BY scheduled_utc ASC LIMIT 1`
+      `SELECT * FROM calendar_slots WHERE job_id = ? AND platform = ? AND status IN ('dispatched', 'publishing')
+         AND (SELECT COUNT(*) FROM calendar_slots WHERE job_id = ?1 AND platform = ?2
+              AND status IN ('dispatched', 'publishing')) = 1`
     ).bind(String(jobId), String(platform).toLowerCase()).first();
   }
   if (!targetSlot) {
     return { ok: false, error: "slot_not_found" };
+  }
+  if ((jobId && targetSlot.job_id !== String(jobId)) ||
+      (platform && targetSlot.platform !== String(platform).toLowerCase())) {
+    return { ok: false, error: "slot_mismatch" };
   }
   const cleanStatus = String(status || "").trim().toLowerCase();
   if (!["published", "ready", "manual_required", "failed"].includes(cleanStatus)) {
@@ -549,20 +564,25 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
   const write = await env.DB.prepare(
     `UPDATE calendar_slots
      SET status = ?, reminder_sent = ?, external_id = ?, external_url = ?, publish_receipt_json = ?, updated_at = datetime('now')
-     WHERE slot_id = ? AND status NOT IN ('published', 'skipped')`
+     WHERE slot_id = ? AND job_id IS ? AND platform = ? AND status IN ('publishing', 'dispatched')`
   ).bind(
     dbStatus,
     dbStatus === "published" || dbStatus === "dispatched" ? 1 : 0,
     String(externalId || targetSlot.external_id || ""),
     String(externalUrl || targetSlot.external_url || ""),
     JSON.stringify(receiptObj),
-    targetSlot.slot_id
+    targetSlot.slot_id, targetSlot.job_id ?? null, targetSlot.platform
   ).run();
   if (!write.meta?.changes) {
     const current = await env.DB.prepare(
-      `SELECT status, external_id FROM calendar_slots WHERE slot_id = ?`
+      `SELECT status, external_id, job_id, platform FROM calendar_slots WHERE slot_id = ?`
     ).bind(targetSlot.slot_id).first();
-    if (current?.status !== "published") return { ok: false, error: "inactive_slot" };
+    if (current?.status !== "published" || current.job_id !== targetSlot.job_id || current.platform !== targetSlot.platform) {
+      return { ok: false, error: "inactive_slot" };
+    }
+    if (cleanStatus === "published" && externalId && current.external_id && current.external_id !== String(externalId)) {
+      return { ok: false, error: "receipt_conflict" };
+    }
     return { ok: true, slot_id: targetSlot.slot_id, status: current.status, external_id: current.external_id, ignored: true };
   }
   if (dbStatus === "published" && targetSlot.job_id) {
@@ -2040,7 +2060,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     const pages = Math.max(1, Math.ceil(count.n / pageSize));
     const page = Math.min(Number(match?.[2] || 0), pages - 1);
     const rows = await env.DB.prepare(
-      `SELECT slot_id, scheduled_utc, status, platform, format, title, target_tier
+      `SELECT slot_id, scheduled_utc, status, platform, format, title, target_tier, publish_receipt_json
        FROM calendar_slots WHERE ${where}
        ORDER BY scheduled_utc, slot_id LIMIT ? OFFSET ?`
     ).bind(...args, pageSize, page * pageSize).all();
@@ -2052,6 +2072,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     if (!visible.length) lines.push(t(lang, tab === "gaps" ? "cal_all_filled" : "cal_no_slots"));
     let lastDay = "";
     let buttons = [];
+    let showDeliveryLegend = false;
     for (const [index, s] of visible.entries()) {
       const kp = getKyivParts(new Date(s.scheduled_utc));
       if (tab !== "today" && kp.ymd !== lastDay) {
@@ -2062,10 +2083,12 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       const tag = formatSlotTag(s.platform, s.format, s.target_tier || "");
       const title = s.title ? escapeHtml(trimShort(s.title.replace(/\s+/g, " "), 34)) : t(lang, "cal_empty_lbl");
       const pos = index + 1;
-      lines.push(`${pos}. ${statusIcon(s.status)} <b>${kp.hhmm}</b> · ${tag} — ${title}`);
+      const icon = statusIcon(s.status, slotReceipt(s));
+      if (s.status === "dispatched" && icon !== "⏳") showDeliveryLegend = true;
+      lines.push(`${pos}. ${icon} <b>${kp.hhmm}</b> · ${tag} — ${title}`);
       const name = PLATFORMS[s.platform]?.short || s.platform;
       buttons.push({
-        text: `${pos}. ${statusIcon(s.status)} ${kp.hhmm} ${name}`,
+        text: `${pos}. ${icon} ${kp.hhmm} ${name}`,
         callback_data: slotAction("cal_open", s.slot_id, `${tab}~${page}`),
       });
       if (buttons.length === 2) {
@@ -2075,6 +2098,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     }
     if (buttons.length) kb.push(buttons);
     if (visible.length) lines.push("", t(lang, "cal_legend"));
+    if (showDeliveryLegend) lines.push(t(lang, "cal_delivery_legend"));
     text = lines.join("\n");
     const nav = [];
     if (page > 0) nav.push({ text: `‹ ${page}/${pages}`, callback_data: `cal_view:${tab}~${page - 1}` });
@@ -2115,13 +2139,28 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   }
 }
 
-function canDispatchSlot(slot) {
-  if (slot?.status === "ready") return true;
-  if (slot?.status !== "dispatched") return false;
+function slotReceipt(slot) {
   try {
-    return JSON.parse(slot.publish_receipt_json || "{}")?.confirmed_status === "failed";
+    return JSON.parse(slot?.publish_receipt_json || "{}") || {};
   } catch {
-    return false;
+    return {};
+  }
+}
+
+function canDispatchSlot(slot) {
+  return slot?.status === "ready" ||
+    (slot?.status === "dispatched" && slotReceipt(slot).confirmed_status === "failed");
+}
+
+function deliveryLabel(receipt) {
+  if (receipt.confirmed_status === "failed") return "cal_st_failed";
+  if (receipt.confirmed_status !== "manual_required") return "cal_st_dispatched";
+  switch (receipt.mode) {
+    case "processing": return "cal_st_processing";
+    case "inbox": return "cal_st_inbox";
+    case "possible_duplicate": return "cal_st_match";
+    case "unconfirmed": return "cal_st_check";
+    default: return "cal_st_manual";
   }
 }
 
@@ -2137,7 +2176,7 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
     empty: t(lang, "cal_st_empty"),
     draft: t(lang, "cal_st_draft"),
     ready: t(lang, "cal_st_ready"),
-    dispatched: t(lang, "cal_st_dispatched"),
+    dispatched: t(lang, deliveryLabel(slotReceipt(s))),
     publishing: t(lang, "cal_st_publishing"),
     published: t(lang, "cal_st_published"),
     skipped: t(lang, "cal_st_skipped"),
@@ -2208,8 +2247,10 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
         { text: t(lang, btnKey, { plat: pLbl }), callback_data: `cal_pub_now:${s.slot_id}` },
       ]);
     }
+    // Inbox processing may finish after polling ends. Keep explicit owner confirmation available.
+    const verify = isDispatched && ["processing", "possible_duplicate", "unconfirmed"].includes(slotReceipt(s).mode);
     kb.push([
-      { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
+      { text: t(lang, verify ? "cal_btn_verified" : "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
       { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
     ]);
     if (!isDispatched && !isVideoFormat(s.platform, s.format)) {

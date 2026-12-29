@@ -128,6 +128,7 @@ function createMockDb(initial = {}) {
         args: [],
         bind(...a) { this.args = a; return this; },
         async first() {
+          if (/FROM settings WHERE key = 'active_brand'/i.test(q)) return { value: state.settings.get('active_brand') };
           if (/FROM settings WHERE key = 'youtube_privacy'/i.test(q)) {
             const v = state.settings.get("youtube_privacy");
             return v !== undefined ? { value: v } : null;
@@ -308,7 +309,8 @@ test("v6.5.0 telegram webhook: tg_channel_help no ReferenceError, retry_ig dispa
   try {
     const db = createMockDb({
       settings: { active_brand: "demo-brand" },
-      jobs: { del1: { job_id: "del1", brand_slug: "demo-brand", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
+      jobs: { job_xyz: { job_id: "job_xyz", brand_slug: "demo-brand", status: "failed" },
+              del1: { job_id: "del1", brand_slug: "demo-brand", status: "deleted", video_meta_json: JSON.stringify({ drive_file_id: "f1" }) } },
     });
     const env = {
       DB: db,

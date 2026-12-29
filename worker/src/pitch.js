@@ -14,6 +14,7 @@ import {
   sendText,
   tgApi,
 } from "./telegram.js";
+import { handleCalendarCallback } from "./calendar.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { ukrainianPurityRule } from "./uk_purity.js";
 import { getTelegramChannelConfig, getTopInsightsForPrompt } from "./analytics.js";
@@ -732,6 +733,30 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   const retryMap = { retry_yt: "youtube", retry_tg: "telegram", retry_tt: "tiktok", retry_ig: "instagram" };
   if (action in retryMap) {
     const onlyTarget = retryMap[action];
+    const job = await env.DB.prepare("SELECT * FROM jobs WHERE job_id = ?").bind(jobId).first();
+    if (!job || job.brand_slug !== activeBrand) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_not_found") });
+      return true;
+    }
+    // Old retry buttons carry no slot or receipt. Route to the current card.
+    const linked = await env.DB.prepare(
+      `SELECT slot_id FROM calendar_slots WHERE job_id = ? AND platform = ? AND brand_slug = ?
+       ORDER BY scheduled_utc DESC LIMIT 1`
+    ).bind(jobId, onlyTarget, activeBrand).first();
+    if (linked) return handleCalendarCallback(env, ctx, chatId, cb, "cal_open", linked.slot_id);
+    const idKey = { youtube: "youtube_video_id", tiktok: "tiktok_publish_id",
+      telegram: "telegram_message_id", instagram: "instagram_media_id" }[onlyTarget];
+    let knownReceipt;
+    try {
+      const meta = JSON.parse(job.video_meta_json || "{}");
+      knownReceipt = meta[idKey] || meta.publish_receipts?.[idKey];
+    } catch {
+      knownReceipt = true; // Cannot establish that the old action is safe.
+    }
+    if (knownReceipt || !["failed", "partial_error"].includes(job.status)) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "p_toast_blocked", { st: job.status }) });
+      return true;
+    }
     const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
       job_id: jobId,
       only: onlyTarget,

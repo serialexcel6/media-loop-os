@@ -356,6 +356,11 @@
   "cr_ass_crit": "Критичний брак субтитрів ({issues}).",
   "pub_btn_mark_done": "✅ Опубліковано",
   "pub_ig_stories_too_long": "IG Stories: авто-репост пропущено ({sec}с > 60с ліміту Stories API — поділись Reels у Story вручну)",
-  "pub_tt_dup_blocked": "TikTok: дубль заблоковано (вже є на каналі: {title})",
-  "pub_yt_dup_blocked": "YouTube Shorts: дубль заблоковано (вже є на каналі: {title})"
+  "pub_tt_processing": "TikTok прийняв файл ({st}). Доставку до Inbox ще не підтверджено.",
+  "pub_media_missing": "Відео недоступне. Перевір файл на Диску.",
+  "pub_check_platform": "Перевір публікацію на платформі перед повторним надсиланням.",
+  "pub_save_error": "Не вдалося підтвердити запис результату. Звір календар із платформою.",
+  "pub_cleanup_error": "Перевір публічний доступ до відеофайлу на Диску.",
+  "pub_tt_dup_blocked": "TikTok · Знайдено схожий заголовок «{title}». Перевір публікацію. Надсилання призупинено.",
+  "pub_yt_dup_blocked": "YouTube Shorts · Знайдено схожий заголовок «{title}». Перевір публікацію. Надсилання призупинено."
 }

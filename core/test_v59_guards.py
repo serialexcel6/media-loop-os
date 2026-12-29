@@ -695,5 +695,165 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         gd_src = (Path(__file__).resolve().parent / "gdrive.py").read_text(encoding="utf-8")
         self.assertIn('refresh_env_key != "GOOGLE_REFRESH_TOKEN"', gd_src)
 
+
+class CalendarDeliveryTests(unittest.TestCase):
+    def run_publish(self, platform="youtube", *, fail_notice=False, fail_receipt=False,
+                    duplicate=None, upload_error=False, tt_status="SEND_TO_USER_INBOX", no_file=False,
+                    no_id=False, replay=False):
+        import json
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import core.publish as pub
+
+        events = []
+        def worker(method, path, payload=None):
+            if path == "/api/jobs/j":
+                return {"job_id": "j", "brand_slug": "test", "status": "scheduled",
+                        "script_json": json.dumps({"title": "A sufficiently long sample title", "caption": "Caption"}),
+                        "video_meta_json": json.dumps({"tier":"t3","drive_file_id":"file"})}
+            if path.startswith("/api/settings/"):
+                name = path.split("/")[-1]
+                return {name: "inbox" if name == "tiktok_mode" else "auto"}
+            if method == "POST":
+                events.append((path, payload))
+                if replay and "finalize-by-job" in path:
+                    return {"ok": True, "status": "published", "external_id": "vid1", "ignored": True}
+                if fail_receipt and "finalize-by-job" in path:
+                    raise TimeoutError("lost acknowledgment")
+            return {"ok": True}
+
+        def notify(*args, **kwargs):
+            events.append(("notice", kwargs.get("reply_markup") or {}))
+            if fail_notice:
+                raise TimeoutError("notice unavailable")
+            return {"ok": True}
+
+        def upload(**kwargs):
+            events.append(("upload", {}))
+            if upload_error:
+                raise TimeoutError("upload timed out")
+            if no_id:
+                return {}
+            return {"video_id": "vid1", "url": "https://example.test/v"}
+
+        def download(*args):
+            if no_file:
+                raise OSError("media unavailable")
+            return Path("video.mp4")
+
+        with tempfile.TemporaryDirectory() as root, \
+             patch.dict(os.environ, {"YOUTUBE_PRIVACY_STATUS": "unlisted", "TELEGRAM_BOT_TOKEN":"test",
+                                     "TELEGRAM_CHAT_ID":"1", "DEFAULT_UI_LANG":"en"}, clear=True), \
+             patch.object(pub, "_worker_request", side_effect=worker), \
+             patch.object(pub, "get_google_access_token", return_value="stub"), \
+             patch.object(pub, "download_file", side_effect=download), \
+             patch.object(pub, "_already_live_on_platform", return_value=duplicate), \
+             patch.object(pub, "upload_youtube_short", side_effect=upload), \
+             patch.object(pub, "upload_video_to_tiktok_inbox", return_value={
+                 "ok": True, "status": tt_status, "publish_id":"inbox123", "size_mb":1}), \
+             patch.object(pub, "send_alert", side_effect=notify), \
+             patch.object(pub, "send_tiktok_publish_kit", return_value=None), \
+             patch.object(sys, "argv", ["core.publish", "--job-id", "j", "--only", platform, "--slot-id", "slot1"]), \
+             patch("urllib.request.urlopen", side_effect=AssertionError("external network disabled")):
+            from contextlib import chdir
+            with chdir(root):
+                rc = pub.main()
+        return rc, events
+
+    def receipt(self, events):
+        rows = [v for k,v in events if k.endswith("/finalize-by-job")]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["slot_id"], "slot1")
+        return rows[0]
+
+    def test_publish_receipt_before_notification(self):
+        rc, events = self.run_publish(fail_notice=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.receipt(events)["external_id"], "vid1")
+        keys = [k for k,_ in events]
+        self.assertLess(keys.index("/api/calendar/slots/finalize-by-job"), keys.index("notice"))
+        self.assertEqual(keys.count("upload"), 1)
+        self.assertIn("/api/interruptions", keys)
+
+    def test_lost_receipt_keeps_external_id_and_raises_incident(self):
+        rc, events = self.run_publish(fail_receipt=True)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(sum(k == "upload" for k,_ in events),1)
+        self.assertEqual(dict(events)["/api/jobs/j/status"]["external_ids"]["youtube_video_id"], "vid1")
+        self.assertIn("/api/interruptions",dict(events))
+        self.assertNotIn("retry_",str(events))
+        self.assertNotEqual(dict(events)["/api/jobs/j/status"]["status"],"published")
+
+    def test_similar_title_is_not_a_receipt(self):
+        for platform in ["youtube","tiktok"]:
+            with self.subTest(platform=platform):
+                rc, events = self.run_publish(platform,duplicate="A sufficiently long sample title part 2")
+                self.assertEqual(rc,0)
+                self.assertNotIn("upload",dict(events))
+                self.assertEqual(self.receipt(events)["status"], "manual_required")
+                self.assertNotIn("retry_",str(events))
+
+    def test_network_timeout_does_not_offer_blind_retry(self):
+        rc, events = self.run_publish(upload_error=True)
+        self.assertNotEqual(rc,0)
+        self.assertEqual(self.receipt(events)["status"], "manual_required")
+        self.assertNotIn("retry_yt:",str(events))
+
+    def test_missing_id_cannot_confirm_publication(self):
+        rc, events = self.run_publish(no_id=True)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.receipt(events)["status"], "manual_required")
+        self.assertNotIn("cal_pub_now", str(events))
+
+    def test_replayed_receipt_with_same_id_is_successful(self):
+        rc, events = self.run_publish(replay=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.receipt(events)["status"], "published")
+        self.assertNotIn("/api/interruptions", dict(events))
+
+    def test_worker_publication_timeout_does_not_replay(self):
+        import os
+        import core.publish as pub
+        from unittest.mock import patch
+        for path in ["/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish"]:
+            with self.subTest(path=path), patch.dict(os.environ, {
+                "WORKER_URL": "https://example.test", "WORKER_API_SECRET": "test",
+            }), patch("urllib.request.urlopen", side_effect=TimeoutError()) as attempt, patch("time.sleep"):
+                with self.assertRaises(TimeoutError):
+                    pub._worker_request("POST", path, {})
+                self.assertEqual(attempt.call_count, 1)
+
+    def test_download_failure_is_retryable_without_upload(self):
+        rc, events = self.run_publish(no_file=True)
+        self.assertNotEqual(rc,0)
+        self.assertNotIn("upload",dict(events))
+        self.assertEqual(self.receipt(events)["status"], "failed")
+        self.assertIn("cal_pub_now:slot1", str(events))
+
+    def test_tiktok_inbox_and_processing_survive_notification_failure(self):
+        for status, mode in [("SEND_TO_USER_INBOX","inbox"),("PROCESSING_UPLOAD","processing")]:
+            with self.subTest(status=status):
+                rc, events = self.run_publish("tiktok",fail_notice=True,tt_status=status)
+                self.assertEqual(rc,0)
+                row = self.receipt(events)
+                self.assertEqual(row["receipt"]["mode"],mode)
+                self.assertEqual(row["status"],"manual_required")
+                self.assertEqual(row["external_id"],"inbox123")
+                self.assertEqual(dict(events)["/api/jobs/j/status"]["status"], "scheduled")
+                self.assertNotIn("retry_tt:",str(events))
+                if mode == "processing":
+                    self.assertNotIn("cal_done:",str(events))
+                else:
+                    self.assertIn("cal_done:slot1",str(events))
+
+    def test_channel_send_never_replays_on_ambiguous_timeout(self):
+        from unittest.mock import patch
+        import core.telegram_handoff as tg
+        with patch("urllib.request.urlopen",side_effect=TimeoutError("timeout")) as attempt, patch("time.sleep"):
+            with self.assertRaises((TimeoutError,RuntimeError)):
+                tg._post_with_retry("https://example.test/sendVideo", b"data", "text/plain", 5, "channel sendVideo")
+            self.assertEqual(attempt.call_count,1)
+
 if __name__ == "__main__":
     unittest.main()

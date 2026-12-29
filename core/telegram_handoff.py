@@ -68,7 +68,9 @@ def _encode_multipart_multi(
 
 
 def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, label: str) -> dict[str, Any]:
-    backoffs = (2, 5, 10)
+    # A lost channel response can mean the post is already public.
+    channel_post = label.startswith("channel ") or label == "sendMediaGroup"
+    backoffs = () if channel_post else (2, 5, 10)
     last_err: Exception | None = None
 
     for attempt in range(len(backoffs) + 1):
@@ -78,7 +80,7 @@ def _post_with_retry(url: str, data: bytes, content_type: str, timeout: int, lab
             headers={"Content-Type": content_type, "User-Agent": "MediaLoopOS/2.4"},
         )
         try:
-            with urlopen_with_retry(req, timeout=timeout) as resp:
+            with urlopen_with_retry(req, timeout=timeout, max_attempts=1 if channel_post else 4) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
