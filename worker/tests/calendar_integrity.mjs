@@ -1121,3 +1121,20 @@ test('photo draft reserves once, validates ordered IDs, restricts staging and ex
   await action(env,'cal_done','slides');
   assert.equal((await post({op:'slide',lease,jpeg:'/9j/2Q=='})).status,409);
 });
+
+test('X reminder keeps the post and optional reply separate with a single tier',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  fetch.mock.mockImplementation(async()=>Response.json({ok:true,result:{message_id:42}}));
+  env.TELEGRAM_CHAT_ID='1';
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  env.sql.exec(`UPDATE settings SET value='uk' WHERE key='ui_lang';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,target_tier,body_text,extra_text)
+    VALUES('xt','default','2026-10-01T10:05:00.000Z','x','text','ready','t0','Main thought','Second thought')`);
+  await runCalendarReminders(env);
+  const msg=JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+  assert.equal(msg.text.match(/T0/g)?.length,1);
+  assert.match(msg.text,/<code>Main thought<\/code>[\s\S]*Відповідь за бажанням[\s\S]*<code>Second thought<\/code>/);
+  assert.doesNotMatch(msg.text,/закріплений|додай 1-шу/);
+  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:xt');
+});

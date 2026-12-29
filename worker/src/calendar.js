@@ -416,7 +416,7 @@ export function formatSlotTag(platform, format, targetTier = "") {
   const tBadge = targetTier ? ` [${prettyTier(targetTier)}]` : "";
   if (format === "stories") return `${p.icon} ${p.short} Stories${tBadge || " [T0]"}`;
   let f = FORMAT_LABELS[format] || format;
-  if (platform === "threads" && format === "text" && targetTier) f = "Text";
+  if (format === "text" && targetTier) f = "Text";
   if (platform === "youtube" && format === "post") f = "Post";
   else if (platform === "instagram" && format === "post") f = "Post 4:5";
   else if (platform === "telegram" && format === "post") f = "Post";
@@ -2819,7 +2819,7 @@ export async function runCalendarReminders(env) {
     if (extraOut) {
       const exLabel = needsSeparateTitle
         ? t(lang, "cal_ex_lbl_yt")
-        : t(lang, "cal_ex_lbl_cmt");
+        : ["x", "threads"].includes(s.platform) ? t(lang, "cal_optional_reply") : t(lang, "cal_ex_lbl_cmt");
       lines.push("", `<b>${step}. ${exLabel}</b>`, `<code>${escapeHtml(extraOut.slice(0, 900))}</code>`);
       step += 1;
       if (needsSeparateTitle && firstCommentFallback) {
