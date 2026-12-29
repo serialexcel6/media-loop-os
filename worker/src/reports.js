@@ -244,8 +244,10 @@ export async function buildMorningPage(env, trendScout = null) {
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
         const f = s.source === "yt_l1_crosspost" ? t(uiLang, "rep_mp_youtube_link")
           : FORMAT_LABELS[s.format] || s.format;
-        const st = statusIcon(s.status, slotReceipt(s));
-        const tPart = s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}` : t(uiLang, "rep_mp_empty_slot");
+        const st = s.waitingForText ? "🔵" : statusIcon(s.status, slotReceipt(s));
+        const tPart = s.waitingForText ? " — " + t(uiLang, "cal_auto_text")
+          : s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}`
+          : s.status === "draft" ? " — " + t(uiLang, "cal_draft_lbl") : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);
       }
       if (cal.todaySlots.length > 12) lines.push(t(uiLang, "rep_mp_more", { n: cal.todaySlots.length - 12 }));

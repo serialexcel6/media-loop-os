@@ -1092,6 +1092,20 @@ export async function getJobCrossPostLine(env, jobId) {
   }
 }
 
+// Used by the scheduler, gap filters and previews. X prepares text even for manual delivery.
+const AUTO_TEXT_SQL = `(status = 'empty' AND (
+  (platform = 'x' AND format = 'text') OR
+  (platform = 'threads' AND format = 'text' AND EXISTS
+    (SELECT 1 FROM settings WHERE key='threads_publish_mode' AND lower(trim(value))='auto')) OR
+  (platform = 'telegram' AND format = 'post' AND EXISTS
+    (SELECT 1 FROM settings WHERE key='tg_publish_mode' AND lower(trim(value))='auto'))
+))`;
+const GAP_SQL = `status IN ('empty','draft') AND NOT ${AUTO_TEXT_SQL}`;
+
+function waitingForText(slot, now) {
+  return Boolean(slot.auto_text) && Date.parse(slot.scheduled_utc) >= now;
+}
+
 export async function getCalendarDigestSummary(env, brandSlug) {
   await syncCalendarWindow(env, brandSlug);
   const now = new Date();
@@ -1100,13 +1114,13 @@ export async function getCalendarDigestSummary(env, brandSlug) {
   const startTodayUtc = kyivYmdTimeToUtcIso(todayYmd, "00:00");
 
   const rows = await env.DB.prepare(
-    `SELECT * FROM calendar_slots
+    `SELECT *, ${AUTO_TEXT_SQL} AS auto_text FROM calendar_slots
      WHERE brand_slug = ? AND status != 'skipped' AND scheduled_utc >= ? AND scheduled_utc <= ?
      ORDER BY scheduled_utc ASC`
   ).bind(brandSlug, startTodayUtc, in48h).all();
-  const list = rows?.results || [];
+  const list = (rows?.results || []).map(s => ({ ...s, waitingForText: waitingForText(s, now.getTime()) }));
   const todaySlots = list.filter((s) => getKyivParts(new Date(s.scheduled_utc)).ymd === todayYmd);
-  const gaps48h = list.filter(s => Date.parse(s.scheduled_utc) >= now.getTime() &&
+  const gaps48h = list.filter(s => !s.waitingForText && Date.parse(s.scheduled_utc) >= now.getTime() &&
     (s.status === "empty" || s.status === "draft"));
   return { todaySlots, gaps48h, all48h: list };
 }
@@ -2007,13 +2021,13 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       ? "scheduled_utc >= ? AND status != 'empty'"
       : "scheduled_utc >= ? AND scheduled_utc < ?";
     const where = `brand_slug = ? AND status != 'skipped' AND ${range}` +
-      (tab === "gaps" ? " AND status IN ('empty','draft')" : "");
+      (tab === "gaps" ? ` AND ${GAP_SQL}` : "");
     const args = tab === "later" ? [brandSlug, weekEnd] : [brandSlug, tab === "gaps" ? now.toISOString() : startTodayUtc, end];
     const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM calendar_slots WHERE ${where}`).bind(...args).first();
     const pages = Math.max(1, Math.ceil(count.n / pageSize));
     const page = Math.min(Number(match?.[2] || 0), pages - 1);
     const rows = await env.DB.prepare(
-      `SELECT slot_id, scheduled_utc, status, platform, format, title, target_tier, publish_receipt_json
+      `SELECT slot_id, scheduled_utc, status, platform, format, title, target_tier, publish_receipt_json, ${AUTO_TEXT_SQL} AS auto_text
        FROM calendar_slots WHERE ${where}
        ORDER BY scheduled_utc, slot_id LIMIT ? OFFSET ?`
     ).bind(...args, pageSize, page * pageSize).all();
@@ -2034,9 +2048,12 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         lastDay = kp.ymd;
       }
       const tag = formatSlotTag(s.platform, s.format, s.target_tier || "");
-      const title = s.title ? escapeHtml(trimShort(s.title.replace(/\s+/g, " "), 34)) : t(lang, "cal_empty_lbl");
+      const waiting = waitingForText(s, now.getTime());
+      const title = waiting ? t(lang, "cal_auto_text")
+        : s.title ? escapeHtml(trimShort(s.title.replace(/\s+/g, " "), 34))
+        : t(lang, s.status === "draft" ? "cal_draft_lbl" : "cal_empty_lbl");
       const pos = index + 1;
-      const icon = statusIcon(s.status, slotReceipt(s));
+      const icon = waiting ? "🔵" : statusIcon(s.status, slotReceipt(s));
       if (s.status === "dispatched" && icon !== "⏳") showDeliveryLegend = true;
       lines.push(`${pos}. ${icon} <b>${kp.hhmm}</b> · ${tag} — ${title}`);
       const name = PLATFORMS[s.platform]?.short || s.platform;
@@ -2063,7 +2080,8 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       ).bind(brandSlug, weekEnd).first();
       if (later.n) kb.push([{ text: t(lang, "cal_later", { n: later.n }), callback_data: "cal_view:later" }]);
     }
-    const gap = visible.find(s => s.status === "empty" || s.status === "draft");
+    const gap = visible.find(s => !s.auto_text && Date.parse(s.scheduled_utc) >= now.getTime() &&
+      (s.status === "empty" || s.status === "draft"));
     if (gap) kb.push([{ text: t(lang, "cal_btn_fill_next"), callback_data: slotAction("cal_open", gap.slot_id, `${tab}~${page}`) }]);
   }
 
@@ -2119,14 +2137,14 @@ function deliveryLabel(receipt) {
 
 async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today") {
   const lang = await getUiLang(env);
-  const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
+  const s = await env.DB.prepare(`SELECT *, ${AUTO_TEXT_SQL} AS auto_text FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
   if (!s) {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "cal_slot_missing"));
     return;
   }
   const stMap = {
-    empty: t(lang, "cal_st_empty"),
-    draft: t(lang, "cal_st_draft"),
+    empty: waitingForText(s, Date.now()) ? "🔵 " + t(lang, "cal_auto_text") : t(lang, "cal_st_empty"),
+    draft: s.format === "text" || s.format === "post" ? "🟡 " + t(lang, "cal_draft_lbl") : t(lang, "cal_st_draft"),
     ready: t(lang, "cal_st_ready"),
     dispatched: t(lang, deliveryLabel(slotReceipt(s))),
     publishing: t(lang, "cal_st_publishing"),
@@ -2299,19 +2317,11 @@ export async function runCalendarReminders(env) {
   const autoFillTo = new Date(nowMs + 15 * 60_000).toISOString();
   const emptyTextRows = await env.DB.prepare(
     `SELECT * FROM calendar_slots
-     WHERE status = 'empty' AND scheduled_utc >= ? AND scheduled_utc <= ?
-       AND ((platform = 'threads' AND format = 'text')
-         OR (platform = 'telegram' AND format = 'post')
-         OR (platform = 'x' AND format = 'text'))
+     WHERE status = 'empty' AND scheduled_utc >= ? AND scheduled_utc <= ? AND ${AUTO_TEXT_SQL}
      ORDER BY scheduled_utc ASC LIMIT 3`
   ).bind(autoFillFrom, autoFillTo).all().catch(() => ({ results: [] }));
 
   for (const es of emptyTextRows?.results || []) {
-    const shouldAutoFill =
-      (es.platform === "threads" && thAuto) ||
-      (es.platform === "telegram" && tgAuto) ||
-      (es.platform === "x" && es.format === "text");
-    if (!shouldAutoFill) continue;
     const claimGen = await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty'`
     ).bind(es.slot_id).run().catch(() => null);
@@ -3111,7 +3121,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const end = kyivYmdTimeToUtcIso(addDaysYmd(getKyivParts(now).ymd, 7), "00:00");
     const nextGap = await env.DB.prepare(
       `SELECT slot_id FROM calendar_slots
-       WHERE brand_slug = ? AND status IN ('empty', 'draft')
+       WHERE brand_slug = ? AND ${GAP_SQL}
          AND scheduled_utc >= ? AND scheduled_utc < ?
        ORDER BY scheduled_utc, slot_id LIMIT 1`
     ).bind(brandSlug, now.toISOString(), end).first();

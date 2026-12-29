@@ -952,3 +952,59 @@ test('limits distinguish published slots from API quota and preserve zero calls'
     assert.equal(line(after),line(before));
   }
 });
+
+test('auto text is visible in the briefing and calendar but never steals a manual gap', async t => {
+  const {getCalendarDigestSummary} = await import('../src/calendar.js');
+  const {buildMorningPage} = await import('../src/reports.js');
+  const env = setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T14:49:00Z')});
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tg_publish_mode','auto')");
+  await sync(env);
+  env.sql.exec(`UPDATE calendar_slots SET status='published' WHERE scheduled_utc < '2026-12-29T14:49:00.000Z'
+    OR scheduled_utc > '2026-12-29T21:59:00.000Z' OR platform IN ('instagram','tiktok')`);
+  const d = await getCalendarDigestSummary(env,brand);
+  assert.deepEqual(d.gaps48h.map(s=>s.platform),['youtube']);
+  const day = await screen(env,'cal_view','today');
+  const brief = await buildMorningPage(env);
+  for (const time of ['19:00','19:40','20:30']) {
+    for (const msg of [day.text, brief]) assert.match(msg,new RegExp('🔵 .*'+time));
+  }
+  const gaps = await screen(env,'cal_view','gaps');
+  assert.match(gaps.text,/19:35/);
+  assert.doesNotMatch(gaps.text,/19:00|19:40|20:30/);
+  assert.match((await screen(env,'cal_fill_next','0')).text,/19:35/);
+  const th = d.todaySlots.find(s=>s.platform==='threads' && s.waitingForText);
+  assert.match((await screen(env,'cal_open',th.slot_id)).text,/🔵/);
+  env.sql.exec("UPDATE settings SET value='manual' WHERE key='threads_publish_mode'");
+  assert.deepEqual((await getCalendarDigestSummary(env,brand)).gaps48h.map(s=>s.platform),['youtube','threads']);
+});
+
+test('a manual draft remains actionable and overdue empty text cannot be the next gap',async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T17:52:00Z')});
+  await sync(env);
+  env.sql.exec("UPDATE calendar_slots SET status='draft' WHERE platform='threads' AND scheduled_utc='2026-12-29T18:30:00.000Z'");
+  const day=await screen(env,'cal_view','today');
+  assert.match(day.text,/🔴 .*19:40/);
+  assert.match(day.text,/🟡 .*20:30/);
+  assert.match((await screen(env,'cal_fill_next','0')).text,/20:30/);
+});
+
+test('manual slots cannot crowd scheduled auto text out of the generation batch',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-29T18:15:00Z')});
+  env.GEMINI_API_KEY='mock';
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tg_publish_mode','manual');
+    INSERT INTO brands(slug,display_name,language) VALUES ('default','Test','uk');`);
+  const insert=env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format) VALUES (?,'default',?,?,?)");
+  for(let i=0;i<3;i++) insert.run('manual'+i,'2026-12-29T18:29:00.000Z','telegram','post');
+  insert.run('due','2026-12-29T18:30:00.000Z','threads','text');
+  insert.run('early','2026-12-29T18:31:00.000Z','threads','text');
+  fetch.mock.mockImplementation(async()=>Response.json({candidates:[{content:{parts:[{text:JSON.stringify({
+    body_text:'Ти б сказав другу, що тобі не подобається його дівчина?'
+  })}]}}]}));
+  await runCalendarReminders(env);
+  assert.equal(slot(env,'due').status,'ready');
+  for(const id of ['manual0','manual1','manual2','early']) assert.equal(slot(env,id).status,'empty');
+});
