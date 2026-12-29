@@ -1292,6 +1292,21 @@ class PhotoDraftTests(unittest.TestCase):
             opener.open.side_effect=TimeoutError
             self.assertEqual(photos.deliver(*args),("FAILED",""))
             submit.assert_called_once()
+            missing = photos.urllib.error.HTTPError("https://example.org",404, "", {}, None)
+            ok = opener.open.return_value
+            opener.open.side_effect = [missing,ok,ok]
+            submit.reset_mock()
+            submit.side_effect = None
+            submit.return_value = ("SEND_TO_USER_INBOX", "test")
+            with patch.object(photos.time,"sleep") as wait:
+                self.assertEqual(photos.deliver(*args),("SEND_TO_USER_INBOX","test"))
+                wait.assert_called_once_with(65)
+                submit.assert_called_once()
+            opener.open.side_effect = [missing,missing]
+            with patch.object(photos.time,"sleep") as wait:
+                self.assertEqual(photos.deliver(*args),("FAILED",""))
+                wait.assert_called_once_with(65)
+                submit.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

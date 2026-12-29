@@ -93,8 +93,21 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
                 urls.append(url)
         # KV may take time to replicate. Never initialize on a missing or redirected slide.
         opener = urllib.request.build_opener(NoRedirect)
+        # Retry only a missing copy once, before making any TikTok submission.
+        # Use a single wait budget for the entire carousel.
+        waited = False
         for url in urls:
-            with opener.open(urllib.request.Request(url,method="HEAD"),timeout=8) as resp:
+            req = urllib.request.Request(url, method="HEAD")
+            try:
+                response = opener.open(req, timeout=8)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404 or waited:
+                    raise
+                exc.close()
+                waited = True
+                time.sleep(65)
+                response = opener.open(req, timeout=8)
+            with response as resp:
                 if resp.status != 200 or resp.headers.get_content_type() != "image/jpeg":
                     return "FAILED",""
         caption = claim.get("caption") or script.get("tiktok_seo_caption") or script.get("caption") or ""

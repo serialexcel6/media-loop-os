@@ -1,7 +1,8 @@
 import { t } from "./i18n.js";
 // Optional, dedicated temporary KV namespace. Never proxy arbitrary URLs or Drive IDs.
 export function photoOrigin(env) {
-  const origin = env.TIKTOK_VERIFIED_PHOTO_ORIGIN;
+  const origin = env.TIKTOK_VERIFIED_PHOTO_ORIGIN ||
+    (env.TT_PHOTO_INBOX === "enabled" ? env.WORKER_PUBLIC_URL : "");
   if (!env.TT_PHOTOS || !origin) return "";
   try {
     const url = new URL(origin);

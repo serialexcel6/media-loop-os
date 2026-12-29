@@ -1158,3 +1158,15 @@ test('X reminder keeps the post and optional reply separate with a single tier',
   assert.doesNotMatch(msg.text,/закріплений|додай 1-шу/);
   assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:xt');
 });
+
+test('photo Inbox requires explicit deployment choice, HTTPS Worker and dedicated KV',async()=>{
+  const {photoOrigin}=await import('../src/tiktok_photos.js');
+  const env={WORKER_PUBLIC_URL:'https://media.example.org',TT_PHOTOS:{}};
+  assert.equal(photoOrigin(env),'');
+  env.TT_PHOTO_INBOX='enabled';
+  assert.equal(photoOrigin(env),env.WORKER_PUBLIC_URL);
+  assert.equal(photoOrigin({...env,TT_PHOTOS:null}),'');
+  for (const url of ['http://media.example.org','https://media.example.org/x','https://u:p@media.example.org']) {
+    assert.equal(photoOrigin({...env,WORKER_PUBLIC_URL:url}),'');
+  }
+});
