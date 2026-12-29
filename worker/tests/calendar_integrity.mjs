@@ -1054,3 +1054,33 @@ test('ordinary Telegram text keeps the usual preview settings even with a YouTub
   assert.equal(msg.disable_web_page_preview,true);
   assert.equal(msg.link_preview_options,undefined);
 });
+
+test('TikTok photo carousel stays manual in Inbox mode and confirmation never dispatches',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  fetch.mock.mockImplementation(async()=>Response.json({ok:true,result:{message_id:42}}));
+  env.sql.exec("UPDATE settings SET value='uk' WHERE key='ui_lang'");
+  env.TELEGRAM_CHAT_ID='1';
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  addJob(env);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    UPDATE jobs SET video_meta_json='{"tier":"t2"}' WHERE job_id='j';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text,drive_url)
+    VALUES('slides','default','2026-10-01T10:05:00.000Z','tiktok','carousel','ready','j','t2.1','Збережіть це відео #demo','https://example.org/slides')`);
+  await runCalendarReminders(env);
+  const msg=JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+  assert.match(msg.text,/вручну.*Inbox/);
+  assert.match(msg.text,/Збережіть цю добірку #demo/);
+  assert.doesNotMatch(msg.text,/закріпи|5 слайдів/);
+  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:slides');
+  t.mock.timers.tick(300000);
+  await runCalendarReminders(env);
+  assert.equal(slot(env,'slides').status,'ready');
+  assert.equal(fetch.mock.calls.length,1);
+  await action(env,'cal_done','slides');
+  const published=slot(env,'slides');
+  assert.equal(published.status,'published');
+  await action(env,'cal_done','slides');
+  assert.deepEqual(slot(env,'slides'),published);
+  assert.ok(fetch.mock.calls.every(c=>c.arguments[0].startsWith('https://api.telegram.org/')));
+});

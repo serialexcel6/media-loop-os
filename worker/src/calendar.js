@@ -2734,6 +2734,8 @@ export async function runCalendarReminders(env) {
         : t(lang, "cal_rem_5m_hdr", { time: kp.hhmm }),
       t(lang, "cal_rem_plat_lbl", { tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || "") }),
     ];
+    const manualSlides = s.platform === "tiktok" && s.format === "carousel";
+    if (manualSlides) lines.push(t(lang, "cal_tt_manual_slides"));
     if (s.title) lines.push(t(lang, "cal_topic_lbl", { title: escapeHtml(s.title) }));
 
     const assetInfo = s.job_id && Object.keys(linkedJobMeta).length
@@ -2766,7 +2768,13 @@ export async function runCalendarReminders(env) {
     }
 
     const needsSeparateTitle = s.platform === "youtube" && (s.format === "shorts" || s.format === "long");
-    const rawEffectiveBody = ensureSlotHashtags(s.platform, s.format, s.body_text, linkedJobScript);
+    let rawEffectiveBody = ensureSlotHashtags(s.platform, s.format, s.body_text, linkedJobScript);
+    if (manualSlides) {
+      // Caption language can differ from the operator's UI language.
+      for (const locale of ["uk", "ru", "en"]) {
+        rawEffectiveBody = rawEffectiveBody.replaceAll(t(locale, "cal_save_video"), t(locale, "cal_save_slides"));
+      }
+    }
     const effectiveBody = s.platform === "youtube" && s.format === "shorts" && rawEffectiveBody
       ? clampYtTitle(rawEffectiveBody, 100, true)
       : rawEffectiveBody;
@@ -2848,7 +2856,8 @@ export async function runCalendarReminders(env) {
         t(lang, "cal_chk_tt_c1"),
         t(lang, "cal_chk_tt_c2"),
         t(lang, "cal_chk_tt_ai", { ai: aiLabel }),
-        t(lang, "cal_chk_tt_post"),
+        ...(hasFirstCmt ? [t(lang, "cal_chk_tt_post")] : []),
+        t(lang, "cal_tt_confirm_slides"),
       ],
       "tiktok/stories": [
         t(lang, "cal_chk_tt_st1"),
