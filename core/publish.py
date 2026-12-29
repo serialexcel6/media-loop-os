@@ -53,7 +53,7 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
     try:
         # Publishing POSTs cannot be replayed safely after a lost response.
         publish_post = method == "POST" and path in {
-            "/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish",
+            "/api/tiktok/photos", "/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish",
         }
         with urlopen_with_retry(req, timeout=30, max_attempts=1 if publish_post else 4) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -467,7 +467,28 @@ def main() -> int:
                     errors.append(("ig", f"Instagram carousel: {exc}"))
             elif only == "instagram":
                 errors.append(("ig", t("pub_ig_car_no_urls")))
-        if only in ("all", "tiktok"):
+        photo_mode = ""
+        if only == "tiktok" and slot_id:
+            from core.tiktok_photos import deliver
+            try:
+                status, pid = deliver(_worker_request, download_file, g_token, brand_slug_pub,
+                                      job_id, slot_id, video_meta.get("carousel_file_ids_9x16"), script)
+            except Exception:
+                print("[publish] Photo request not claimed. Check calendar before retrying.", flush=True)
+                return 1
+            if status != "FAILED":
+                photo_mode = {"SEND_TO_USER_INBOX":"inbox", "PROCESSING_DOWNLOAD":"processing",
+                              "PROCESSING_UPLOAD":"processing"}.get(status, "unconfirmed")
+                if pid:
+                    external_ids["tiktok_publish_id"] = pid
+                slot_outcomes["tiktok"] = {"status":"manual_required", "mode":photo_mode, "external_id":pid}
+                if photo_mode == "inbox":
+                    manual_notes.append(t("pub_tt_photos_inbox"))
+                elif photo_mode == "processing":
+                    manual_notes.append(t("pub_tt_processing", st=status))
+                else:
+                    manual_notes.append(t("pub_check_platform"))
+        if only in ("all", "tiktok") and not photo_mode:
             try:
                 send_tiktok_publish_kit(
                     bot_token=tg_token,
@@ -790,7 +811,8 @@ def main() -> int:
             continue
         callback = f"cal_pub_now:{slot_id}" if slot_id else f"retry_{key}:{job_id}"
         retry_buttons.append([{"text": label_map[key], "callback_data": callback}])
-    if saved and slot_id and slot_outcomes.get("tiktok", {}).get("mode") == "inbox":
+    tt_mode = slot_outcomes.get("tiktok", {}).get("mode")
+    if saved and slot_id and (tt_mode == "inbox" or (tt_mode == "manual" and tier in ("t2", "t2_1"))):
         retry_buttons.append([{"text": t("pub_btn_mark_done"), "callback_data": f"cal_done:{slot_id}"}])
 
     reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None

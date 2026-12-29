@@ -1,3 +1,4 @@
+import { photoEligible } from "./tiktok_photos.js";
 import { PUBLISH_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi, recordInterruption } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { isUkrainianLang, ukrainianPurityRule } from "./uk_purity.js";
@@ -2644,6 +2645,28 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'ready', updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
       ).bind(s.slot_id).run();
       autoFailReason = String(thRes?.error || t(lang, "cal_fail_th_api"));
+    }
+
+    // Reserve before dispatch so even a fast Stage 2 or a replay has one claimant.
+    if (s.platform === "tiktok" && s.format === "carousel" && ttAuto && s.job_id &&
+        photoEligible(env, linkedJobMeta) && env.GH_DISPATCH_TOKEN) {
+      const receipt = JSON.stringify({platform:"tiktok", mode:"photo_inbox", stage:"dispatched",
+        dispatched_at:new Date().toISOString()});
+      const reserved = await env.DB.prepare(
+        `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
+         WHERE slot_id=? AND job_id=? AND brand_slug=? AND scheduled_utc=? AND status='ready' AND reminder_sent=0`
+      ).bind(receipt,s.slot_id,s.job_id,s.brand_slug,s.scheduled_utc).run();
+      if (reserved.meta?.changes !== 1) continue;
+      const result = await dispatchWorkflow(env,PUBLISH_WORKFLOW,{
+        job_id:s.job_id, only:"tiktok", slot_id:s.slot_id
+      }).catch(()=>null);
+      // A lost acknowledgement might already have started a run. Never invite a duplicate.
+      if (!result || result.ok || ![400,401,403,404,422].includes(result.status || Number(/^GitHub HTTP (\d+)/.exec(result.error)?.[1]))) continue;
+      const reset = await env.DB.prepare(
+        `UPDATE calendar_slots SET status='ready', reminder_sent=0, publish_receipt_json='{}'
+         WHERE slot_id=? AND status='dispatched' AND publish_receipt_json=?`
+      ).bind(s.slot_id,receipt).run();
+      if (reset.meta?.changes !== 1) continue;
     }
 
     // 100% AUTO: TikTok Drafts (Inbox) for video slots when tiktok_publish_mode is inbox / inbox_draft

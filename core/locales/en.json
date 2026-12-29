@@ -222,6 +222,7 @@
   "pub_yt_no_token": "YouTube Shorts: missing Google OAuth token or Drive master",
   "pub_tt_kit_already": "📎 TikTok (manual): Publish Kit already sent in chat",
   "pub_tt_kit_sent": "📎 TikTok (manual): Drive links + caption/hashtags sent to chat",
+  "pub_tt_photos_inbox": "📥 Carousel sent to TikTok Inbox. Check the slides, caption and sound. Confirm here after posting.",
   "pub_tt_inbox_ok": "📥 TikTok Draft (Inbox, ready in app): uploaded ({mb} MB, {st})",
   "pub_tt_inbox_fail": "TikTok Drafts: upload not confirmed ({st}, publish_id={pid})",
   "pub_tt_caption_hdr": "🎵 <b>TikTok draft caption</b> <i>(tap block to copy)</i>:\n\n<pre>{text}</pre>",

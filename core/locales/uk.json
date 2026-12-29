@@ -192,6 +192,7 @@
   "pub_yt_no_token": "YouTube Shorts: відсутній Google OAuth токен або оригінал на Drive",
   "pub_tt_kit_already": "📎 TikTok (вручну): Publish Kit уже надіслано в чат",
   "pub_tt_kit_sent": "📎 TikTok (вручну): посилання на Drive + опис/хештеги надіслано в чат",
+  "pub_tt_photos_inbox": "📥 Карусель у вхідних TikTok. Перевір слайди, опис і звук. Після публікації підтвердь вихід у боті.",
   "pub_tt_inbox_ok": "📥 TikTok Чернетка (Inbox, чекає виходу в додатку): завантажено ({mb} MB, {st})",
   "pub_tt_inbox_fail": "TikTok Чернетки: завантаження не підтверджено ({st}, publish_id={pid})",
   "pub_tt_caption_hdr": "🎵 <b>Підпис для чернетки TikTok</b> <i>(натисни на блок, щоб скопіювати)</i>:\n\n<pre>{text}</pre>",

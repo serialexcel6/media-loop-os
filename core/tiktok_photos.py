@@ -1,0 +1,109 @@
+"""One-shot TikTok photo draft. Public URLs are temporary and never logged."""
+import base64
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.request
+import urllib.error
+
+from core.tiktok_publish import _worker_get_tiktok_token, _tiktok_json_post, TIKTOK_STATUS_URL
+
+PHOTO_INIT = "https://open.tiktokapis.com/v2/post/publish/content/init/"
+
+
+def jpeg(path):
+    # Only decode the PNG masters produced by the carousel renderer.
+    with path.open("rb") as f:
+        header = f.read(24)
+    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[16:24] != bytes.fromhex("0000043800000780"):
+        raise ValueError("Expected a 1080x1920 PNG slide")
+    tool = shutil.which("magick") or shutil.which("convert")
+    if tool:
+        cmd = [tool, "png:"+str(path), "-background", "white", "-alpha", "remove",
+               "-strip", "-quality", "94", "jpeg:-"]
+    else:
+        cmd = ["ffmpeg","-v","error","-i",str(path),"-frames:v","1","-q:v","2","-f","mjpeg","-"]
+    data = subprocess.run(cmd, capture_output=True, timeout=20, check=True).stdout
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data)>4_000_000:
+        raise ValueError("Invalid JPEG")
+    return base64.b64encode(data).decode("ascii")
+
+
+def limit(text, n):
+    return str(text or "").encode("utf-16-le")[:2*n].decode("utf-16-le","ignore")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def submit(token, urls, title, caption):
+    payload = {"media_type":"PHOTO", "post_mode":"MEDIA_UPLOAD",
+               "post_info":{"title":limit(title,90),"description":limit(caption,4000)},
+               "source_info":{"source":"PULL_FROM_URL","photo_images":urls,"photo_cover_index":0}}
+    req = urllib.request.Request(PHOTO_INIT, data=json.dumps(payload).encode(),
+          headers={"Authorization":"Bearer "+token,"Content-Type":"application/json; charset=UTF-8"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req,timeout=30) as resp:
+            result = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400,401,403,422,429):
+            return "FAILED",""
+        raise
+    pid = str((result.get("data") or {}).get("publish_id") or "")
+    if not pid:
+        return "UNKNOWN",""
+    status = "PROCESSING_DOWNLOAD"
+    for _ in range(8):
+        time.sleep(4)
+        try:
+            response = _tiktok_json_post(token,TIKTOK_STATUS_URL,{"publish_id":pid})
+            status = (response.get("data") or {}).get("status") or "UNKNOWN"
+        except Exception:
+            break
+        if status not in ("PROCESSING_DOWNLOAD","PROCESSING_UPLOAD"):
+            break
+    return status,pid
+
+
+def deliver(worker, download, drive_token, brand, job, slot, ids, script):
+    base = {"brand":brand,"job_id":job,"slot_id":slot}
+    def stage(op, **values):
+        return worker("POST","/api/tiktok/photos",dict(base,op=op,**values))
+
+    # A rejected claim must stop the runner without changing the original receipt.
+    claim = stage("claim",ids=ids)
+    if not claim.get("lease"):
+        raise RuntimeError("Photo claim unavailable")
+    try:
+        token,_ = _worker_get_tiktok_token(brand)
+        if not token or not drive_token:
+            return "FAILED",""
+        urls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for i,fid in enumerate(ids):
+                path = download(drive_token,fid,Path(tmp)/f"{i}.png")
+                url = stage("slide",lease=claim["lease"],jpeg=jpeg(path))["url"]
+                if not url.startswith(claim["origin"]+"/tt-slides/") or url in urls:
+                    return "FAILED",""
+                urls.append(url)
+        # KV may take time to replicate. Never initialize on a missing or redirected slide.
+        opener = urllib.request.build_opener(NoRedirect)
+        for url in urls:
+            with opener.open(urllib.request.Request(url,method="HEAD"),timeout=8) as resp:
+                if resp.status != 200 or resp.headers.get_content_type() != "image/jpeg":
+                    return "FAILED",""
+        caption = claim.get("caption") or script.get("tiktok_seo_caption") or script.get("caption") or ""
+        if "#" not in caption:
+            tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
+            caption = (caption+"\n\n"+" ".join("#"+tag.lstrip("#") for tag in tags[:5])).strip()
+    except Exception:
+        return "FAILED",""
+    try:
+        return submit(token,urls,claim.get("title") or script.get("title"),caption)
+    except Exception:
+        return "UNKNOWN",""

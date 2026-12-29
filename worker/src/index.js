@@ -1,3 +1,4 @@
+import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
   finalizeCalendarSlotResult,
   getCalendarDigestSummary,
@@ -909,6 +910,12 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/health") {
       return Response.json({ ok: true, service: "media-loop-os-hub", stage: OS_VERSION });
+    }
+
+    if (url.pathname.startsWith("/tt-slides/")) return serveSlide(request, env);
+    if (request.method === "POST" && url.pathname === "/api/tiktok/photos") {
+      if (!env.WORKER_API_SECRET || !isAuthorizedInternal(request, env)) return new Response(null, {status:403});
+      return photoStage(env, await request.json());
     }
 
     // Public legal & TikTok Login Kit OAuth endpoints

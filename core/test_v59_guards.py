@@ -727,7 +727,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
 class CalendarDeliveryTests(unittest.TestCase):
     def run_publish(self, platform="youtube", *, fail_notice=False, fail_receipt=False,
                     duplicate=None, upload_error=False, tt_status="SEND_TO_USER_INBOX", no_file=False,
-                    no_id=False, replay=False):
+                    no_id=False, replay=False, photos=False):
         import json
         import os
         import tempfile
@@ -739,7 +739,7 @@ class CalendarDeliveryTests(unittest.TestCase):
             if path == "/api/jobs/j":
                 return {"job_id": "j", "brand_slug": "test", "status": "scheduled",
                         "script_json": json.dumps({"title": "A sufficiently long sample title", "caption": "Caption"}),
-                        "video_meta_json": json.dumps({"tier":"t3","drive_file_id":"file"})}
+                        "video_meta_json": json.dumps({"tier":"t2_1","carousel_file_ids_9x16":["a","b"]} if photos else {"tier":"t3","drive_file_id":"file"})}
             if path.startswith("/api/settings/"):
                 name = path.split("/")[-1]
                 return {name: "inbox" if name == "tiktok_mode" else "auto"}
@@ -781,7 +781,8 @@ class CalendarDeliveryTests(unittest.TestCase):
              patch.object(pub, "upload_video_to_tiktok_inbox", return_value={
                  "ok": True, "status": tt_status, "publish_id":"inbox123", "size_mb":1}), \
              patch.object(pub, "send_alert", side_effect=notify), \
-             patch.object(pub, "send_tiktok_publish_kit", return_value=None), \
+             patch("core.tiktok_photos.deliver", return_value=(tt_status,"")), \
+             patch.object(pub, "send_tiktok_publish_kit", side_effect=lambda **kw: events.append(("kit",{}))), \
              patch.object(sys, "argv", ["core.publish", "--job-id", "j", "--only", platform, "--slot-id", "slot1"]), \
              patch("urllib.request.urlopen", side_effect=AssertionError("external network disabled")):
             from contextlib import chdir
@@ -858,6 +859,18 @@ class CalendarDeliveryTests(unittest.TestCase):
         self.assertNotIn("upload",dict(events))
         self.assertEqual(self.receipt(events)["status"], "failed")
         self.assertIn("cal_pub_now:slot1", str(events))
+
+    def test_carousel_inbox_does_not_publish_or_duplicate(self):
+        for status, mode in [("SEND_TO_USER_INBOX","inbox"), ("PROCESSING_DOWNLOAD","processing"),
+                             ("FAILED","manual"), ("UNKNOWN","unconfirmed")]:
+            with self.subTest(status=status):
+                rc, events = self.run_publish("tiktok", photos=True, tt_status=status)
+                self.assertEqual(rc,0)
+                row = self.receipt(events)
+                self.assertEqual(row["status"],"manual_required")
+                self.assertEqual(row["receipt"]["mode"],mode)
+                self.assertEqual("kit" in dict(events),mode == "manual")
+                self.assertEqual("cal_done:slot1" in str(events),mode in ("manual","inbox"))
 
     def test_tiktok_inbox_and_processing_survive_notification_failure(self):
         for status, mode in [("SEND_TO_USER_INBOX","inbox"),("PROCESSING_UPLOAD","processing")]:
@@ -1235,6 +1248,50 @@ class FormatIsolationTests(unittest.TestCase):
                 self.assertIn(label,t("th_btn_"+key,lang))
                 self.assertIn(label,t("th_"+key+"_lbl",lang))
 
+
+
+class PhotoDraftTests(unittest.TestCase):
+    def test_photo_request_is_inbox_only(self):
+        import json
+        from unittest.mock import patch, MagicMock
+        from core import tiktok_photos as photos
+        urls=["https://example.org/b.jpg","https://example.org/a.jpg"]
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value=b'{"data":{"publish_id":"pid"}}'
+        with patch.object(photos.urllib.request,"build_opener",return_value=opener), \
+             patch.object(photos.time,"sleep"), patch.object(photos,"_tiktok_json_post",
+                 return_value={"data":{"status":"SEND_TO_USER_INBOX"}}):
+            self.assertEqual(photos.submit("mock",urls,"title","caption #test"),("SEND_TO_USER_INBOX","pid"))
+        req=opener.open.call_args.args[0]
+        payload=json.loads(req.data)
+        self.assertEqual(payload["post_mode"],"MEDIA_UPLOAD")
+        self.assertEqual(payload["media_type"],"PHOTO")
+        self.assertEqual(payload["source_info"]["photo_images"],urls)
+        self.assertEqual(payload["source_info"]["photo_cover_index"],0)
+        self.assertEqual(payload["post_info"]["description"],"caption #test")
+
+    def test_lost_response_never_retries_or_invites_duplicate(self):
+        from unittest.mock import patch, MagicMock
+        from core import tiktok_photos as photos
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value.status=200
+        opener.open.return_value.__enter__.return_value.headers.get_content_type.return_value="image/jpeg"
+        staged=[]
+        def stage(method,path,body):
+            if body["op"]=="claim":
+                return {"lease":"ok","origin":"https://example.org","caption":"test"}
+            staged.append(body["jpeg"])
+            return {"url":"https://example.org/tt-slides/"+body["jpeg"]}
+        with patch.object(photos,"_worker_get_tiktok_token",return_value=("token","")), \
+             patch.object(photos,"jpeg",side_effect=lambda path:path), \
+             patch.object(photos.urllib.request,"build_opener",return_value=opener), \
+             patch.object(photos,"submit",side_effect=TimeoutError) as submit:
+            args=(stage,lambda token,fid,dest:fid,"token","demo","j","slot",["z","a"],{})
+            self.assertEqual(photos.deliver(*args),("UNKNOWN",""))
+            self.assertEqual(staged,["z","a"])
+            opener.open.side_effect=TimeoutError
+            self.assertEqual(photos.deliver(*args),("FAILED",""))
+            submit.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

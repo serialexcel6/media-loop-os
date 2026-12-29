@@ -197,6 +197,7 @@
   "pub_yt_no_token": "YouTube Shorts: отсутствует Google OAuth токен или оригинал на Drive",
   "pub_tt_kit_already": "📎 TikTok (вручную): Publish Kit уже отправлен в чат",
   "pub_tt_kit_sent": "📎 TikTok (вручную): ссылка на Drive + описание/хэштеги отправлены в чат",
+  "pub_tt_photos_inbox": "📥 Карусель во входящих TikTok. Проверь слайды, описание и звук. После публикации подтверди выход в боте.",
   "pub_tt_inbox_ok": "📥 TikTok Черновик (Inbox, ждёт выхода в приложении): загружено ({mb} MB, {st})",
   "pub_tt_inbox_fail": "TikTok Черновики: загрузка не подтверждена ({st}, publish_id={pid})",
   "pub_tt_caption_hdr": "🎵 <b>Подпись для черновика TikTok</b> <i>(нажми на блок, чтобы скопировать)</i>:\n\n<pre>{text}</pre>",

@@ -1084,3 +1084,40 @@ test('TikTok photo carousel stays manual in Inbox mode and confirmation never di
   assert.deepEqual(slot(env,'slides'),published);
   assert.ok(fetch.mock.calls.every(c=>c.arguments[0].startsWith('https://api.telegram.org/')));
 });
+
+test('photo draft reserves once, validates ordered IDs, restricts staging and expires public copies',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const app=(await import('../src/index.js')).default;
+  const env=setup(t);
+  const cache = new Map();
+  const origin='https://media.example.org';
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TIKTOK_VERIFIED_PHOTO_ORIGIN:origin,
+    TT_PHOTOS:{put:async(k,data,opts)=>{assert.equal(opts.expirationTtl,7200);cache.set(k,data);},get:async k=>cache.get(k)}});
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  addJob(env);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    UPDATE jobs SET video_meta_json='{"tier":"t2_1","carousel_file_ids_9x16":["a","b"]}' WHERE job_id='j';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text)
+    VALUES('slides','default','2026-10-01T10:05:00.000Z','tiktok','carousel','ready','j','t2_1','Caption')`);
+  await Promise.all([runCalendarReminders(env),runCalendarReminders(env)]);
+  assert.equal(fetch.mock.calls.length,1);
+  assert.equal(slot(env,'slides').status,'dispatched');
+  const post=(params,secret='test')=>app.fetch(new Request(origin+'/api/tiktok/photos',{
+    method:'POST',headers:{'X-Worker-Secret':secret},body:JSON.stringify({
+      slot_id:'slides',brand:'default',job_id:'j',op:'claim',ids:['a','b'],...params})}),env,{});
+  assert.equal((await post({},'bad')).status,403);
+  assert.equal((await post({brand:'other'})).status,409);
+  assert.equal((await post({ids:['b','a']})).status,409);
+  const {lease}=await (await post({})).json();
+  assert.ok(lease);
+  assert.equal((await post({})).status,409);
+  const {url}=await (await post({op:'slide',lease,jpeg:'/9j/2Q=='})).json();
+  assert.ok(url.startsWith(origin+'/tt-slides/'));
+  const get=method=>app.fetch(new Request(url,{method}),env,{});
+  assert.equal((await get('HEAD')).headers.get('content-type'),'image/jpeg');
+  assert.equal((await get('GET')).status,200);
+  cache.clear();
+  assert.equal((await get('GET')).status,404);
+  await action(env,'cal_done','slides');
+  assert.equal((await post({op:'slide',lease,jpeg:'/9j/2Q=='})).status,409);
+});
