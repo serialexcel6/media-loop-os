@@ -454,10 +454,32 @@ function isShortVideo(row) {
     && (["t3", "t4", "t5"].includes(tier) || row.duration_sec > 0 || row.avg_watch_sec > 0);
 }
 
+// A script describes editorial intent, not a verified transcript of the upload.
+export async function withScriptOpenings(env, brandSlug, rows) {
+  if (!rows.length) return [];
+  const ids = rows.map(r => [r.platform, r.video_id]);
+  const links = await env.DB.prepare(
+    `WITH wanted AS (
+       SELECT json_extract(value,'$[0]') AS platform, json_extract(value,'$[1]') AS external_id
+       FROM json_each(?)
+     ), unique_posts AS (
+       SELECT s.platform, s.external_id, min(s.job_id) AS job_id FROM calendar_slots s
+       JOIN wanted w USING(platform,external_id)
+       WHERE s.brand_slug = ? AND s.status = 'published' AND s.external_id != ''
+       GROUP BY s.platform, s.external_id HAVING count(*) = 1
+     )
+     SELECT p.platform, p.external_id,
+       CASE WHEN json_valid(j.script_json) THEN substr(json_extract(j.script_json,'$.hook'),1,160) END AS hook
+     FROM unique_posts p JOIN jobs j ON j.job_id = p.job_id AND j.brand_slug = ?`
+  ).bind(JSON.stringify(ids), brandSlug, brandSlug).all().catch(() => ({ results: [] }));
+  const hooks = new Map(links.results.map(r => [r.platform + ":" + r.external_id, String(r.hook || "").trim()]));
+  return rows.map(r => ({ ...r, script_hook: hooks.get(r.platform + ":" + r.video_id) || null }));
+}
+
 async function getRecent14DayHooksBlock(env, brandSlug) {
   try {
     const recent = await env.DB.prepare(
-      `SELECT title, platform, tier, duration_sec, avg_watch_sec, url, views, likes, saves, full_watch_rate,
+      `SELECT video_id, title, platform, tier, duration_sec, avg_watch_sec, url, views, likes, saves, full_watch_rate,
               unixepoch(published_at) >= unixepoch('now', '-14 days') AS fortnight
        FROM analytics_videos
        WHERE brand_slug = ? AND unixepoch(published_at) BETWEEN unixepoch('now', '-30 days') AND unixepoch('now')
@@ -469,33 +491,20 @@ async function getRecent14DayHooksBlock(env, brandSlug) {
     const windowLabel = fortnight.length >= 4 ? "14d" : "30d";
     if (list.length < 3) return "";
 
-    const hookMap = new Map();
-    try {
-      const jRows = await env.DB.prepare(
-        `SELECT topic, script_json FROM jobs WHERE brand_slug = ? AND script_json IS NOT NULL ORDER BY created_at DESC LIMIT 80`
-      ).bind(brandSlug).all();
-      for (const jr of jRows?.results || []) {
-        const sj = safeParseJson(jr.script_json, {});
-        const hook = String(sj?.hook || "").replace(/\s+/g, " ").trim();
-        const title = String(sj?.title || jr.topic || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 32);
-        if (hook && title) hookMap.set(title, hook);
-      }
-    } catch {}
+    const selected = await withScriptOpenings(env, brandSlug,
+      list.length >= 6 ? [...list.slice(0, 3), ...list.slice(-3)] : list.slice(0, 3));
+    const resolveHook = row => row.script_hook
+      ? "Script opening: " + row.script_hook.replace(/\s+/g, " ").slice(0, 110)
+      : "Title only, opening unknown: " + String(row.title || "").slice(0, 110);
 
-    const resolveHook = (row) => {
-      const norm = String(row.title || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 32);
-      const matched = norm ? hookMap.get(norm) : "";
-      return (matched || String(row.title || "")).replace(/\s+/g, " ").trim().slice(0, 110);
-    };
-
-    const top3 = list.slice(0, 3);
+    const top3 = selected.slice(0, 3);
     const out = [
       `SHORT VIDEO OPENINGS (${windowLabel}, sorted by views; compare within platform and allow for post age):`,
       "Most viewed examples. Views alone do not establish retention.",
       ...top3.map((r, i) => `${i + 1}. "${resolveHook(r)}" (${r.platform}, ${r.views} views${formatDeepMetricsTag(r)})`),
     ];
     if (list.length >= 6) {
-      const worst3 = list.slice(-3).reverse();
+      const worst3 = selected.slice(-3).reverse();
       out.push(
         "Less viewed examples. Do not infer the cause from views alone.",
         ...worst3.map((r, i) => `${i + 1}. "${resolveHook(r)}" (${r.platform}, ${r.views} views)`)

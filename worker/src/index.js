@@ -75,6 +75,7 @@ import { syncXAnalytics } from "./x.js";
 import {
   getTelegramChannelConfig,
   getTopAnalyticsVideos,
+  withScriptOpenings,
   handleAnalyticsCallback,
   handleAnalyticsCommand,
   handleLogTikTokCommand,
@@ -1129,7 +1130,7 @@ export default {
       return Response.json({
         ok: true,
         brand,
-        videos: vidsRes?.results || [],
+        videos: await withScriptOpenings(env, brandSlug, vidsRes?.results || []),
         audience_profile,
         competitor_outliers: outRes?.results || [],
         breakouts,

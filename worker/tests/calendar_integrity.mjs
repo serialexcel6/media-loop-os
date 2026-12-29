@@ -851,3 +851,42 @@ test('pitch, launch and vault use the same four labels as calendar buttons',asyn
     }
   }
 });
+
+test('script openings require a unique published ID on the same network and brand',async t=>{
+  const env=setup(t);
+  addJob(env);
+  add(env,'yt','published');
+  env.sql.exec(`UPDATE jobs SET script_json='{"hook":"Opening A","title":"Same title"}';
+    UPDATE calendar_slots SET external_id='123';
+    INSERT INTO analytics_videos(brand_slug,platform,video_id,title,tier,views,published_at) VALUES
+      ('default','youtube','123','Changed title','t3',90,datetime('now','-2 days')),
+      ('default','tiktok','123','Same title','t4',85,datetime('now','-2 days')),
+      ('default','youtube','456','Same title','t5',60,datetime('now','-2 days'))`);
+  const openings=async()=> (await (await internalGet(env,'strategy/context?brand=default')).json()).videos.map(v=>v.script_hook);
+  assert.deepEqual(await openings(),['Opening A',null,null]);
+  const {getTopInsightsForPrompt}=await import('../src/analytics.js');
+  const text=await getTopInsightsForPrompt(env,brand);
+  assert.ok(text.includes('Script opening: Opening A'));
+  assert.ok(text.includes('Title only, opening unknown: Same title'));
+  env.sql.exec("UPDATE jobs SET brand_slug='other'");
+  assert.deepEqual(await openings(),[null,null,null]);
+  env.sql.exec("UPDATE jobs SET brand_slug='default'");
+  add(env,'dup','published');
+  env.sql.exec("UPDATE calendar_slots SET external_id='123'");
+  assert.deepEqual(await openings(),[null,null,null]);
+});
+
+test('mock TikTok and Threads renew once and reuse fresh credentials',async t=>{
+  const env=setup(t);
+  const {getFreshTikTokToken}=await import('../src/tiktok.js');
+  const {refreshThreadsTokenIfNeeded}=await import('../src/threads.js');
+  env.TIKTOK_CLIENT_KEY='demo'; env.TIKTOK_CLIENT_SECRET='fixture';
+  env.sql.exec(`INSERT INTO tiktok_accounts(brand_slug,access_token,refresh_token,expires_at)
+    VALUES ('default','old','fixture','2001-01-01');
+    INSERT INTO settings(key,value) VALUES('th_oauth_default','{"access_token":"old","connected_at":"2001-01-01"}')`);
+  fetch.mock.mockImplementation(async()=>Response.json({access_token:'fresh',expires_in:5184000}));
+  for(const get of [getFreshTikTokToken,refreshThreadsTokenIfNeeded]){
+    for(let n=0;n<2;n++) assert.equal((await get(env,brand)).access_token,'fresh');
+  }
+  assert.equal(fetch.mock.calls.length,2);
+});

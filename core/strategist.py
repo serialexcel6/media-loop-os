@@ -634,35 +634,26 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             group.append({k: video.get(k) for k in ("published_at", "views", "likes", "tier", "source")})
             group[-1]["title"] = str(video.get("title") or "")[:90]
 
-    _hook_by_title: dict[str, str] = {}
-    for _j in recent_jobs:
-        _sj = _j.get("script") if isinstance(_j.get("script"), dict) else {}
-        if not _sj and isinstance(_j.get("script_json"), str):
-            try:
-                _sj = json.loads(_j["script_json"])
-            except Exception:
-                _sj = {}
-        _h = str(_sj.get("hook") or "").strip()
-        _t = re.sub(r"[^\w]+", "", str(_sj.get("title") or _j.get("topic") or "").lower())[:32]
-        if _h and _t:
-            _hook_by_title[_t] = _h
-
     _cutoff_14 = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d")
     _recent_v = [v for v in short_videos if _cutoff_14 <= str(v.get("published_at") or "")[:10]
                  <= datetime.now(timezone.utc).strftime("%Y-%m-%d")]
     _recent_sorted = sorted(_recent_v, key=lambda v: int(v.get("views") or 0), reverse=True)
 
     def _fmt_hook_entry(v: dict) -> dict:
-        _norm = re.sub(r"[^\w]+", "", str(v.get("title") or "").lower())[:32]
         return {
             "platform": v.get("platform", ""),
-            "hook": (_hook_by_title.get(_norm) or str(v.get("title") or ""))[:110],
+            "video_id": v.get("video_id"),
+            "tier": v.get("tier"),
+            "title": str(v.get("title") or "")[:110],
+            "script_hook": str(v.get("script_hook") or "").strip()[:110] or None,
             "views": int(v.get("views") or 0),
-            "full_watch_rate": v.get("full_watch_rate") or 0,
+            "duration_sec": v.get("duration_sec") or None,
+            "avg_watch_sec": v.get("avg_watch_sec") or None,
+            "full_watch_rate": v.get("full_watch_rate") or None,
         }
 
-    recent_14d_top_hooks = [_fmt_hook_entry(v) for v in _recent_sorted[:3]]
-    recent_14d_worst_hooks = [_fmt_hook_entry(v) for v in reversed(_recent_sorted[-3:])] if len(_recent_sorted) >= 6 else []
+    recent_14d_most_viewed = [_fmt_hook_entry(v) for v in _recent_sorted[:3]]
+    recent_14d_less_viewed = [_fmt_hook_entry(v) for v in reversed(_recent_sorted[-3:])] if len(_recent_sorted) >= 6 else []
 
     data_snapshot = {
         "latest_by_platform": latest,
@@ -670,7 +661,7 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             {key: v.get(key) for key in ("platform", "tier", "title", "views", "saves", "comments")}
             for v in non_video[:12]
         ],
-        "sample_note": "Short video rankings use views, not measured hook quality. Non-video examples include unclassified posts and are for topic context only. Compare within platforms and formats. New posts have less exposure. Treat missing watch data as unknown.",
+        "sample_note": "Rankings reflect views only. A script_hook is planned copy, not a transcript. Never infer a missing opening from the title. Non-video examples include unclassified posts and are for topic context only. Compare within platforms and formats. New posts have less exposure. Treat missing watch data as unknown.",
         "brand": {
             "slug": brand_slug,
             "name": profile.get("display_name", brand_slug),
@@ -703,8 +694,8 @@ def _load_council_bundle(brand_slug: str, fetch_breakouts: bool = True) -> dict[
             }
             for v in low_videos
         ],
-        "recent_14d_top_hooks": recent_14d_top_hooks,
-        "recent_14d_worst_hooks": recent_14d_worst_hooks,
+        "recent_14d_most_viewed": recent_14d_most_viewed,
+        "recent_14d_less_viewed": recent_14d_less_viewed,
         "audience": audience,
         "competitor_outliers": outliers[:6],
         "micro_breakouts": breakouts[:6],

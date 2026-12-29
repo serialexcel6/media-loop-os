@@ -1099,7 +1099,9 @@ class FormatIsolationTests(unittest.TestCase):
              patch.object(s,"get_google_access_token",return_value=None):
             snap = s._load_council_bundle("demo",False)["data_snapshot"]
         self.assertEqual([v["title"] for v in snap["top_videos"]],["t3","t4","t5"])
-        self.assertEqual([v["hook"] for v in snap["recent_14d_top_hooks"]],["t3","t4","t5"])
+        self.assertEqual([v["title"] for v in snap["recent_14d_most_viewed"]],["t3","t4","t5"])
+        self.assertTrue(all(v["script_hook"] is None and v["full_watch_rate"] is None
+                            for v in snap["recent_14d_most_viewed"]))
         self.assertEqual(snap["low_videos"],[])
         self.assertEqual(snap["retention_diagnostics"]["sample_size"],3)
         self.assertEqual(snap["retention_diagnostics"]["long_form_l1"][0]["title"],"l1")
