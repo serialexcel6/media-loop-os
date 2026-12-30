@@ -166,7 +166,7 @@ export async function dispatchWorkflow(env, workflowFile, inputs) {
     return { ok: true, status: res.status };
   }
   const text = await res.text().catch(() => "");
-  return { ok: false, error: `GitHub HTTP ${res.status}: ${text.slice(0, 200)}` };
+  return { ok: false, status: res.status, error: `GitHub HTTP ${res.status}: ${text.slice(0, 200)}` };
 }
 
 export async function recordInterruption(env, { brandSlug = "default", jobId = null, ruleNumber = 6, reason = "" } = {}) {

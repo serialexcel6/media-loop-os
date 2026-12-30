@@ -2301,6 +2301,23 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
   }
 }
 
+// A gateway error or disconnect can occur after GitHub has started the run.
+// Keep the existing claim for the authenticated callback or the 45-minute review.
+function dispatchRejected(result) {
+  return [400, 401, 403, 404, 422, 429].includes(result?.status);
+}
+
+async function dispatchCalendarPost(env, lang, slot, inputs) {
+  const result = await dispatchWorkflow(env, PUBLISH_WORKFLOW, inputs).catch(() => null);
+  if (!env.GH_DISPATCH_TOKEN || result?.ok || dispatchRejected(result)) return result;
+  await sendText(env.TELEGRAM_BOT_TOKEN, String(env.TELEGRAM_CHAT_ID),
+    t(lang, "cal_dispatch_unknown", {
+      platform: PLATFORMS[slot.platform]?.name || slot.platform,
+      title: trimShort(slot.title || slot.slot_id, 72),
+    })).catch(() => console.warn("[calendar] pending dispatch notification failed"));
+  return { ok: false, uncertain: true };
+}
+
 function lateReason(slotId) {
   return `Missing publication receipt after 45 min (slot ${slotId})`;
 }
@@ -2532,11 +2549,12 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
       ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
       if (!(claim?.meta?.changes > 0)) continue;
-      const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+      const dispatch = await dispatchCalendarPost(env, lang, s, {
         job_id: s.job_id,
         only: "telegram",
         slot_id: s.slot_id,
       });
+      if (dispatch.uncertain) continue;
       if (dispatch?.ok) {
         const dispReceipt = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
         await env.DB.prepare(
@@ -2638,11 +2656,12 @@ export async function runCalendarReminders(env) {
             `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
           ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
           if (!(claim?.meta?.changes > 0)) continue;
-          const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+          const dispatch = await dispatchCalendarPost(env, lang, s, {
             job_id: s.job_id,
             only: "instagram",
             slot_id: s.slot_id,
           });
+          if (dispatch.uncertain) continue;
           if (dispatch?.ok) {
             const dispReceipt = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
             await env.DB.prepare(
@@ -2721,7 +2740,7 @@ export async function runCalendarReminders(env) {
         job_id:s.job_id, only:"tiktok", slot_id:s.slot_id
       }).catch(()=>null);
       // A lost acknowledgement might already have started a run. Never invite a duplicate.
-      if (!result || result.ok || ![400,401,403,404,422].includes(result.status || Number(/^GitHub HTTP (\d+)/.exec(result.error)?.[1]))) continue;
+      if (!dispatchRejected(result)) continue;
       const reset = await env.DB.prepare(
         `UPDATE calendar_slots SET status='ready', reminder_sent=0, publish_receipt_json='{}'
          WHERE slot_id=? AND status='dispatched' AND publish_receipt_json=?`
@@ -2741,11 +2760,12 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
         ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
         if (!(claim?.meta?.changes > 0)) continue;
-        const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+        const dispatch = await dispatchCalendarPost(env, lang, s, {
           job_id: s.job_id,
           only: "tiktok",
           slot_id: s.slot_id,
         });
+        if (dispatch.uncertain) continue;
         if (dispatch?.ok) {
           const dispReceipt = JSON.stringify({ platform: "tiktok", mode: ttMode, stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
@@ -2777,11 +2797,12 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
         ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
         if (!(claim?.meta?.changes > 0)) continue;
-        const dispatch = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+        const dispatch = await dispatchCalendarPost(env, lang, s, {
           job_id: s.job_id,
           only: "youtube",
           slot_id: s.slot_id,
         });
+        if (dispatch.uncertain) continue;
         if (dispatch?.ok) {
           const dispReceipt = JSON.stringify({ platform: "youtube", privacy: ytPriv, stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
@@ -3795,7 +3816,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_pub_ig") });
       if (s.format === "reels" && s.job_id) {
-        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "instagram", slot_id: s.slot_id });
+        const disp = await dispatchCalendarPost(env, lang, s, { job_id: s.job_id, only: "instagram", slot_id: s.slot_id });
+        if (disp.uncertain) return true;
         if (disp?.ok) {
           const dispRec = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(`UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(dispRec, s.slot_id).run();
@@ -3879,7 +3901,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_pub_tg") });
       if (s.format === "video" && s.job_id) {
-        const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, { job_id: s.job_id, only: "telegram", slot_id: s.slot_id });
+        const disp = await dispatchCalendarPost(env, lang, s, { job_id: s.job_id, only: "telegram", slot_id: s.slot_id });
+        if (disp.uncertain) return true;
         if (disp?.ok) {
           const dispRec = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
@@ -3931,11 +3954,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       }
       const isTt = s.platform === "tiktok";
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, isTt ? "cal_toast_pub_tt" : "cal_toast_pub_yt") });
-      const disp = await dispatchWorkflow(env, PUBLISH_WORKFLOW, {
+      const disp = await dispatchCalendarPost(env, lang, s, {
         job_id: s.job_id,
         only: s.platform,
         slot_id: s.slot_id,
       });
+      if (disp.uncertain) return true;
       if (disp?.ok) {
         const dispRec = JSON.stringify({ platform: s.platform, stage: "dispatched", dispatched_at: new Date().toISOString() });
         await env.DB.prepare(

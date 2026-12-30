@@ -207,6 +207,7 @@ export default {
   rep_mp_youtube_link: "YouTube announcement",
   rep_mp_hdr_brief: "☀️ <b>Morning Briefing • MediaLoop OS</b>",
   rep_mp_hdr_status: "📊 <b>MediaLoop OS — Status</b>",
+  cal_dispatch_unknown: "⏳ {platform} · {title}\nDispatch unconfirmed. Please do not post again while the result is pending.",
   cal_late_receipts: "No receipt after 45 minutes. Open the card and check the platform. Automatic resending is paused.",
   rep_mp_more: "{n} more in the calendar",
   rep_mp_missing: "⚠️ Calendar unavailable.",

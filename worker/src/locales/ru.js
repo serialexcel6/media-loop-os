@@ -208,6 +208,7 @@ export default {
   rep_mp_youtube_link: "Анонс YouTube",
   rep_mp_hdr_brief: "☀️ <b>Утренний брифинг • MediaLoop OS</b>",
   rep_mp_hdr_status: "📊 <b>MediaLoop OS — Статус</b>",
+  cal_dispatch_unknown: "⏳ {platform} · {title}\nЗапуск не подтверждён. Не публикуй повторно, пока ждём результат.",
   cal_late_receipts: "За 45 минут нет подтверждения выхода. Открой карточку и проверь площадку. Повторная отправка приостановлена.",
   rep_mp_more: "Ещё {n} в календаре",
   rep_mp_missing: "⚠️ Не удалось загрузить календарь.",

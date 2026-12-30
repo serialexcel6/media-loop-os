@@ -1382,3 +1382,80 @@ test('two canned Ukrainian questions leave the slot available for retry',async t
   assert.equal(item.status,'empty');
   assert.equal(item.body_text,'');
 });
+
+for (const failure of ['gateway','disconnect','rejected']) {
+  test('Stage 2 dispatch '+failure+' keeps other reminders running and handles late receipts',async t=>{
+    const {runCalendarReminders}=await import('../src/calendar.js');
+    const env=setup(t);
+    env.GH_DISPATCH_TOKEN='mock';
+    env.TELEGRAM_CHAT_ID='1';
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+    addJob(env);
+    env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+      INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text)
+      VALUES('clip','default','2026-10-01T10:00:00.000Z','tiktok','video','ready','j','t3','Caption'),
+            ('other','default','2026-10-01T10:04:00.000Z','x','text','ready','','t0','Other')`);
+    let attempts=0;
+    const notices=[];
+    fetch.mock.mockImplementation(async (url,init)=>{
+      if(url.includes('/dispatches')){
+        attempts++;
+        if(failure==='disconnect') throw Error('connection closed');
+        return new Response('',{status:failure==='gateway'?502:422});
+      }
+      notices.push(JSON.parse(init.body));
+      return Response.json({ok:true,result:{message_id:1}});
+    });
+    await runCalendarReminders(env);
+    await runCalendarReminders(env);
+    assert.equal(slot(env,'other').reminder_sent,1);
+    assert.equal(attempts,1);
+    const manual=JSON.stringify(notices).includes('cal_done:clip');
+    if(failure==='rejected'){
+      assert.equal(manual,true);
+      return;
+    }
+    assert.equal(manual,false);
+    assert.equal(slot(env,'clip').status,'publishing');
+    assert.equal(notices.filter(n=>n.text?.includes('TikTok')).length,1);
+    await action(env,'cal_pub_now','clip');
+    assert.equal(attempts,1);
+    await finalizeCalendarSlotResult(env,{slotId:'clip',jobId:'j',platform:'tiktok',status:'published',externalId:'p'});
+    assert.equal(slot(env,'clip').status,'published');
+  });
+}
+
+test('manual YouTube publish with lost reply cannot be started by a second tap',async t=>{
+  const env=setup(t);
+  env.GH_DISPATCH_TOKEN='mock';
+  env.TELEGRAM_CHAT_ID='1';
+  addJob(env);
+  env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier)
+    VALUES('short','default',?,'youtube','shorts','ready','j','t3')`).run(later);
+  let calls=0;
+  fetch.mock.mockImplementation(async url=>{
+    if(url.includes('/dispatches')){
+      calls++;
+      return new Response('',{status:503});
+    }
+    return Response.json({ok:true});
+  });
+  await action(env,'cal_pub_now','short');
+  await action(env,'cal_pub_now','short');
+  assert.equal(calls,1);
+  assert.equal(slot(env,'short').status,'publishing');
+});
+
+test('reapplying the release schema preserves a full calendar, jobs and settings',async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-30T05:00:00Z')});
+  addJob(env);
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tiktok_publish_mode','inbox')");
+  await sync(env);
+  const read=()=>['jobs','calendar_slots','settings'].map(table=>env.sql.prepare('SELECT * FROM '+table+' ORDER BY rowid').all());
+  const before=read();
+  assert.ok(before[1].length>=49);
+  env.sql.exec(schema);
+  env.sql.exec(schema);
+  assert.deepEqual(read(),before);
+});
