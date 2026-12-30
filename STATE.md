@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-- **Version:** v6.7.7 (2026-12-30)
+- **Version:** v6.7.8 (2026-12-30)
 - TikTok carousel Inbox delivery is opt-in at deployment. A confirmed draft receives a reminder only. Public posting remains manual.
 - **Architecture:** `$0` serverless, brand-agnostic content OS controlled from iPhone via Telegram Bot + Cloudflare Worker (`media-loop-os-hub`) + Cloudflare D1 (`media-loop-os-db`) + GitHub Actions + private Google Drive (`MediaLoop-OS/`).
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
@@ -8,6 +8,7 @@
 - **Calendar 2.3** default windows in Kyiv — 11:30 Threads · 19:00 Telegram · 19:25 TikTok · 19:30 Instagram · 19:35 YouTube Shorts · 19:40 X · 20:30 Threads. Timing suggestions do not rewrite the grid. A YouTube announcement is independent of the editorial Telegram slot.
 
 ## Recent Releases
+- **v6.7.8** — Scheduled Instagram carousels use ordered private Drive masters via temporary JPEG staging when available. TikTok single photo drafts use Inbox. Manual confirmations retain platform and time. IG_CAROUSEL_THREADS_MIRROR allows a separate Threads carousel only after staged IG success in Threads auto mode, with no linked Threads slot or receipt. Manual shares remain separate from Threads text.
 - **v6.7.5 (2026-12-29)** — Calendar delivery receipts, separate Threads windows, Telegram link previews, optional TikTok photo drafts and verified D1 exports.
 - **v6.7.4 (2026-12-29):** Calendar 2.3 (TG 7/7 + YT L1 Links, 2× Threads Fix, Pure Text X, Human Tone) — fixed `syncCalendarWindow` collapsing same-day `threads/text` (`11:30` & `20:30`); upgraded `TEMPLATE_VERSION = 10` (daily `telegram/post` 7/7 + all media crossposts + automatic YouTube `L1` link announcements, `x/text` 7/7, removed empty 19:45 manual Stories); rewrote Threads & X prompts to raw 80–240 char human tone with zero jargon; anchored Threads `11:30` to yesterday's IG and `20:30` to today's IG; enabled auto-drafting for `x/text`.
 - **v6.7.3 (2026-12-28):** TikTok Inbox Done Button, IG Reels AI Label & Cover, Publish i18n & Checklist Polish — TikTok Inbox now stays `manual_required` (`dispatched`, `reminder_sent=1`) with an inline `✅ Published` (`cal_done`) button; added `is_ai_generated` (with safe fallback) and `cover_url`/`thumb_offset` to IG Reels API; localized remaining 3 English strings in `core/publish.py`; hid phantom 1st-comment step in YT Shorts checklist when absent; unified informal singular you in `x/text`.

@@ -1,4 +1,4 @@
-import { photoEligible } from "./tiktok_photos.js";
+import { photoEligible, igSlidesEligible } from "./tiktok_photos.js";
 import { PUBLISH_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi, recordInterruption } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { isUkrainianLang, ukrainianPurityRule } from "./uk_purity.js";
@@ -121,6 +121,9 @@ export function resolveAssetForSlot(meta = {}, platform = "", format = "", lang 
   const p = String(platform || "").toLowerCase();
   const f = String(format || "").toLowerCase();
   if (isStaticTier(tier)) {
+    if (p === "tiktok" && f === "photo" && !meta.file_id_9x16 && !meta.drive_url_9x16 && meta.tiktok_file_id) {
+      return {url:meta.tiktok_drive_url || "https://drive.google.com/file/d/"+meta.tiktok_file_id+"/view",label:t(lang,"cal_asset_clean_mp4"),legacyVideo:true};
+    }
     if (p === "tiktok" || p === "youtube" || (p === "instagram" && (f === "reels" || f === "stories"))) {
       return { url: String(meta.drive_url_9x16 || meta.drive_url || ""), label: t(lang, "cal_asset_9x16_png") };
     }
@@ -2105,7 +2108,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         : s.title ? escapeHtml(trimShort(s.title.replace(/\s+/g, " "), 34))
         : t(lang, s.status === "draft" ? "cal_draft_lbl" : "cal_empty_lbl");
       const pos = index + 1;
-      const icon = waiting ? "🔵" : statusIcon(s.status, slotReceipt(s));
+      const icon = waiting ? "🔵" : s.status === "published" && slotReceipt(s).confirmed_by === "owner" ? "✅✋" : statusIcon(s.status, slotReceipt(s));
       if (s.status === "dispatched" && icon !== "⏳") showDeliveryLegend = true;
       lines.push(`${pos}. ${icon} <b>${kp.hhmm}</b> · ${tag} — ${title}`);
       const name = PLATFORMS[s.platform]?.short || s.platform;
@@ -2200,7 +2203,7 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
     ready: t(lang, "cal_st_ready"),
     dispatched: t(lang, deliveryLabel(slotReceipt(s))),
     publishing: t(lang, "cal_st_publishing"),
-    published: t(lang, "cal_st_published"),
+    published: t(lang, slotReceipt(s).confirmed_by === "owner" ? "cal_owner_done" : s.external_id ? "cal_api_done" : "cal_st_published"),
     skipped: t(lang, "cal_st_skipped"),
   };
   const lines = [
@@ -2303,6 +2306,35 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
 
 // A gateway error or disconnect can occur after GitHub has started the run.
 // Keep the existing claim for the authenticated callback or the 45-minute review.
+function completePublicSlides(meta) {
+  const urls = meta.public_urls_4x5;
+  return Array.isArray(urls) && urls.length >= 2 && urls.length <= 10 &&
+    urls.every(u => typeof u === "string" && /^https:\/\/[^\s]+$/.test(u)) &&
+    new Set(urls).size === urls.length && (meta.slide_count == null || meta.slide_count === urls.length) &&
+    (!meta.carousel_file_ids?.length || meta.carousel_file_ids.length === urls.length);
+}
+
+// Reserve before dispatch. A timeout could mean GitHub already started the runner.
+async function stageInstagram(env, s, from) {
+  const receipt = JSON.stringify({platform:"instagram", mode:"ig_slides", stage:"dispatched",
+    dispatched_at:new Date().toISOString()});
+  const claim = await env.DB.prepare(
+    `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
+     WHERE slot_id=? AND job_id=? AND brand_slug=? AND scheduled_utc=? AND status=? AND publish_receipt_json=?
+     AND coalesce(external_id,'')=''`
+  ).bind(receipt,s.slot_id,s.job_id,s.brand_slug,s.scheduled_utc,from,s.publish_receipt_json).run();
+  if (claim.meta?.changes !== 1) return true;
+  const result = await dispatchWorkflow(env,PUBLISH_WORKFLOW,{
+    job_id:s.job_id, only:"instagram", slot_id:s.slot_id
+  }).catch(()=>null);
+  if (!dispatchRejected(result)) return true;
+  const reset = await env.DB.prepare(
+    `UPDATE calendar_slots SET status=?, reminder_sent=?, publish_receipt_json=?
+     WHERE slot_id=? AND status='dispatched' AND publish_receipt_json=?`
+  ).bind(s.status,s.reminder_sent,s.publish_receipt_json,s.slot_id,receipt).run();
+  return reset.meta?.changes !== 1;
+}
+
 function dispatchRejected(result) {
   return [400, 401, 403, 404, 422, 429].includes(result?.status);
 }
@@ -2583,7 +2615,20 @@ export async function runCalendarReminders(env) {
         if (!Number.isNaN(schedMs) && schedMs > nowMs + 60_000) {
           continue;
         }
-        if (s.format === "carousel" && Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
+        if (s.format === "carousel" && (s.external_id || linkedJobMeta.instagram_media_id)) {
+          const receipt = JSON.stringify({mode:"possible_duplicate",confirmed_status:"manual_required"});
+          const hold = await env.DB.prepare(
+            `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
+             WHERE slot_id=? AND status='ready' AND scheduled_utc=? AND job_id=?`
+          ).bind(receipt,s.slot_id,s.scheduled_utc,s.job_id).run();
+          if (hold.meta?.changes) await sendText(env.TELEGRAM_BOT_TOKEN,String(env.TELEGRAM_CHAT_ID),
+            "Instagram · "+t(lang,"cal_st_match")+" · "+(s.title || s.slot_id));
+          continue;
+        }
+        if (s.format === "carousel" && s.job_id && env.GH_DISPATCH_TOKEN && igSlidesEligible(env,linkedJobMeta)) {
+          if (await stageInstagram(env,s,"ready")) continue;
+          autoFailReason = t(lang,"cal_fail_ig_car_url");
+        } else if (s.format === "carousel" && completePublicSlides(linkedJobMeta)) {
           const claim = await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
           ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
@@ -2727,7 +2772,7 @@ export async function runCalendarReminders(env) {
     }
 
     // An owner-confirmed draft follows its job even if the slot moves.
-    if (s.platform === "tiktok" && s.format === "carousel" && s.job_id &&
+    if (s.platform === "tiktok" && ["photo","carousel"].includes(s.format) && s.job_id &&
         linkedJobMeta.tiktok_photo_inbox_confirmed) {
       const claim = await env.DB.prepare(
         `UPDATE calendar_slots SET reminder_sent=1, updated_at=datetime('now')
@@ -2750,8 +2795,8 @@ export async function runCalendarReminders(env) {
     }
 
     // Reserve before dispatch so even a fast Stage 2 or a replay has one claimant.
-    if (s.platform === "tiktok" && s.format === "carousel" && ttAuto && s.job_id &&
-        photoEligible(env, linkedJobMeta) && env.GH_DISPATCH_TOKEN) {
+    if (s.platform === "tiktok" && ["photo","carousel"].includes(s.format) && ttAuto && s.job_id && !s.external_id &&
+        photoEligible(env, linkedJobMeta, s.format) && env.GH_DISPATCH_TOKEN) {
       const receipt = JSON.stringify({platform:"tiktok", mode:"photo_inbox", stage:"dispatched",
         dispatched_at:new Date().toISOString()});
       const reserved = await env.DB.prepare(
@@ -2967,7 +3012,7 @@ export async function runCalendarReminders(env) {
         t(lang, "cal_chk_yt_sh_s4", { ai: aiLabel }),
       ],
       "tiktok/photo": [
-        t(lang, "cal_chk_tt_ph1"),
+        t(lang, assetInfo.legacyVideo ? "cal_chk_tt_v1" : "cal_chk_tt_ph1"),
         t(lang, "cal_chk_tt_ph2"),
         t(lang, "cal_chk_tt_ai_hq", { ai: aiLabel }),
         t(lang, "cal_chk_tt_post"),
@@ -3063,6 +3108,11 @@ export async function runCalendarReminders(env) {
       ],
     };
     const steps = checklistMap[`${s.platform}/${s.format}`];
+    if (steps && s.format === "carousel") {
+      const ids = s.platform === "tiktok" ? linkedJobMeta.carousel_file_ids_9x16 : linkedJobMeta.carousel_file_ids;
+      const n = ids?.length || linkedJobMeta.slide_count || (s.platform !== "tiktok" && linkedJobMeta.public_urls_4x5?.length);
+      if (Number.isInteger(n) && n > 0) steps.unshift(t(lang,"cal_slide_total",{n}));
+    }
     if (steps && steps.length) {
       lines.push("", t(lang, "cal_chk_hdr"), ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
     }
@@ -3851,7 +3901,17 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         }
         return true;
       }
-      if (s.format === "carousel" && !(Array.isArray(jMeta.public_urls_4x5) && jMeta.public_urls_4x5.length >= 2)) {
+      if (s.format === "carousel" && (s.external_id || jMeta.instagram_media_id)) {
+        await env.DB.prepare("UPDATE calendar_slots SET status=? WHERE slot_id=? AND status='publishing'").bind(prevSt,s.slot_id).run();
+        await sendText(token,chatId,t(lang,"cal_toast_already_pub"));
+        return true;
+      }
+      if (s.format === "carousel" && s.job_id && env.GH_DISPATCH_TOKEN && igSlidesEligible(env,jMeta) &&
+          String((await env.DB.prepare("SELECT value FROM settings WHERE key='ig_publish_mode'").first())?.value).trim().toLowerCase()==="auto") {
+        if (!await stageInstagram(env,s,"publishing")) await sendText(token,chatId,t(lang,"cal_err_ig_wf",{err:"Stage 2"}));
+        return true;
+      }
+      if (s.format === "carousel" && !completePublicSlides(jMeta)) {
         await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
         await sendText(token, chatId, t(lang, "cal_err_ig_car_url"));
         return true;
@@ -4015,9 +4075,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_done") {
-    const slotRow = await env.DB.prepare(`SELECT job_id FROM calendar_slots WHERE slot_id = ?`).bind(arg).first().catch(() => null);
+    const slotRow = await env.DB.prepare(`SELECT job_id,platform,format,title,target_tier,scheduled_utc FROM calendar_slots WHERE slot_id = ? AND brand_slug = ?`).bind(arg, brandSlug).first().catch(() => null);
     const result = await env.DB.prepare(
-      `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft','ready','dispatched')`
+      `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now'),
+        publish_receipt_json=json_set(CASE WHEN json_valid(publish_receipt_json) THEN publish_receipt_json ELSE '{}' END,
+          '$.confirmed_by','owner','$.confirmed_at',datetime('now'))
+        WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft','ready','dispatched')`
     ).bind(arg, brandSlug).run();
     if (!result.meta?.changes) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
@@ -4030,9 +4093,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "editMessageText", {
         chat_id: chatId,
         message_id: msgId,
-        text: archived
-          ? t(lang, "cal_msg_archived")
-          : t(lang, "cal_msg_marked"),
+        text: [slotRow && formatSlotTag(slotRow.platform,slotRow.format,slotRow.target_tier || ""),
+          slotRow?.title, t(lang,"cal_owner_done")+" · "+getKyivParts(new Date()).hhmm,
+          archived && t(lang,"cal_msg_archived")].filter(Boolean).join("\n"),
         reply_markup: { inline_keyboard: [[{ text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" }]] },
       });
     }

@@ -13,12 +13,13 @@ from core.tiktok_publish import _worker_get_tiktok_token, _tiktok_json_post, TIK
 PHOTO_INIT = "https://open.tiktokapis.com/v2/post/publish/content/init/"
 
 
-def jpeg(path):
+def jpeg(path, *, instagram=False):
     # Only decode the PNG masters produced by the carousel renderer.
     with path.open("rb") as f:
         header = f.read(24)
-    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[16:24] != bytes.fromhex("0000043800000780"):
-        raise ValueError("Expected a 1080x1920 PNG slide")
+    size = "0000043800000546" if instagram else "0000043800000780"
+    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[16:24] != bytes.fromhex(size):
+        raise ValueError("Unexpected PNG slide dimensions")
     from PIL import Image
     from io import BytesIO
     buf=BytesIO()
@@ -78,8 +79,10 @@ def submit(token, urls, title, caption):
     return status,pid
 
 
-def deliver(worker, download, drive_token, brand, job, slot, ids, script):
+def deliver(worker, download, drive_token, brand, job, slot, ids, script, *, instagram=False):
     base = {"brand":brand,"job_id":job,"slot_id":slot}
+    if instagram:
+        base["platform"] = "instagram"
     def stage(op, **values):
         return worker("POST","/api/tiktok/photos",dict(base,op=op,**values))
 
@@ -88,14 +91,17 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
     if not claim.get("lease"):
         raise RuntimeError("Photo claim unavailable")
     try:
-        token,_ = _worker_get_tiktok_token(brand)
-        if not token or not drive_token:
+        if not instagram:
+            token,_ = _worker_get_tiktok_token(brand)
+            if not token:
+                return "FAILED",""
+        if not drive_token:
             return "FAILED",""
         urls, digests = [], []
         with tempfile.TemporaryDirectory() as tmp:
             for i,fid in enumerate(ids):
                 path = download(drive_token,fid,Path(tmp)/f"{i}.png")
-                encoded = jpeg(path)
+                encoded = jpeg(path, instagram=True) if instagram else jpeg(path)
                 digests.append(hashlib.sha256(base64.b64decode(encoded, validate=True)).digest())
                 url = stage("slide", lease=claim["lease"], index=i, jpeg=encoded)["url"]
                 if not url.startswith(claim["origin"]+"/tt-slides/") or url in urls:
@@ -122,6 +128,10 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
                     return "FAILED",""
                 if hashlib.sha256(resp.read(4_000_001)).digest() != digest:
                     return "FAILED",""
+        if instagram:
+            if stage("seal", lease=claim["lease"]).get("sealed") is not True:
+                return "FAILED",""
+            return "STAGED", (urls, claim.get("caption") or "", claim.get("mirror") is True)
         caption = claim.get("caption") or script.get("tiktok_seo_caption") or script.get("caption") or ""
         if "#" not in caption:
             tags = script.get("tiktok_hashtags") or script.get("hashtags") or []

@@ -244,7 +244,7 @@ Return ONLY valid JSON with this exact schema:
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
-  "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences weaving real high-intent search keywords smoothly into readable prose)",
+  "tiktok_seo_caption": "In {brand.language}, write 1-2 short conversational sentences about a concrete everyday moment. Use one relevant search phrase naturally. No lecture, clinical labels, video references or summary of what the reader will learn.",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
 {sfx_schema}  "voice_cast": {{
@@ -357,7 +357,7 @@ Return ONLY valid JSON with this exact schema:
     }}
   ],
   "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences + subtle discussion question; NO hashtag spam)",
-  "tiktok_seo_caption": "TikTok Search SEO description in {brand.language} (2-3 natural sentences)",
+  "tiktok_seo_caption": "In {brand.language}, write 1-2 short conversational sentences about a concrete everyday moment. Use one relevant search phrase naturally. No lecture, clinical labels, video references or summary of what the reader will learn.",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "dark | calm | tension",
 {sfx_schema}  "voice_cast": {{
@@ -593,7 +593,7 @@ Return ONLY valid JSON with this exact schema:
   ],
   "first_comment": "Short polarizing pinned question in {brand.language} using direct 2nd-person singular address (1-2 sentences)",
   "telegram_caption": "Clean native Telegram post in {brand.language} using direct 2nd-person singular address (2-3 crisp sentences + question, no hashtags)",
-  "tiktok_seo_caption": "TikTok SEO description in {brand.language} (2-3 natural sentences)",
+  "tiktok_seo_caption": "In {brand.language}, write 1-2 short conversational sentences about a concrete everyday moment. Use one relevant search phrase naturally. No lecture, clinical labels, video references or summary of what the reader will learn.",
   "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "music_mood": "tension | dark | calm",
 {sfx_schema}  "tiktok_music": {{"track": "Exact Artist - Track Title", "mood": "short mood in {brand.language}", "volume_pct": "8%"}},

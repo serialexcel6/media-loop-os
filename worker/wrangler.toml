@@ -3,6 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 
 [vars]
+IG_CAROUSEL_THREADS_MIRROR = "enabled"
 GITHUB_OWNER = "serialexcel6"
 GITHUB_REPO = "media-loop-os"
 DEFAULT_BRAND = "default"
