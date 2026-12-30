@@ -48,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.7.5" in line for line in lines))
+        self.assertTrue(any("v6.7.6" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -687,7 +687,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertTrue(_is_long_form_l1(l1_v))
         self.assertFalse(_is_long_form_l1(sh_v))
 
-        md = build_self_learning_markdown("channel-01-uk", "2026-12-27", {"title": "TEST", "subscribers": 26}, [l1_v, sh_v])
+        md = build_self_learning_markdown("demo", "2026-12-27", {"title": "TEST", "subscribers": 26}, [l1_v, sh_v])
         self.assertIn("## Long-Form YouTube (L1 — 16:9)", md)
         self.assertIn("[youtube/L1]", md)
 
@@ -975,19 +975,22 @@ class PhotoDraftTests(unittest.TestCase):
         opener=MagicMock()
         opener.open.return_value.__enter__.return_value.status=200
         opener.open.return_value.__enter__.return_value.headers.get_content_type.return_value="image/jpeg"
+        opener.open.return_value.__enter__.return_value.read.side_effect=[b'z', b'a', b'z', b'a']
         staged=[]
         def stage(method,path,body):
             if body["op"]=="claim":
                 return {"lease":"ok","origin":"https://example.org","caption":"test"}
+            if body["op"]=="seal":
+                return {"sealed": True}
             staged.append(body["jpeg"])
             return {"url":"https://example.org/tt-slides/"+body["jpeg"]}
         with patch.object(photos,"_worker_get_tiktok_token",return_value=("token","")), \
-             patch.object(photos,"jpeg",side_effect=lambda path:path), \
+             patch.object(photos,"jpeg",side_effect=lambda path:photos.base64.b64encode(path.encode()).decode()), \
              patch.object(photos.urllib.request,"build_opener",return_value=opener), \
              patch.object(photos,"submit",side_effect=TimeoutError) as submit:
             args=(stage,lambda token,fid,dest:fid,"token","demo","j","slot",["z","a"],{})
             self.assertEqual(photos.deliver(*args),("UNKNOWN",""))
-            self.assertEqual(staged,["z","a"])
+            self.assertEqual(staged,["eg==","YQ=="])
             opener.open.side_effect=TimeoutError
             self.assertEqual(photos.deliver(*args),("FAILED",""))
             submit.assert_called_once()
@@ -1001,6 +1004,10 @@ class PhotoDraftTests(unittest.TestCase):
                 self.assertEqual(photos.deliver(*args),("SEND_TO_USER_INBOX","test"))
                 wait.assert_called_once_with(65)
                 submit.assert_called_once()
+            opener.open.side_effect = [ok]
+            ok.__enter__.return_value.read.side_effect = [b"wrong slide"]
+            self.assertEqual(photos.deliver(*args), ("FAILED",""))
+            submit.assert_called_once()
             opener.open.side_effect = [missing,missing]
             with patch.object(photos.time,"sleep") as wait:
                 self.assertEqual(photos.deliver(*args),("FAILED",""))

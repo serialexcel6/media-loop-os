@@ -1111,8 +1111,8 @@ test('photo draft reserves once, validates ordered IDs, restricts staging and ex
   const env=setup(t);
   const cache = new Map();
   const origin='https://media.example.org';
-  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TIKTOK_VERIFIED_PHOTO_ORIGIN:origin,
-    TT_PHOTOS:{put:async(k,data,opts)=>{assert.equal(opts.expirationTtl,7200);cache.set(k,data);},get:async k=>cache.get(k)}});
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TT_PHOTO_INBOX:'enabled',TIKTOK_VERIFIED_PHOTO_ORIGIN:origin,
+    TT_PHOTOS:{put:async(k,data,opts)=>{assert.equal(opts.expirationTtl,7200);cache.set(k,{value:data,metadata:opts.metadata});},getWithMetadata:async k=>cache.get(k)||{}}});
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
   addJob(env);
   env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
@@ -1131,11 +1131,21 @@ test('photo draft reserves once, validates ordered IDs, restricts staging and ex
   const {lease}=await (await post({})).json();
   assert.ok(lease);
   assert.equal((await post({})).status,409);
-  const {url}=await (await post({op:'slide',lease,jpeg:'/9j/2Q=='})).json();
+  const slide={op:'slide',lease,jpeg:'/9j/2Q==',index:0};
+  assert.equal((await post({...slide,index:1})).status,409);
+  assert.equal((await post({...slide,jpeg:'!!'})).status,409);
+  const {url}=await (await post(slide)).json();
+  assert.equal((await post(slide)).status,409);
+  assert.equal((await post({op:'seal',lease})).status,409);
+  assert.equal((await post({...slide,index:1})).status,200);
+  assert.equal((await post({op:'seal',lease})).status,200);
+  assert.equal((await post({op:'seal',lease})).status,409);
   assert.ok(url.startsWith(origin+'/tt-slides/'));
   const get=method=>app.fetch(new Request(url,{method}),env,{});
   assert.equal((await get('HEAD')).headers.get('content-type'),'image/jpeg');
   assert.equal((await get('GET')).status,200);
+  t.mock.timers.tick(7200001);
+  assert.equal((await get('GET')).status,404);
   cache.clear();
   assert.equal((await get('GET')).status,404);
   await action(env,'cal_done','slides');
@@ -1168,5 +1178,93 @@ test('photo Inbox requires explicit deployment choice, HTTPS Worker and dedicate
   assert.equal(photoOrigin({...env,TT_PHOTOS:null}),'');
   for (const url of ['http://media.example.org','https://media.example.org/x','https://u:p@media.example.org']) {
     assert.equal(photoOrigin({...env,WORKER_PUBLIC_URL:url}),'');
+  }
+});
+
+async function reviewFixture(t) {
+  const app=(await import('../src/index.js')).default;
+  const env=setup(t);
+  Object.assign(env,{TELEGRAM_CHAT_ID:"123",TELEGRAM_WEBHOOK_SECRET:"demo",WORKER_API_SECRET:"internal",
+    TELEGRAM_BOT_TOKEN:"token",GH_DISPATCH_TOKEN:"demo"});
+  const messages=[], jobs=[];
+  fetch.mock.mockImplementation(async (url,opts)=>{
+    const data=JSON.parse(opts.body);
+    if(url.includes('api.github.com')){
+      jobs.push(data);
+      return new Response(null,{status:204});
+    }
+    if(url.endsWith('/sendMessage')) messages.push(data);
+    return Response.json({ok:true,result:{message_id:messages.length}});
+  });
+  env.sql.exec(`INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at,title,views,url)
+    VALUES ('default','tiktok','1234567890123456789','2025-01-01','Post',1201,'https://example.org/photo/1'),
+    ('default','tiktok','42','2025-02-01','Second',19,''),
+    ('other','tiktok','55','2025-02-01','Private',22,'')`);
+  const chat={type:"private",id:123}, from={id:123};
+  const api=(body,secret="internal")=>app.fetch(new Request("https://example.org/api/tiktok/screen",{
+    method:"POST",headers:{"X-Worker-Secret":secret},body:JSON.stringify(body)}),env,{});
+  const hook=update=>app.fetch(new Request("https://example.org/telegram/webhook",{
+    method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"demo"},body:JSON.stringify(update)}),env,{});
+  const press=data=>hook({callback_query:{id:"cb",data,message:{chat},from}});
+  const upload=(id,extra={})=>hook({message:{chat,from,reply_to_message:{message_id:id,from:{is_bot:true}},
+    photo:[{file_id:"privateRef"}],...extra}});
+  const count=()=>env.sql.prepare("SELECT COUNT(*) AS n FROM tt_screen_history").get().n;
+  const metrics={updated:'2025-03-01',views_display:['1,200','1.2K'],kind:'carousel',avg_photos:2.4,photos:4,
+    likes:45,comments:2,shares:3,saves:30,followers:6};
+  await hook({message:{chat,from,text:"/ttstats"}});
+  const rows=messages[0].reply_markup.inline_keyboard;
+  assert.equal(rows.length,2);
+  await press(rows[1][0].callback_data);
+  assert.match(messages.at(-1).text,/1234567890123456789/);
+  return {env,api,press,upload,count,metrics,messages,jobs};
+}
+
+test('owner reply, one-shot OCR, review before save, no snapshot overwrites or API pollution',async t=>{
+  const {env,api,press,upload,count,metrics,messages,jobs}=await reviewFixture(t);
+  await upload(999);
+  await upload(2,{from:{id:99}});
+  assert.equal(jobs.length,0);
+  await Promise.all([upload(2),upload(2)]);
+  assert.equal(jobs.length,1);
+  assert.deepEqual(Object.keys(jobs[0].inputs),['request_id']);
+  const req=jobs[0].inputs;
+  assert.equal((await api({...req,op:'claim'},'wrong')).status,403);
+  assert.equal((await (await api({...req,op:'claim'})).json()).file_id,'privateRef');
+  assert.equal((await api({...req,op:'claim'})).status,409);
+  await api({...req,op:'result',metrics});
+  assert.equal(count(),0);
+  const accept=messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.ok(accept.length<=64);
+  await Promise.all([press(accept),press(accept)]);
+  assert.equal(count(),1);
+  assert.equal(env.sql.prepare("SELECT views FROM analytics_videos WHERE title='Post'").get().views,1201);
+  assert.equal((await internalGet(env,"backup/export?table=tt_screen_requests")).status,400);
+  assert.equal((await (await internalGet(env,"backup/export?table=tt_screen_history")).json()).total_rows,1);
+  env.WORKER_API_SECRET="internal";
+  await press("tts:pick1234567890123456789");
+  await upload(messages.length);
+  await api({...jobs[1].inputs,op:'claim'});
+  await api({...jobs[1].inputs,op:'result',metrics:{...metrics,saves:456}});
+  await press(messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(count(),1);
+  assert.equal(JSON.parse(env.sql.prepare('SELECT payload FROM tt_screen_history').get().payload).saves,30);
+});
+
+test('expired, cancelled, wrong-format and stale measurements never enter history',async t=>{
+  const {env,api,press,upload,count,metrics,messages,jobs}=await reviewFixture(t);
+  await upload(2);
+  const req=jobs[0].inputs;
+  env.sql.exec('UPDATE tt_screen_requests SET expires=1');
+  assert.equal((await api({...req,op:'claim'})).status,409);
+  for(const changes of [{kind:'video',avg_seconds:6,completion_pct:14},{updated:'2001-01-01'},{photos:1},{}]){
+    await press("tts:pick1234567890123456789");
+    await upload(messages.length);
+    const job=jobs.at(-1).inputs;
+    await api({...job,op:'claim'});
+    const data=await (await api({...job,op:'result',metrics:{...metrics,...changes}})).json();
+    assert.equal(data.review,Object.keys(changes).length===0);
+    await press("tts:no"+job.request_id);
+    await press("tts:yes"+job.request_id);
+    assert.equal(count(),0);
   }
 });

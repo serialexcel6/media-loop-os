@@ -1,4 +1,4 @@
--- MediaLoop OS operational D1 schema (12 tables, 100% brand-agnostic, Stage 5.7)
+-- MediaLoop OS operational D1 schema (13 exported tables plus transient state, 100% brand-agnostic, Stage 5.7)
 
 CREATE TABLE IF NOT EXISTS brands (
   slug TEXT PRIMARY KEY,
@@ -185,3 +185,17 @@ CREATE TABLE IF NOT EXISTS webhook_dedup (
 CREATE INDEX IF NOT EXISTS idx_calendar_slots_brand_sched ON calendar_slots(brand_slug, scheduled_utc);
 CREATE INDEX IF NOT EXISTS idx_analytics_videos_brand_plat ON analytics_videos(brand_slug, platform);
 CREATE INDEX IF NOT EXISTS idx_jobs_brand_status ON jobs(brand_slug, status);
+
+-- Ephemeral Telegram references are excluded from backups.
+CREATE TABLE IF NOT EXISTS tt_screen_requests (
+  id TEXT PRIMARY KEY, brand TEXT NOT NULL, post TEXT NOT NULL,
+  prompt INTEGER UNIQUE NOT NULL, expires INTEGER NOT NULL,
+  state TEXT NOT NULL, file_ref TEXT, preview TEXT,
+  UNIQUE(brand,post)
+);
+
+CREATE TABLE IF NOT EXISTS tt_screen_history (
+  brand TEXT NOT NULL, post TEXT NOT NULL, day TEXT NOT NULL,
+  payload TEXT NOT NULL, saved_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY(brand,post,day)
+);

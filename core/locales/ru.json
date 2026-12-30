@@ -122,7 +122,7 @@
   "aud_brief_gender": "{f:.0f}% Ж / {m:.0f}% М",
   "aud_brief_peak": "⏰ Пик: {hours}",
   "an_yt_403": "⚠️ YouTube API 403 (нужен scope youtube.readonly).",
-  "an_spike_title": "🚨 Всплеск просмотров в TikTok ({brand})!\n\n{lines}\n\nПри желании закинь свежую выгрузку из TikTok Studio (.zip / .csv) в 06-ANALYTICS/inbox/ и нажми /sync_analytics.",
+  "an_spike_title": "🚨 Всплеск просмотров в TikTok ({brand})!\n\n{lines}\n\nПри желании закинь свежую выгрузку из TikTok Studio (.zip / .csv) в 06-ANALYTICS/inbox/ и нажми /sync_analytics.\nДля нового замера открой /ttstats.",
   "an_updated_title": "✅ Аналитика обновлена ({brand})",
   "an_videos_views": "• {cnt} видео • {views} просм.",
   "an_subs": "• Подписчики: {subs}",

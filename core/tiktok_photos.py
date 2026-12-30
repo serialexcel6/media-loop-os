@@ -1,6 +1,7 @@
 """One-shot TikTok photo draft. Public URLs are temporary and never logged."""
 import base64
 import json
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -49,7 +50,7 @@ def submit(token, urls, title, caption):
           headers={"Authorization":"Bearer "+token,"Content-Type":"application/json; charset=UTF-8"})
     try:
         with urllib.request.build_opener(NoRedirect).open(req,timeout=30) as resp:
-            result = json.load(resp)
+            result = json.loads(resp.read(65536))
     except urllib.error.HTTPError as exc:
         if exc.code in (400,401,403,422,429):
             return "FAILED",""
@@ -83,11 +84,13 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
         token,_ = _worker_get_tiktok_token(brand)
         if not token or not drive_token:
             return "FAILED",""
-        urls = []
+        urls, digests = [], []
         with tempfile.TemporaryDirectory() as tmp:
             for i,fid in enumerate(ids):
                 path = download(drive_token,fid,Path(tmp)/f"{i}.png")
-                url = stage("slide",lease=claim["lease"],jpeg=jpeg(path))["url"]
+                encoded = jpeg(path)
+                digests.append(hashlib.sha256(base64.b64decode(encoded, validate=True)).digest())
+                url = stage("slide", lease=claim["lease"], index=i, jpeg=encoded)["url"]
                 if not url.startswith(claim["origin"]+"/tt-slides/") or url in urls:
                     return "FAILED",""
                 urls.append(url)
@@ -96,8 +99,8 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
         # Retry only a missing copy once, before making any TikTok submission.
         # Use a single wait budget for the entire carousel.
         waited = False
-        for url in urls:
-            req = urllib.request.Request(url, method="HEAD")
+        for url, digest in zip(urls, digests):
+            req = urllib.request.Request(url, method="GET")
             try:
                 response = opener.open(req, timeout=8)
             except urllib.error.HTTPError as exc:
@@ -110,10 +113,14 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
             with response as resp:
                 if resp.status != 200 or resp.headers.get_content_type() != "image/jpeg":
                     return "FAILED",""
+                if hashlib.sha256(resp.read(4_000_001)).digest() != digest:
+                    return "FAILED",""
         caption = claim.get("caption") or script.get("tiktok_seo_caption") or script.get("caption") or ""
         if "#" not in caption:
             tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
             caption = (caption+"\n\n"+" ".join("#"+tag.lstrip("#") for tag in tags[:5])).strip()
+        if stage("seal", lease=claim["lease"]).get("sealed") is not True:
+            return "FAILED",""
     except Exception:
         return "FAILED",""
     try:
