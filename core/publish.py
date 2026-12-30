@@ -838,5 +838,41 @@ def main() -> int:
     return 1 if errors else 0
 
 
+
+def pilot():
+    import base64, tempfile
+    from core import tiktok_photos as photos
+    if sys.argv[1:] != ['--job-id','pilot676','--only','inbox_pilot']:
+        return 2
+    def api(**body):
+        return _worker_request('POST','/api/tiktok/photos',body)
+    with tempfile.TemporaryDirectory() as tmp:
+        png=Path(tmp)/'test.png'
+        import zlib, struct
+        def chunk(tag, data):
+            return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
+        png.write_bytes(bytes.fromhex('89504e470d0a1a0a')+chunk(b'IHDR',struct.pack('>IIBBBBB',1080,1920,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(bytes(1920*3241)))+chunk(b'IEND',b''))
+        jpeg=photos.jpeg(png)
+        print('PNG conversion OK',flush=True)
+    url=api(op='probe',jpeg=jpeg)['url']
+    if not url.startswith(os.environ['WORKER_URL'].rstrip('/')+'/tt-slides/'):
+        return 3
+    with urllib.request.build_opener(photos.NoRedirect).open(url,timeout=10) as response:
+        if response.read(100000)!=base64.b64decode(jpeg):
+            return 4
+    print('Synthetic slide verified',flush=True)
+    args=api(op='pilot')
+    job=_worker_request('GET','/api/jobs/'+args['job'])
+    if job.get('brand_slug')!=args['brand'] or len(args['ids'])!=5:
+        return 5
+    status,_=photos.deliver(_worker_request,download_file,get_google_access_token(),args['brand'],args['job'],args['slot'],args['ids'],json.loads(job.get('script_json') or '{}'))
+    print('Draft result:',status if status in ('FAILED','SEND_TO_USER_INBOX','PROCESSING_DOWNLOAD','PROCESSING_UPLOAD') else 'UNKNOWN')
+    return 0 if status=='SEND_TO_USER_INBOX' else 6
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(pilot())
+    except Exception as exc:
+        print('Stopped:',type(exc).__name__)
+        sys.exit(7)

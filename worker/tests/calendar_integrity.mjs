@@ -1459,3 +1459,32 @@ test('reapplying the release schema preserves a full calendar, jobs and settings
   env.sql.exec(schema);
   assert.deepEqual(read(),before);
 });
+
+test('isolated pilot cannot schedule, replay or mutate a calendar slot',async t=>{
+ const {photoStage,photoEligible}=await import('../src/tiktok_photos.js');
+ const env=setup(t);
+ t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-30T13:00:00Z')});
+ Object.assign(env,{TT_SINGLE:'pilot',TT_PHOTO_INBOX:'enabled',WORKER_PUBLIC_URL:'https://example.org',TT_PHOTOS:{put:async()=>{}}});
+ addJob(env);
+ const ids=['a','b','c','d','e'],meta={tier:'t2_1',carousel_file_ids_9x16:ids};
+ assert.equal(photoEligible(env,meta),false);
+ env.sql.exec(`INSERT INTO settings(key,value) VALUES('tiktok_publish_mode','inbox');
+ INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id)
+ VALUES('s','default','2027-01-01T17:25:00.000Z','tiktok','carousel','ready','j')`);
+ env.sql.prepare('UPDATE jobs SET video_meta_json=?').run(JSON.stringify(meta));
+ const orig=slot(env,'s');
+ const post=(op,rest={})=>photoStage(env,{job_id:'j',slot_id:'s',brand:'default',ids,op,...rest});
+ assert.equal((await post('pilot')).status,409);
+ env.sql.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('tt_inbox_once_676',JSON.stringify({slot:'s',job:'j',mode:'photo_inbox',stage:'dispatched',dispatched_at:new Date().toISOString()}));
+ const jpeg='/9j/2Q==';
+ assert.equal((await post('probe',{jpeg})).status,200);
+ assert.equal((await post('pilot')).status,200);
+ assert.equal((await post('claim',{job_id:'x'})).status,409);
+ const {lease}=await (await post('claim')).json();
+ assert.ok(lease);
+ assert.equal((await post('claim')).status,409);
+ for(let index=0;index<5;index++) assert.equal((await post('slide',{lease,index,jpeg})).status,200);
+ assert.equal((await post('seal',{lease})).status,200);
+ assert.equal((await post('seal',{lease})).status,409);
+ assert.deepEqual(slot(env,'s'),orig);
+});

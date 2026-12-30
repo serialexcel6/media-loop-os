@@ -52,6 +52,13 @@ def submit(token, urls, title, caption):
         with urllib.request.build_opener(NoRedirect).open(req,timeout=30) as resp:
             result = json.loads(resp.read(65536))
     except urllib.error.HTTPError as exc:
+        print('TikTok HTTP', exc.code, flush=True)
+        try:
+            code=json.loads(exc.read(8192))['error']['code']
+            if code in ('url_ownership_unverified','scope_not_authorized','invalid_params','access_token_invalid','spam_risk_too_many_pending_share','rate_limit_exceeded'):
+                print('TikTok reason',code,flush=True)
+        except Exception:
+            pass
         if exc.code in (400,401,403,422,429):
             return "FAILED",""
         raise
@@ -124,6 +131,7 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
     except Exception:
         return "FAILED",""
     try:
+        print("All five slide digests verified and sealed",flush=True)
         return submit(token,urls,claim.get("title") or script.get("title"),caption)
     except Exception:
         return "UNKNOWN",""
