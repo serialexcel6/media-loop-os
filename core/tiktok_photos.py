@@ -21,13 +21,15 @@ def jpeg(path):
         header = f.read(24)
     if header[:8] != b"\x89PNG\r\n\x1a\n" or header[16:24] != bytes.fromhex("0000043800000780"):
         raise ValueError("Expected a 1080x1920 PNG slide")
-    tool = shutil.which("magick") or shutil.which("convert")
-    if tool:
-        cmd = [tool, "png:"+str(path), "-background", "white", "-alpha", "remove",
-               "-strip", "-quality", "94", "jpeg:-"]
-    else:
-        cmd = ["ffmpeg","-v","error","-i",str(path),"-frames:v","1","-q:v","2","-f","mjpeg","-"]
-    data = subprocess.run(cmd, capture_output=True, timeout=20, check=True).stdout
+    from PIL import Image
+    from io import BytesIO
+    buf=BytesIO()
+    with Image.open(path,formats=['PNG']) as im:
+        rgba=im.convert('RGBA')
+        bg=Image.new('RGB',rgba.size,'white')
+        bg.paste(rgba,mask=rgba.getchannel('A'))
+        bg.save(buf,format='JPEG',quality=94)
+    data=buf.getvalue()
     if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data)>4_000_000:
         raise ValueError("Invalid JPEG")
     return base64.b64encode(data).decode("ascii")
