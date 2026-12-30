@@ -1532,3 +1532,75 @@ test('manual carousel checklist uses actual count and keeps owner confirmation',
   await action(env,'cal_done','slides');
   assert.equal(JSON.parse(slot(env,'slides').publish_receipt_json).confirmed_by,'owner');
 });
+
+test('readiness checks legacy slide counts by brand without dispatching',async t=>{
+  const {readiness}=await import('../src/calendar.js');
+  const env=setup(t);
+  addJob(env);
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES('threads_publish_mode','auto');
+    UPDATE jobs SET video_meta_json='{"tier":"t2","slide_count":7,"carousel_file_ids":["a","b"]}';
+    INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc,status,job_id) VALUES
+      ('bad','default','instagram','carousel','${later}','ready','j'),
+      ('other','other','instagram','carousel','${later}','ready','j'),
+      ('text','default','threads','text','${later}','empty','')`);
+  const check=await readiness(env,'default','uk');
+  assert.deepEqual(check.alerts.map(x=>x.id),['bad']);
+  assert.match(check.lines.join(' '),/🔵 1/);
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',TT_PHOTO_INBOX:'enabled',WORKER_PUBLIC_URL:'https://media.example.org',TT_PHOTOS:{}});
+  env.sql.exec(`UPDATE jobs SET video_meta_json='{"tier":"t2","slide_count":7,"carousel_file_ids":["a","b","c","d","e","f","g"]}'`);
+  assert.equal((await readiness(env,'default','uk')).alerts.length,0);
+  assert.equal(fetch.mock.calls.length,0);
+  await action(env,'cal_check','0');
+  assert.ok(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body).text.includes('IG'));
+});
+
+test('overdue and snoozed Inbox tasks prompt once without replay, inactive brands stay untouched', async t=>{
+  const env=setup(t);
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  env.GH_DISPATCH_TOKEN='mock';
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id) VALUES
+      ('late','default','2026-10-01T08:00:00.000Z','tiktok','video','ready','j'),
+      ('sleep','default','2026-10-01T10:00:00.000Z','tiktok','photo','dispatched','j'),
+      ('foreign','other','2026-10-01T10:00:00.000Z','tiktok','video','ready','other')`);
+  await Promise.all([runCalendarReminders(env),runCalendarReminders(env)]);
+  await runCalendarReminders(env);
+  assert.equal(fetch.mock.calls.length,2);
+  assert.ok(fetch.mock.calls.every(call=>call.arguments[0].endsWith('/sendMessage')));
+  assert.equal(slot(env,'foreign').reminder_sent,0);
+  assert.equal(slot(env,'late').status,'ready');
+  assert.equal(slot(env,'sleep').status,'dispatched');
+});
+
+test('briefing counts unassigned reserve, manual and API receipts and hides raw timing JSON',async t=>{
+  const env=setup(t);
+  const {buildMorningPage}=await import('../src/reports.js');
+  addJob(env);
+  env.sql.exec(`UPDATE jobs SET status='vaulted',video_meta_json='{"drive_url":"link"}';
+    INSERT INTO jobs(job_id,brand_slug,status,topic,video_meta_json) VALUES
+      ('free','default','vaulted','test','{"drive_url":"link"}'),
+      ('broken','default','vaulted','test','{"drive_url":"link","broken_link":true}');
+    INSERT INTO settings(key,value) VALUES ('adaptive_timing_note_default','{"mode":"preview","comparisons":[{"label":"IG","hours":[{"hour":"19","n":6,"median":100},{"hour":"18","n":5,"median":80}]}]}')`);
+  add(env,'a','published');add(env,'b','published');
+  env.sql.exec(`UPDATE calendar_slots SET publish_receipt_json='{"confirmed_by":"owner"}' WHERE slot_id='a';
+    UPDATE calendar_slots SET external_id='1' WHERE slot_id='b'`);
+  const report=await buildMorningPage(env,{});
+  assert.match(report,/Reserve 1\/5/);
+  assert.match(report,/API 1 · manual 1/);
+  assert.match(report,/19:00 .*n=6/);
+  assert.doesNotMatch(report,/comparisons|preview"/);
+});
+
+test('screen conversion prefers exact views and spike reminder stops after fresh stats',async t=>{
+  const {perThousand,recentSpike}=await import('../src/tiktok_stats.js');
+  assert.equal(perThousand({followers:196,views_display:['35K','35.3K']}),'≈5.55');
+  assert.equal(perThousand({followers:7,views_display:['2,571','2.6K']}),'2.72');
+  assert.equal(perThousand({followers:7,views_display:['0','0']}),'');
+  const env=setup(t);
+  env.sql.exec(`INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at,spike_alerted_at)
+    VALUES ('default','tiktok','123',datetime('now','-20 days'),datetime('now'))`);
+  assert.equal((await recentSpike(env,'default')).video_id,'123');
+  env.sql.exec("INSERT INTO tt_screen_history(brand,post,day,payload) VALUES ('default','123',date('now'),'{}')");
+  assert.ok(!await recentSpike(env,'default'));
+});

@@ -1,4 +1,4 @@
-import { FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, slotReceipt, statusIcon } from "./calendar.js";
+import { readiness, FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, slotReceipt, statusIcon } from "./calendar.js";
 /**
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
  */
@@ -189,7 +189,14 @@ export async function buildMorningPage(env, trendScout = null) {
   const uiLang = await getUiLang(env);
   const activeBrand = await getActiveBrand(env);
   const readyRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
+    `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'vaulted' AND brand_slug=?
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots c WHERE c.job_id=jobs.job_id AND c.status!='skipped')
+       AND CASE WHEN json_valid(video_meta_json) THEN
+         NOT coalesce(json_extract(video_meta_json,'$.media_missing'),0)
+         AND NOT coalesce(json_extract(video_meta_json,'$.broken_link'),0)
+         AND coalesce(nullif(json_extract(video_meta_json,'$.drive_file_id'),''),
+           nullif(json_extract(video_meta_json,'$.drive_url'),''),nullif(json_extract(video_meta_json,'$.drive_url_9x16'),''),
+           nullif(json_extract(video_meta_json,'$.carousel_folder_id'),'')) IS NOT NULL ELSE 0 END`
   ).bind(activeBrand).first();
   const ideaRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
@@ -197,10 +204,16 @@ export async function buildMorningPage(env, trendScout = null) {
 
   // A job can have many posts. Never substitute job counts for missing calendar data.
   const pubSlots24hRow = await env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM calendar_slots WHERE status = 'published' AND brand_slug = ?
+    `SELECT COUNT(*) AS cnt,
+       COUNT(*) FILTER (WHERE CASE WHEN json_valid(publish_receipt_json) THEN json_extract(publish_receipt_json,'$.confirmed_by')='owner' END) AS owner,
+       COUNT(*) FILTER (WHERE external_id!='' AND CASE WHEN json_valid(publish_receipt_json)
+         THEN coalesce(json_extract(publish_receipt_json,'$.confirmed_by'),'')!='owner' ELSE 0 END) AS api
+       FROM calendar_slots WHERE status = 'published' AND brand_slug = ?
        AND datetime(COALESCE(CASE WHEN json_valid(publish_receipt_json) THEN
          CASE WHEN json_extract(publish_receipt_json,'$.confirmed_status') = 'published'
-              THEN json_extract(publish_receipt_json,'$.recorded_at') END END, updated_at))
+              THEN json_extract(publish_receipt_json,'$.recorded_at')
+              WHEN json_extract(publish_receipt_json,'$.confirmed_by')='owner' THEN json_extract(publish_receipt_json,'$.confirmed_at')
+              ELSE json_extract(publish_receipt_json,'$.published_at') END END, updated_at))
            BETWEEN datetime('now','-24 hours') AND datetime('now')`
   ).bind(activeBrand).first().catch(() => null);
   const pub24h = pubSlots24hRow?.cnt ?? "—";
@@ -244,7 +257,7 @@ export async function buildMorningPage(env, trendScout = null) {
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
         const f = s.source === "yt_l1_crosspost" ? t(uiLang, "rep_mp_youtube_link")
           : FORMAT_LABELS[s.format] || s.format;
-        const st = s.waitingForText ? "🔵" : statusIcon(s.status, slotReceipt(s));
+        const st = s.waitingForText ? "🔵" : s.status==="published" && slotReceipt(s).confirmed_by==="owner" ? "✅✋" : statusIcon(s.status, slotReceipt(s));
         const tPart = s.waitingForText ? " — " + t(uiLang, "cal_auto_text")
           : s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}`
           : s.status === "draft" ? " — " + t(uiLang, "cal_draft_lbl") : t(uiLang, "rep_mp_empty_slot");
@@ -272,13 +285,28 @@ export async function buildMorningPage(env, trendScout = null) {
       lines.push(t(uiLang, "rep_mp_closed"));
     }
     if (trendScout) {
+      const health=await readiness(env,activeBrand,uiLang).catch(()=>null);
+      if (health?.alerts?.length) {
+        lines.push("🔎 "+t(uiLang,"cal_issue")+" · "+health.alerts.length);
+        for (const alert of health.alerts.slice(0,2)) lines.push(escapeHtml(alert.label+" — "+alert.reason));
+      }
       const atRow = await env.DB.prepare(
         `SELECT value, updated_at FROM settings WHERE key = ?`
       ).bind(`adaptive_timing_note_${activeBrand}`).first().catch(() => null);
       if (atRow?.value && atRow?.updated_at) {
         const ageMs = Date.now() - Date.parse(String(atRow.updated_at).replace(" ", "T") + "Z");
         if (!Number.isNaN(ageMs) && ageMs < 36 * 3600_000) {
-          lines.push(t(uiLang, "rep_mp_autotime", { val: escapeHtml(String(atRow.value)) }));
+          let note;
+          try { note=JSON.parse(atRow.value); } catch {}
+          if (Array.isArray(note?.comparisons)) {
+            const brief=note.comparisons.slice(0,3).map(c=> {
+              if (!Array.isArray(c?.hours) || c.hours.length<2) return "";
+              const hours=c.hours.slice(0,2);
+              if (!hours.every(h=>/^(?:[01]\d|2[0-3])$/.test(h?.hour) && h.n>=5 && Number.isFinite(h.median))) return "";
+              return String(c.label).slice(0,45)+" · "+hours.map(h=>h.hour+":00 ("+fmtNum(uiLang,h.median)+", n="+h.n+")").join(" / ");
+            }).filter(Boolean);
+            if (brief.length) lines.push(t(uiLang,"rep_mp_autotime",{val:escapeHtml(brief.join("\n"))}),t(uiLang,"cal_at_safe"));
+          }
         }
       }
     }
@@ -289,9 +317,14 @@ export async function buildMorningPage(env, trendScout = null) {
     "",
     t(uiLang, "rep_mp_pulse_hdr"),
     analyticsLine,
-    t(uiLang, "rep_mp_vault", { ready: readyRow?.cnt || 0, ideas: ideaRow?.cnt || 0 }),
+    t(uiLang, "cal_reserve", { n: readyRow?.cnt ?? "—", ideas: ideaRow?.cnt ?? "—" }),
     t(uiLang, "rep_mp_24h", { pub: pub24h })
   );
+
+  if (pub24h>0 && Number.isInteger(pubSlots24hRow.api)) {
+    const {api,owner}=pubSlots24hRow;
+    lines.push(t(uiLang,"cal_breakdown",{api,owner,unknown:pub24h-api-owner}));
+  }
 
   // Block 3: Morning Trend Scout (only when scout ran)
   const scoutSummary = String(trendScout?.trend_summary || trendScout?.trend_summary_ru || "").trim();
@@ -699,9 +732,9 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
   for (const tc of tokenChecks) {
     const expMs = Date.parse(tc.exp);
     if (!Number.isFinite(expMs)) continue;
-    const daysLeft = Math.round((expMs - Date.now()) / 86400000);
+    const daysLeft = Math.ceil((expMs - Date.now()) / 86400000);
     if (daysLeft <= 7) {
-      if (await markOnce(tc.key)) {
+      if (await markOnce(tc.key+"_"+brand)) {
         alerts.push(
           daysLeft <= 0
             ? t(uiLang, "rep_alert_tok_exp", { name: tc.name })
