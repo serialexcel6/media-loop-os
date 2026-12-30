@@ -109,7 +109,7 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
         # Use a single wait budget for the entire carousel.
         waited = False
         for url, digest in zip(urls, digests):
-            req = urllib.request.Request(url, method="GET")
+            req = urllib.request.Request(url, method="GET", headers={"User-Agent":"MediaLoopOS/2.4","Accept":"image/jpeg"})
             try:
                 response = opener.open(req, timeout=8)
             except urllib.error.HTTPError as exc:

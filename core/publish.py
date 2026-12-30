@@ -859,7 +859,7 @@ def pilot():
         return 3
     for attempt in range(2):
         try:
-            with urllib.request.build_opener(photos.NoRedirect).open(url,timeout=10) as response:
+            with urllib.request.build_opener(photos.NoRedirect).open(urllib.request.Request(url,headers={'User-Agent':'MediaLoopOS/2.4','Accept':'image/jpeg'}),timeout=10) as response:
                 if response.read(100000)!=base64.b64decode(jpeg):
                     return 4
             break
