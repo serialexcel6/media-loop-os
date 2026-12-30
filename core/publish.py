@@ -857,9 +857,18 @@ def pilot():
     url=api(op='probe',jpeg=jpeg)['url']
     if not url.startswith(os.environ['WORKER_URL'].rstrip('/')+'/tt-slides/'):
         return 3
-    with urllib.request.build_opener(photos.NoRedirect).open(url,timeout=10) as response:
-        if response.read(100000)!=base64.b64decode(jpeg):
-            return 4
+    for attempt in range(2):
+        try:
+            with urllib.request.build_opener(photos.NoRedirect).open(url,timeout=10) as response:
+                if response.read(100000)!=base64.b64decode(jpeg):
+                    return 4
+            break
+        except urllib.error.HTTPError as error:
+            print('Synthetic GET status',error.code,flush=True)
+            if attempt or error.code!=404:
+                raise
+            import time
+            time.sleep(65)
     print('Synthetic slide verified',flush=True)
     args=api(op='pilot')
     job=_worker_request('GET','/api/jobs/'+args['job'])
