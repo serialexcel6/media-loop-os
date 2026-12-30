@@ -108,11 +108,32 @@ export async function statsAction(env, key) {
   return send(env,msg(saved.meta.changes?"saved":"unchanged"));
 }
 
+export function perThousand(d) {
+  const labels=d.views_display || [];
+  const exact=labels.find(x=>/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(x));
+  const rounded=labels.filter(x=>/^\d+(?:\.\d)?K$/.test(x)).sort((a,b)=>Number(b.includes("."))-Number(a.includes(".")))[0];
+  const views=exact ? Number(exact.replaceAll(",","")) : parseFloat(rounded)*1000;
+  if (!(views>0) || !Number.isSafeInteger(d.followers) || d.followers<0) return "";
+  return (exact?"":"≈")+(1000*d.followers/views).toFixed(2);
+}
+
+export async function recentSpike(env,brand) {
+  return env.DB.prepare(`SELECT v.video_id FROM analytics_videos v
+    WHERE v.brand_slug=? AND v.platform='tiktok' AND datetime(v.published_at) IS NOT NULL
+    AND v.video_id NOT GLOB '*[^0-9]*' AND length(v.video_id) BETWEEN 1 AND 25
+    AND datetime(v.spike_alerted_at) BETWEEN datetime('now','-48 hours') AND datetime('now')
+    AND NOT EXISTS (SELECT 1 FROM tt_screen_history h WHERE h.brand=v.brand_slug AND h.post=v.video_id
+      AND h.day>=date(v.spike_alerted_at))
+    AND NOT EXISTS (SELECT 1 FROM tt_screen_requests r WHERE r.brand=v.brand_slug AND r.post=v.video_id AND r.expires>?)
+    ORDER BY datetime(v.spike_alerted_at) DESC LIMIT 1`).bind(brand,Date.now()).first();
+}
+
 function summary(lang,d) {
+  const rate=perThousand(d);
   const icon=d.kind==="video"?"🎬 ":"🖼 ";
   const metric=d.kind==="video"?d.avg_seconds+" s · "+d.completion_pct+"%":d.avg_photos+" / "+d.photos;
   return d.updated+" · "+d.views_display.join(" · ")+" 👁\n"+icon+t(lang,"tts_"+d.kind)+" "+metric+
-    "\n❤️ "+d.likes+"   💬 "+d.comments+"   ↗ "+d.shares+"   🔖 "+d.saves+"   👤 +"+d.followers;
+    "\n❤️ "+d.likes+"   💬 "+d.comments+"   ↗ "+d.shares+"   🔖 "+d.saves+"   👤 +"+d.followers+(rate?"\n"+rate+" "+t(lang,"tts_rate"):"");
 }
 
 export async function statsImage(env,m) {

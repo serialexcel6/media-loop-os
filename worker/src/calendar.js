@@ -2140,6 +2140,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     if (gap) kb.push([{ text: t(lang, "cal_btn_fill_next"), callback_data: slotAction("cal_open", gap.slot_id, `${tab}~${page}`) }]);
   }
 
+  kb.push([{text:t(lang,"cal_check"),callback_data:"cal_check:0"}]);
   // Navigation bar
   kb.push([
     { text: tab === "today" ? `• ${t(lang, "cal_nav_today")} •` : t(lang, "cal_nav_today"), callback_data: "cal_view:today" },
@@ -2394,11 +2395,84 @@ export async function flagLateDeliveries(env, lang) {
   return buttons.length;
 }
 
+// Read only. A valid reference is not proof that the remote file can be downloaded.
+export async function readiness(env,brand,lang) {
+  const now=Date.now();
+  const rows=await env.DB.prepare(
+    `SELECT c.*, j.job_state, j.video_meta_json AS metadata, ${AUTO_TEXT_SQL} AS auto_text
+     FROM calendar_slots c LEFT JOIN (SELECT job_id,brand_slug,status AS job_state,video_meta_json FROM jobs) j ON c.job_id=j.job_id AND c.brand_slug=j.brand_slug
+     WHERE c.brand_slug=? AND c.status NOT IN ('published','skipped')
+       AND (c.scheduled_utc BETWEEN ? AND ? OR (c.status IN ('ready','dispatched') AND c.scheduled_utc BETWEEN ? AND ?))
+     ORDER BY c.scheduled_utc LIMIT 200`
+  ).bind(brand,new Date(now).toISOString(),new Date(now+7*86400000).toISOString(),new Date(now-2*86400000).toISOString(),new Date(now).toISOString()).all();
+  const by=new Map(), alerts=[];
+  for (const row of rows.results) {
+    const date=new Date(row.scheduled_utc), future=date.getTime()>=now;
+    const name=PLATFORMS[row.platform]?.short || row.platform;
+    let issue="";
+    let m={};
+    try {m=JSON.parse(row.metadata || "{}") || {};} catch {issue="cal_missing";}
+    if (row.status==="dispatched") issue=deliveryLabel(slotReceipt(row));
+    else if(!future) issue="cal_overdue";
+    else if (row.job_id && (!row.job_state || ["deleted","archived"].includes(row.job_state))) issue="cal_missing_job";
+    else if (m.media_missing || m.broken_link) issue="cal_missing";
+    else if (row.status==="ready") {
+      if (row.format==="carousel") {
+        if (row.platform==="instagram" && !(igSlidesEligible(env,m) && env.GH_DISPATCH_TOKEN) && !completePublicSlides(m)) issue="cal_bad_slides";
+        if (row.platform==="tiktok" && !m.tiktok_photo_inbox_confirmed && !photoEligible(env,m)) issue="cal_mode_manual";
+      } else if (row.platform==="tiktok" && row.format==="photo" && !m.file_id_9x16) issue="cal_legacy";
+      else if (["video","reels","shorts","long","photo","image"].includes(row.format) &&
+        !(row.drive_url || m.drive_url || m.drive_file_id || m.drive_url_9x16 || m.file_id_9x16 || m.public_url_4x5)) issue="cal_missing";
+    }
+    if (future) {
+      const bucket=by.get(name)||{total:0,ready:0,auto:0,gaps:0};
+      bucket.total++;
+      if (row.auto_text) bucket.auto++;
+      else if (["empty","draft"].includes(row.status)) bucket.gaps++;
+      else if (row.status==="ready" && !issue) bucket.ready++;
+      by.set(name,bucket);
+    }
+    if (issue) alerts.push({future,id:row.slot_id,label:name+" · "+formatKyivLabel(row.scheduled_utc),reason:t(lang,issue)});
+  }
+  alerts.sort((a,b)=>Number(b.future)-Number(a.future));
+  const lines=[t(lang,"cal_coverage")];
+  for(const [name,b] of by) lines.push(name+"   "+b.ready+"/"+b.total+
+    (b.auto?" · 🔵 "+b.auto:"")+(b.gaps?" · 🔴 "+b.gaps:""));
+  lines.push("🔵 "+t(lang,"cal_auto_wait")+"   🔴 "+t(lang,"cal_need"),"",
+    alerts.length?t(lang,"cal_issue")+" · "+alerts.length:t(lang,"cal_no_checks"));
+  for(const a of alerts.slice(0,6)) lines.push(a.label+" — "+a.reason);
+  return {lines,alerts};
+}
+
+// Snoozed Inbox deliveries are reminders only. Do not repeat a platform request.
+async function reviewDue(env,brand,lang,now) {
+  const overdue=new Date(now-30*60000).toISOString();
+  const due=await env.DB.prepare(
+    `SELECT slot_id,platform,format,scheduled_utc,status,job_id FROM calendar_slots
+     WHERE brand_slug=? AND reminder_sent=0 AND ((status='ready' AND scheduled_utc<?)
+      OR (status='dispatched' AND scheduled_utc<=?)) ORDER BY scheduled_utc LIMIT 5`
+  ).bind(brand,overdue,new Date(now).toISOString()).all();
+  for (const r of due.results) {
+    const args=[brand,r.slot_id,r.status,r.scheduled_utc,r.job_id];
+    const where="brand_slug=? AND slot_id=? AND status=? AND scheduled_utc=? AND job_id=?";
+    const claim=await env.DB.prepare("UPDATE calendar_slots SET reminder_sent=1 WHERE "+where+" AND reminder_sent=0").bind(...args).run();
+    if(!claim.meta?.changes) continue;
+    const label=formatSlotTag(r.platform,r.format)+" · "+formatKyivLabel(r.scheduled_utc);
+    const res=await tgApi(env.TELEGRAM_BOT_TOKEN,"sendMessage",{chat_id:env.TELEGRAM_CHAT_ID,
+      text:label+"\n"+t(lang,r.status==="ready"?"cal_overdue":"cal_due_review"),
+      reply_markup:{inline_keyboard:[[{text:label,callback_data:"cal_open:"+r.slot_id}]]}
+    }).catch(()=>null);
+    if(!res?.ok) await env.DB.prepare("UPDATE calendar_slots SET reminder_sent=0 WHERE "+where+" AND reminder_sent=1").bind(...args).run();
+  }
+}
+
 export async function runCalendarReminders(env) {
   const lang = await getUiLang(env);
   await ensureCalendarTables(env);
   await flagLateDeliveries(env, lang).catch(() => console.warn("[calendar] late delivery check failed"));
   const nowMs = Date.now();
+  const activeBrand = await getActiveBrand(env);
+  await reviewDue(env,activeBrand,lang,nowMs);
 
   const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
   const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
@@ -2420,9 +2494,9 @@ export async function runCalendarReminders(env) {
   const autoFillTo = new Date(nowMs + 15 * 60_000).toISOString();
   const emptyTextRows = await env.DB.prepare(
     `SELECT * FROM calendar_slots
-     WHERE status = 'empty' AND scheduled_utc >= ? AND scheduled_utc <= ? AND ${AUTO_TEXT_SQL}
+     WHERE brand_slug = ? AND status = 'empty' AND scheduled_utc >= ? AND scheduled_utc <= ? AND ${AUTO_TEXT_SQL}
      ORDER BY scheduled_utc ASC LIMIT 3`
-  ).bind(autoFillFrom, autoFillTo).all().catch(() => ({ results: [] }));
+  ).bind(activeBrand,autoFillFrom, autoFillTo).all().catch(() => ({ results: [] }));
 
   for (const es of emptyTextRows?.results || []) {
     // Let an in-flight evening feed post finish, leaving the last five minutes
@@ -2444,8 +2518,8 @@ export async function runCalendarReminders(env) {
       }
     }
     const claimGen = await env.DB.prepare(
-      `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty'`
-    ).bind(es.slot_id).run().catch(() => null);
+      `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty' AND scheduled_utc=? AND brand_slug=?`
+    ).bind(es.slot_id,es.scheduled_utc,activeBrand).run().catch(() => null);
     if (!(claimGen?.meta?.changes > 0)) continue;
     try {
       const gen = await generateSlotContent(env, es.brand_slug, es, null);
@@ -2468,27 +2542,27 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots
            SET status = 'ready', title = ?, body_text = ?, extra_text = ?, reminder_sent = 0,
                publish_receipt_json = COALESCE(?, publish_receipt_json), updated_at = datetime('now')
-           WHERE slot_id = ? AND status = 'draft'`
+           WHERE slot_id = ? AND status = 'draft' AND body_text=? AND job_id=?`
         ).bind(gen.title || es.platform.toUpperCase(), gen.body_text, gen.extra_text || "",
-          gen.threadsSource ? JSON.stringify({ ...slotReceipt(es), threads_source: gen.threadsSource }) : null, es.slot_id).run();
+          gen.threadsSource ? JSON.stringify({ ...slotReceipt(es), threads_source: gen.threadsSource }) : null, es.slot_id,es.body_text,es.job_id).run();
       } else {
         await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft'`
-        ).bind(es.slot_id).run().catch(() => {});
+          `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft' AND body_text=? AND job_id=?`
+        ).bind(es.slot_id,es.body_text,es.job_id).run().catch(() => {});
       }
     } catch {
       await env.DB.prepare(
-        `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft'`
-      ).bind(es.slot_id).run().catch(() => {});
+        `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft' AND body_text=? AND job_id=?`
+      ).bind(es.slot_id,es.body_text,es.job_id).run().catch(() => {});
     }
   }
 
   const cutoff = new Date(nowMs + 5 * 60_000 + 30_000).toISOString();
   const rows = await env.DB.prepare(
     `SELECT * FROM calendar_slots
-     WHERE status = 'ready' AND reminder_sent = 0 AND scheduled_utc <= ?
+     WHERE status = 'ready' AND reminder_sent = 0 AND brand_slug = ? AND scheduled_utc BETWEEN ? AND ?
      ORDER BY scheduled_utc ASC LIMIT 10`
-  ).bind(cutoff).all();
+  ).bind(activeBrand,new Date(nowMs-30*60000).toISOString(),cutoff).all();
 
   for (const s of rows?.results || []) {
     let autoFailReason = "";
@@ -3137,8 +3211,8 @@ export async function runCalendarReminders(env) {
 
     if (sendRes?.ok && sendRes?.result?.message_id) {
       await env.DB.prepare(
-        `UPDATE calendar_slots SET reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ?`
-      ).bind(s.slot_id).run();
+        `UPDATE calendar_slots SET reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ? AND status='ready' AND scheduled_utc=? AND job_id=?`
+      ).bind(s.slot_id,s.scheduled_utc,s.job_id).run();
     }
   }
 }
@@ -3150,6 +3224,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   const msgId = cb?.message?.message_id || null;
   const brandSlug = await getActiveBrand(env);
   if (!["cal_autotime", "cal_view", "cal_open", "cal_fill_next", "cal_tpl_toggle"].includes(action)) await ensureCalendarTables(env);
+
+  if (action === "cal_check") {
+    await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
+    const check = await readiness(env,brandSlug,lang);
+    const buttons = check.alerts.slice(0,6).map(a=>[{text:a.label,callback_data:"cal_open:"+a.id}]);
+    buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
+      {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
+    buttons.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:week"}]);
+    await tgApi(token,msgId?"editMessageText":"sendMessage",{chat_id:chatId,...(msgId?{message_id:msgId}:{}),
+      text:check.lines.join("\n"),reply_markup:{inline_keyboard:buttons}});
+    return true;
+  }
 
   if (action === "cal_view") {
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_cal") });

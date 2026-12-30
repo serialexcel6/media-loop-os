@@ -1,4 +1,4 @@
-import { statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
+import { recentSpike, statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
   finalizeCalendarSlotResult,
@@ -107,7 +107,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.7.8";
+const OS_VERSION = "6.7.9";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -279,6 +279,18 @@ async function deliverMorningBriefing(env, opts = {}) {
   }
 
   const active = await getActiveBrand(env);
+  // Both the dedicated cron and the catch-up cron can fire at 07:00.
+  const lock="morning_delivery_"+active;
+  if (!opts.force) {
+    const claimed=await env.DB.prepare(
+      `INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+       WHERE settings.value!=excluded.value OR datetime(settings.updated_at)<datetime('now','-15 minutes')`
+    ).bind(lock,todayKyiv).run();
+    if (!claimed.meta?.changes) return {ok:true,skipped:true};
+    const sent=await env.DB.prepare("SELECT 1 FROM morning_pages WHERE digest_date=? LIMIT 1").bind(todayKyiv).first();
+    if(sent) return {ok:true,skipped:true};
+  }
   if (opts.runWeekly) {
     await runWeeklyAdaptiveTiming(env, active).catch(() => null);
     await runWeeklyPlaybookUpdate(env, active).catch(() => null);
@@ -320,6 +332,9 @@ async function deliverMorningBriefing(env, opts = {}) {
     ],
   };
 
+  const spike=await recentSpike(env,active).catch(()=>null);
+  replyMarkup.inline_keyboard.push([{text:t(lang,"cal_check"),callback_data:"cal_check:0"},
+    ...(spike?[{text:t(lang,"cal_spike"),callback_data:"tts:pick"+spike.video_id}]:[])]);
   let res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text: summary,
