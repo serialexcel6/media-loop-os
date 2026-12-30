@@ -804,6 +804,7 @@ export default {
   cal_btn_regen: "🔄 Перегенерувати",
   cal_btn_already_pub: "✅ Уже вийшло",
   cal_btn_pub_to: "🚀 Опублікувати в {plat}",
+  cal_existing_tt_draft: "📥 TikTok · {time} (Київ)\nКарусель уже у «Вхідних». Відкрий її в TikTok і опублікуй. Потім натисни «Опубліковано».",
   cal_btn_done: "✅ Опубліковано",
   cal_btn_snooze: "⏳ +1 год",
   cal_btn_regen_txt: "🔄 Перегенерувати текст",

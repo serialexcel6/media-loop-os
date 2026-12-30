@@ -1459,3 +1459,26 @@ test('reapplying the release schema preserves a full calendar, jobs and settings
   env.sql.exec(schema);
   assert.deepEqual(read(),before);
 });
+
+test('confirmed carousel only reminds once and cannot be uploaded again',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const {photoEligible}=await import('../src/tiktok_photos.js');
+  const env=setup(t);
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TT_PHOTO_INBOX:'enabled',
+    TIKTOK_VERIFIED_PHOTO_ORIGIN:'https://media.example.org',TT_PHOTOS:{}});
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  addJob(env);
+  const meta={tier:'t2_1',carousel_file_ids_9x16:['a','b'],tiktok_photo_inbox_confirmed:true};
+  assert.equal(photoEligible(env,meta),false);
+  env.sql.prepare('UPDATE jobs SET video_meta_json=? WHERE job_id=?').run(JSON.stringify(meta),'j');
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier)
+    VALUES('slides','default','2026-10-01T10:05:00.000Z','tiktok','carousel','ready','j','t2_1')`);
+  await Promise.all([runCalendarReminders(env),runCalendarReminders(env)]);
+  assert.equal(fetch.mock.calls.length,1);
+  const [url,opts]=fetch.mock.calls[0].arguments;
+  assert.match(String(url),/sendMessage/);
+  assert.match(opts.body,/cal_done:slides/);
+  assert.equal(slot(env,'slides').status,'ready');
+  assert.equal(slot(env,'slides').reminder_sent,1);
+});

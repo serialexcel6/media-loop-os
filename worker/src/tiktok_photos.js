@@ -16,7 +16,7 @@ export function photoEligible(env, meta) {
     Array.isArray(ids) && ids.length >= 2 && ids.length <= 35 &&
     (!meta.slide_count || meta.slide_count === ids.length) &&
     ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id)) &&
-    new Set(ids).size === ids.length && !meta.tiktok_publish_id);
+    new Set(ids).size === ids.length && !meta.tiktok_publish_id && !meta.tiktok_photo_inbox_confirmed);
 }
 
 export async function serveSlide(request, env) {

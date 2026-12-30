@@ -799,6 +799,7 @@ export default {
   cal_btn_regen: "🔄 Regenerate",
   cal_btn_already_pub: "✅ Already Published",
   cal_btn_pub_to: "🚀 Publish to {plat}",
+  cal_existing_tt_draft: "📥 TikTok · {time} (Kyiv)\nOpen the existing carousel in your TikTok Inbox. Tap Published here after posting it.",
   cal_btn_done: "✅ Published",
   cal_btn_snooze: "⏳ +1 hour",
   cal_btn_regen_txt: "🔄 Regenerate Text",
