@@ -48,7 +48,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         lines = (repo_root / "STATE.md").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(lines), 50)
-        self.assertTrue(any("v6.7.7" in line for line in lines))
+        self.assertTrue(any("v6.7.8" in line for line in lines))
 
     def test_v600_dual_png_and_organic_noir_blending(self):
         import tempfile
@@ -723,12 +723,16 @@ class CalendarDeliveryTests(unittest.TestCase):
             if path == "/api/jobs/j":
                 return {"job_id": "j", "brand_slug": "test", "status": "scheduled",
                         "script_json": json.dumps({"title": "A sufficiently long sample title", "caption": "Caption"}),
-                        "video_meta_json": json.dumps({"tier":"t2_1","carousel_file_ids_9x16":["a","b"]} if photos else {"tier":"t3","drive_file_id":"file"})}
+                        "video_meta_json": json.dumps(photos if isinstance(photos,dict) else {"tier":"t2_1","carousel_file_ids_9x16":["a","b"]} if photos else {"tier":"t3","drive_file_id":"file"})}
             if path.startswith("/api/settings/"):
                 name = path.split("/")[-1]
                 return {name: "inbox" if name == "tiktok_mode" else "auto"}
             if method == "POST":
                 events.append((path, payload))
+                if path == "/api/instagram/publish":
+                    return {"ok":True, "media_id":"ig1"}
+                if path == "/api/threads/publish":
+                    return {"ok":True, "post_id":"th1"}
                 if replay and "finalize-by-job" in path:
                     return {"ok": True, "status": "published", "external_id": "vid1", "ignored": True}
                 if fail_receipt and "finalize-by-job" in path:
@@ -765,7 +769,7 @@ class CalendarDeliveryTests(unittest.TestCase):
              patch.object(pub, "upload_video_to_tiktok_inbox", return_value={
                  "ok": True, "status": tt_status, "publish_id":"inbox123", "size_mb":1}), \
              patch.object(pub, "send_alert", side_effect=notify), \
-             patch("core.tiktok_photos.deliver", return_value=(tt_status,"")), \
+             patch("core.tiktok_photos.deliver", return_value=tt_status if isinstance(tt_status,tuple) else (tt_status,"")), \
              patch.object(pub, "send_tiktok_publish_kit", side_effect=lambda **kw: events.append(("kit",{}))), \
              patch.object(sys, "argv", ["core.publish", "--job-id", "j", "--only", platform, "--slot-id", "slot1"]), \
              patch("urllib.request.urlopen", side_effect=AssertionError("external network disabled")):
@@ -779,6 +783,27 @@ class CalendarDeliveryTests(unittest.TestCase):
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]["slot_id"], "slot1")
         return rows[0]
+
+    def test_single_image_inbox(self):
+        rc, events = self.run_publish("tiktok", photos={"tier":"t1","file_id_9x16":"master"})
+        self.assertEqual(rc,0)
+        self.assertEqual(self.receipt(events)["receipt"]["mode"],"inbox")
+        self.assertNotIn("kit",dict(events))
+
+    def test_instagram_staging_and_share(self):
+        from unittest.mock import patch
+        urls = ["https://example.org/%d.jpg" % n for n in range(7)]
+        meta = {"tier":"t2", "carousel_file_ids":list("abcdefg")}
+        with patch("core.publish.time.sleep"):
+            for mirror in (True,False):
+                rc, events = self.run_publish("instagram", photos=meta, tt_status=("STAGED",(urls,"Original",mirror)))
+                self.assertEqual(rc,0)
+                self.assertEqual(self.receipt(events)["external_id"],"ig1")
+                self.assertEqual([v["format"] for k,v in events if k=="/api/instagram/publish"],["carousel","stories"])
+                self.assertEqual([v["image_urls"] for k,v in events if k=="/api/threads/publish"],[urls] if mirror else [])
+            _, events = self.run_publish("instagram", photos=meta, tt_status="FAILED")
+            self.assertNotIn("/api/instagram/publish",dict(events))
+            self.assertEqual(self.receipt(events)["status"],"failed")
 
     def test_publish_receipt_before_notification(self):
         rc, events = self.run_publish(fail_notice=True)
@@ -961,6 +986,13 @@ class PhotoDraftTests(unittest.TestCase):
                 self.assertEqual(result.format,"JPEG")
                 self.assertEqual(result.size,(1080,1920))
                 self.assertEqual(result.getpixel((0,0)),(255,255,255))
+            with self.assertRaises(ValueError):
+                photos.jpeg(path,instagram=True)
+            Image.new("RGB",(1080,1350)).save(path)
+            with Image.open(io.BytesIO(photos.base64.b64decode(photos.jpeg(path,instagram=True)))) as result:
+                self.assertEqual(result.size,(1080,1350))
+            with self.assertRaises(ValueError):
+                photos.jpeg(path)
             Image.new("RGB",(1080,1080)).save(path)
             with self.assertRaises(ValueError):
                 photos.jpeg(path)

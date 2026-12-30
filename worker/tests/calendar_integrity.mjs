@@ -1482,3 +1482,53 @@ test('confirmed carousel only reminds once and cannot be uploaded again',async t
   assert.equal(slot(env,'slides').status,'ready');
   assert.equal(slot(env,'slides').reminder_sent,1);
 });
+
+for (const platform of ['instagram','tiktok']) {
+  test(platform+' photo staging only accepts the right ordered masters once', async t=>{
+    const {runCalendarReminders} = await import('../src/calendar.js');
+    const {photoStage,igSlidesEligible,photoEligible}=await import('../src/tiktok_photos.js');
+    const env=setup(t);
+    Object.assign(env,{GH_DISPATCH_TOKEN:'mock',TT_PHOTO_INBOX:'enabled',WORKER_PUBLIC_URL:'https://media.example.org', TT_PHOTOS:{put:async()=>{}}});
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+    addJob(env);
+    env.IG_CAROUSEL_THREADS_MIRROR='enabled';
+    const ig=platform==='instagram', ids=ig?Array.from('abcdefg'):['single'];
+    const meta=ig?{tier:'t2',slide_count:7,carousel_file_ids:ids}:{tier:'t1',is_static_card:true,file_id_9x16:ids[0]};
+    assert.equal(igSlidesEligible(env,{...meta,slide_count:8}),false);
+    assert.equal(photoEligible(env,{...meta,tiktok_publish_id:'live'},'photo'),false);
+    env.sql.exec("INSERT INTO settings(key,value) VALUES ('ig_publish_mode','auto'),('tiktok_publish_mode','inbox')");
+    env.sql.prepare("UPDATE jobs SET video_meta_json=? WHERE job_id='j'").run(JSON.stringify(meta));
+    env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text) VALUES('s','default','2026-10-01T10:00:00.000Z',?,?,'ready','j',?,'Caption')").run(platform,ig?'carousel':'photo',meta.tier);
+    await Promise.all([runCalendarReminders(env),runCalendarReminders(env)]);
+    assert.equal(slot(env,'s').status,'dispatched');
+    assert.equal(fetch.mock.calls.length,1);
+    const post=extra=>photoStage(env,{platform,slot_id:'s',brand:'default',job_id:'j',ids,op:'claim',...extra});
+    assert.equal((await post({platform:ig?'tiktok':'instagram'})).status,409);
+    assert.equal((await post({ids:['wrong']})).status,409);
+    const {lease,mirror}=await (await post({})).json();
+    assert.ok(lease);
+    assert.equal(mirror,ig);
+    assert.equal((await post({})).status,409);
+    for(let index=0;index<ids.length;index++){
+      assert.equal((await post({op:'slide',lease,index,jpeg:'/9j/2Q=='})).status,200);
+    }
+    assert.equal((await post({op:'seal',lease})).status,200);
+    assert.equal((await post({op:'seal',lease})).status,409);
+  });
+}
+
+test('manual carousel checklist uses actual count and keeps owner confirmation',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+  addJob(env);
+  env.sql.exec(`UPDATE jobs SET video_meta_json='{"tier":"t2","slide_count":7}' WHERE job_id='j';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,title)
+    VALUES('slides','default','2026-10-01T10:05:00.000Z','instagram','carousel','ready','j','t2','Example')`);
+  await runCalendarReminders(env);
+  const msg=JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+  assert.match(msg.text,/Slides · 7/);
+  assert.doesNotMatch(msg.text,/5 slides/);
+  await action(env,'cal_done','slides');
+  assert.equal(JSON.parse(slot(env,'slides').publish_receipt_json).confirmed_by,'owner');
+});

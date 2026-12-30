@@ -55,7 +55,7 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
         publish_post = method == "POST" and path in {
             "/api/tiktok/photos", "/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish",
         }
-        with urlopen_with_retry(req, timeout=30, max_attempts=1 if publish_post else 4) as resp:
+        with urlopen_with_retry(req, timeout=150 if path in ("/api/threads/publish", "/api/instagram/publish") else 30, max_attempts=1 if publish_post else 4) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -308,6 +308,28 @@ def main() -> int:
         str(job.get("topic") or "").strip(),
     ]
 
+    photo_mode = ""
+    if only == "tiktok" and slot_id and (is_static_t1 or tier in ("t2","t2_1")):
+        from core.tiktok_photos import deliver
+        try:
+            status, pid = deliver(_worker_request, download_file, g_token, brand_slug_pub,
+                                  job_id, slot_id, [video_meta["file_id_9x16"]] if is_static_t1 else video_meta.get("carousel_file_ids_9x16"), script)
+        except Exception:
+            print("[publish] Photo request not claimed. Check calendar before retrying.", flush=True)
+            return 1
+        if status != "FAILED":
+            photo_mode = {"SEND_TO_USER_INBOX":"inbox", "PROCESSING_DOWNLOAD":"processing",
+                          "PROCESSING_UPLOAD":"processing"}.get(status, "unconfirmed")
+            if pid:
+                external_ids["tiktok_publish_id"] = pid
+            slot_outcomes["tiktok"] = {"status":"manual_required", "mode":photo_mode, "external_id":pid}
+            if photo_mode == "inbox":
+                manual_notes.append(t("pub_tt_single_inbox" if is_static_t1 else "pub_tt_photos_inbox"))
+            elif photo_mode == "processing":
+                manual_notes.append(t("pub_tt_processing", st=status))
+            else:
+                manual_notes.append(t("pub_check_platform"))
+
     # --- STATIC CARD PATH (T1 / T1.1): Telegram 4:5 Photo + Threads 4:5 IMAGE + Dual Drive Kit ---
     if is_static_t1:
         fid_4x5 = str(video_meta.get("file_id_4x5") or video_meta.get("drive_file_id") or "").strip()
@@ -363,7 +385,7 @@ def main() -> int:
         if only == "instagram":
             manual_notes.append(t("pub_ig_t1_manual"))
             slot_outcomes["instagram"] = {"status": "manual_required"}
-        if only in ("all", "tiktok"):
+        if only in ("all", "tiktok") and not photo_mode:
             try:
                 send_tiktok_publish_kit(
                     bot_token=tg_token,
@@ -436,9 +458,22 @@ def main() -> int:
             manual_notes.append(t("pub_yt_skip_t2"))
 
         if only == "instagram" or (only == "all" and ig_mode == "auto"):
-            if len(pub_urls_4x5) >= 2:
+            slot_caption, mirror = "", False
+            if only == "instagram" and slot_id:
+                from core.tiktok_photos import deliver
                 try:
-                    ig_cap = _build_ig_caption(script)
+                    state, staged = deliver(_worker_request, download_file, g_token, brand_slug_pub,
+                                            job_id, slot_id, carousel_file_ids, script, instagram=True)
+                except Exception:
+                    # A replay or cancelled slot cannot finalize the original attempt.
+                    print("[publish] Instagram claim unavailable", flush=True)
+                    return 1
+                pub_urls_4x5 = []
+                if state == "STAGED":
+                    pub_urls_4x5, slot_caption, mirror = staged
+            if 2 <= len(pub_urls_4x5) <= 10:
+                try:
+                    ig_cap = slot_caption or _build_ig_caption(script)
                     attempted.add("ig")
                     ig_res = _publish_instagram_via_worker(
                         brand_slug_pub,
@@ -452,42 +487,34 @@ def main() -> int:
                             raise RuntimeError("Platform did not return a receipt ID")
                         external_ids["instagram_media_id"] = ig_mid
                         slot_outcomes["instagram"] = {"status": "published", "external_id": ig_mid}
+                        if mirror and th_mode == "auto" and not video_meta.get("threads_post_id"):
+                            try:
+                                shared = _worker_request("POST", "/api/threads/publish", {
+                                    "brand_slug": brand_slug_pub, "image_urls": pub_urls_4x5,
+                                    "text": ig_cap[:500]})
+                                if not shared.get("ok") or not shared.get("post_id"):
+                                    raise RuntimeError("Missing Threads ID")
+                                external_ids["threads_post_id"] = str(shared["post_id"])
+                                slot_outcomes["instagram"]["threads_post_id"] = str(shared["post_id"])
+                                published_targets.append(t("pub_th_car_ok", n=len(pub_urls_4x5)))
+                            except Exception:
+                                slot_outcomes["instagram"]["threads_share"] = "unconfirmed"
+                                manual_notes.append("Threads · " + t("pub_check_platform"))
                         st_ok = False
                         try:
                             time.sleep(4)
                             st_res = _publish_instagram_via_worker(brand_slug_pub, "stories", media_url=pub_urls_4x5[0])
                             st_ok = bool(st_res.get("ok"))
                         except Exception as st_exc:
-                            manual_notes.append(t("pub_ig_stories_warn", err=st_exc))
+                            manual_notes.append(t("pub_ig_stories_warn", err=type(st_exc).__name__))
                         st_tag = t("pub_ig_stories_ok") if st_ok else t("pub_ig_no_stories")
                         published_targets.append(t("pub_ig_car_ok", n=len(pub_urls_4x5), tag=st_tag))
                     else:
-                        errors.append(("ig", f"Instagram carousel: {ig_res.get('error', 'error')}"))
+                        errors.append(("ig", "Instagram carousel: "+t("pub_check_platform")))
                 except Exception as exc:
-                    errors.append(("ig", f"Instagram carousel: {exc}"))
+                    errors.append(("ig", f"Instagram carousel: {type(exc).__name__}"))
             elif only == "instagram":
-                errors.append(("ig", t("pub_ig_car_no_urls")))
-        photo_mode = ""
-        if only == "tiktok" and slot_id:
-            from core.tiktok_photos import deliver
-            try:
-                status, pid = deliver(_worker_request, download_file, g_token, brand_slug_pub,
-                                      job_id, slot_id, video_meta.get("carousel_file_ids_9x16"), script)
-            except Exception:
-                print("[publish] Photo request not claimed. Check calendar before retrying.", flush=True)
-                return 1
-            if status != "FAILED":
-                photo_mode = {"SEND_TO_USER_INBOX":"inbox", "PROCESSING_DOWNLOAD":"processing",
-                              "PROCESSING_UPLOAD":"processing"}.get(status, "unconfirmed")
-                if pid:
-                    external_ids["tiktok_publish_id"] = pid
-                slot_outcomes["tiktok"] = {"status":"manual_required", "mode":photo_mode, "external_id":pid}
-                if photo_mode == "inbox":
-                    manual_notes.append(t("pub_tt_photos_inbox"))
-                elif photo_mode == "processing":
-                    manual_notes.append(t("pub_tt_processing", st=status))
-                else:
-                    manual_notes.append(t("pub_check_platform"))
+                errors.append(("ig", t("pub_ig_preflight" if slot_id else "pub_ig_car_no_urls")))
         if only in ("all", "tiktok") and not photo_mode:
             try:
                 send_tiktok_publish_kit(
@@ -812,7 +839,7 @@ def main() -> int:
         callback = f"cal_pub_now:{slot_id}" if slot_id else f"retry_{key}:{job_id}"
         retry_buttons.append([{"text": label_map[key], "callback_data": callback}])
     tt_mode = slot_outcomes.get("tiktok", {}).get("mode")
-    if saved and slot_id and (tt_mode == "inbox" or (tt_mode == "manual" and tier in ("t2", "t2_1"))):
+    if saved and slot_id and (tt_mode == "inbox" or (tt_mode == "manual" and (is_static_t1 or tier in ("t2", "t2_1")))):
         retry_buttons.append([{"text": t("pub_btn_mark_done"), "callback_data": f"cal_done:{slot_id}"}])
 
     reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None

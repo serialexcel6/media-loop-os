@@ -32,7 +32,7 @@ jobs:
           python-version: "3.12"
       - name: Install image converter
         continue-on-error: true
-        if: inputs.only == 'tiktok' && inputs.slot_id != ''
+        if: (inputs.only == 'tiktok' || inputs.only == 'instagram') && inputs.slot_id != ''
         run: python3 -m pip install --only-binary=":all:" Pillow==11.3.0
       - name: Publish job
         env:
