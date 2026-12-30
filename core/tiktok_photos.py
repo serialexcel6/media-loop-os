@@ -3,8 +3,6 @@ import base64
 import json
 import hashlib
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
 import time
 import urllib.request
@@ -21,13 +19,15 @@ def jpeg(path):
         header = f.read(24)
     if header[:8] != b"\x89PNG\r\n\x1a\n" or header[16:24] != bytes.fromhex("0000043800000780"):
         raise ValueError("Expected a 1080x1920 PNG slide")
-    tool = shutil.which("magick") or shutil.which("convert")
-    if tool:
-        cmd = [tool, "png:"+str(path), "-background", "white", "-alpha", "remove",
-               "-strip", "-quality", "94", "jpeg:-"]
-    else:
-        cmd = ["ffmpeg","-v","error","-i",str(path),"-frames:v","1","-q:v","2","-f","mjpeg","-"]
-    data = subprocess.run(cmd, capture_output=True, timeout=20, check=True).stdout
+    from PIL import Image
+    from io import BytesIO
+    buf=BytesIO()
+    with Image.open(path,formats=['PNG']) as im:
+        rgba=im.convert('RGBA')
+        bg=Image.new('RGB',rgba.size,'white')
+        bg.paste(rgba,mask=rgba.getchannel('A'))
+        bg.save(buf,format='JPEG',quality=94)
+    data=buf.getvalue()
     if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data)>4_000_000:
         raise ValueError("Invalid JPEG")
     return base64.b64encode(data).decode("ascii")
@@ -52,6 +52,13 @@ def submit(token, urls, title, caption):
         with urllib.request.build_opener(NoRedirect).open(req,timeout=30) as resp:
             result = json.loads(resp.read(65536))
     except urllib.error.HTTPError as exc:
+        print('TikTok photo HTTP', exc.code, flush=True)
+        try:
+            code=json.loads(exc.read(8192))['error']['code']
+            if code in ('url_ownership_unverified','scope_not_authorized','invalid_params','access_token_invalid','spam_risk_too_many_pending_share','rate_limit_exceeded'):
+                print('TikTok reason',code,flush=True)
+        except Exception:
+            pass
         if exc.code in (400,401,403,422,429):
             return "FAILED",""
         raise
@@ -100,7 +107,7 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script):
         # Use a single wait budget for the entire carousel.
         waited = False
         for url, digest in zip(urls, digests):
-            req = urllib.request.Request(url, method="GET")
+            req = urllib.request.Request(url, method="GET", headers={"User-Agent":"MediaLoopOS/2.4","Accept":"image/jpeg"})
             try:
                 response = opener.open(req, timeout=8)
             except urllib.error.HTTPError as exc:

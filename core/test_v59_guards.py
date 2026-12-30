@@ -950,6 +950,21 @@ class BackupRecoveryTests(unittest.TestCase):
             run.assert_not_called()
 
 class PhotoDraftTests(unittest.TestCase):
+    def test_photo_encoder_composites_alpha_and_checks_size(self):
+        from PIL import Image
+        from core import tiktok_photos as photos
+        import tempfile, io
+        with tempfile.TemporaryDirectory() as folder:
+            path=photos.Path(folder)/"sample.png"
+            Image.new("RGBA",(1080,1920),(0,0,0,0)).save(path)
+            with Image.open(io.BytesIO(photos.base64.b64decode(photos.jpeg(path)))) as result:
+                self.assertEqual(result.format,"JPEG")
+                self.assertEqual(result.size,(1080,1920))
+                self.assertEqual(result.getpixel((0,0)),(255,255,255))
+            Image.new("RGB",(1080,1080)).save(path)
+            with self.assertRaises(ValueError):
+                photos.jpeg(path)
+
     def test_photo_request_is_inbox_only(self):
         import json
         from unittest.mock import patch, MagicMock
