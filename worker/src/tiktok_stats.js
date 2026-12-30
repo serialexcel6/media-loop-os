@@ -9,7 +9,11 @@ const send = (env, text, reply_markup) => tgApi(env.TELEGRAM_BOT_TOKEN, "sendMes
 const button = (text, key) => ({text,callback_data:"tts:"+key});
 const today = () => getKyivDateParts().ymd;
 const published = row => getKyivDateParts(new Date(row.published_at)).ymd;
-const identify = row => published(row)+" · "+(row.title || "").slice(0,90)+"\nID "+row.video_id;
+const stamp = row => {
+  const {ymd,hhmm}=getKyivDateParts(new Date(row.published_at));
+  return ymd+" "+hhmm;
+};
+const identify = row => stamp(row)+" · "+(row.title || "").slice(0,90)+"\nID "+row.video_id;
 const post = (env, brand, id) => query(env,
   "SELECT * FROM analytics_videos WHERE brand_slug=? AND platform='tiktok' AND video_id=? AND datetime(published_at) IS NOT NULL",
   brand,id).first();
@@ -39,8 +43,10 @@ function checked(raw, row) {
     out.avg_photos=raw.avg_photos;
     out.photos=raw.photos;
   } else return null;
-  if ((row.url.includes("/photo/") && raw.kind!=="carousel") ||
-      (row.url.includes("/video/") && raw.kind!=="video")) return null;
+  // TikTok may return /video/ links for photo posts. A missing duration alone
+  // proves neither format. Prefer the measured layout for ambiguous records.
+  if (row.url.includes("/photo/") && raw.kind!=="carousel") return null;
+  if (row.duration_sec>0 && row.url.includes("/video/") && raw.kind!=="video") return null;
   return out;
 }
 
@@ -58,7 +64,7 @@ export async function statsAction(env, key) {
         AND (last_day IS NULL OR last_day<date('now','-1 day')) AND NOT EXISTS
         (SELECT 1 FROM tt_screen_requests r WHERE r.brand=v.brand_slug AND r.post=v.video_id)
         THEN 0 ELSE 1 END, datetime(published_at) DESC, video_id LIMIT 7 OFFSET ?`,brand,offset).all()).results;
-    const keys=rows.slice(0,6).map(r=>[button((r.last_day?"✅ ":"")+published(r)+" "+(r.title||r.video_id).slice(0,36),"pick"+r.video_id)]);
+    const keys=rows.slice(0,6).map(r=>[button((r.last_day?"✅ ":"")+stamp(r)+" "+(r.title||r.video_id).slice(0,36),"pick"+r.video_id)]);
     const nav=[];
     if(offset) nav.push(button("←","list"+Math.max(0,offset-6)));
     if(rows.length>6) nav.push(button("→","list"+(offset+6)));
@@ -103,8 +109,9 @@ export async function statsAction(env, key) {
 }
 
 function summary(lang,d) {
+  const icon=d.kind==="video"?"🎬 ":"🖼 ";
   const metric=d.kind==="video"?d.avg_seconds+" s · "+d.completion_pct+"%":d.avg_photos+" / "+d.photos;
-  return d.updated+" · "+d.views_display.join(" · ")+" 👁\n"+t(lang,"tts_"+d.kind)+" "+metric+
+  return d.updated+" · "+d.views_display.join(" · ")+" 👁\n"+icon+t(lang,"tts_"+d.kind)+" "+metric+
     "\n❤️ "+d.likes+"   💬 "+d.comments+"   ↗ "+d.shares+"   🔖 "+d.saves+"   👤 +"+d.followers;
 }
 

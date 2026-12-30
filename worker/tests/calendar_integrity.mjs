@@ -1268,3 +1268,38 @@ test('expired, cancelled, wrong-format and stale measurements never enter histor
     assert.equal(count(),0);
   }
 });
+
+test('legacy video links with no duration allow a verified carousel overview, timed videos reject it',async t=>{
+  const {env,api,press,upload,metrics,messages,jobs,count}=await reviewFixture(t);
+  env.sql.exec("UPDATE analytics_videos SET url='https://example.org/video/1', duration_sec=0 WHERE title='Post'");
+  for (const duration of [0,10]) {
+    env.sql.prepare("UPDATE analytics_videos SET duration_sec=? WHERE title='Post'").run(duration);
+    await press("tts:pick1234567890123456789");
+    assert.match(messages.at(-1).text,/2025-01-01 02:00/);
+    await upload(messages.length);
+    const job=jobs.at(-1).inputs;
+    await api({...job,op:'claim'});
+    const data=await (await api({...job,op:'result',metrics})).json();
+    assert.equal(data.review,duration===0);
+    if (duration===0) assert.match(messages.at(-1).text,/2.4 \/ 4/);
+    await press("tts:no"+job.request_id);
+    assert.equal(count(),0);
+  }
+});
+
+test('an owner can review a video snapshot without turning rounded views into counters',async t=>{
+  const {env,api,press,upload,metrics,messages,jobs,count}=await reviewFixture(t);
+  env.sql.exec("UPDATE analytics_videos SET url='https://example.org/video/42', duration_sec=10 WHERE title='Second'");
+  await press("tts:pick42");
+  await upload(messages.length);
+  const job=jobs.at(-1).inputs;
+  await api({...job,op:'claim'});
+  const video={...metrics,kind:'video',avg_seconds:12.6,completion_pct:42.3,views_display:['12K','12.3K']};
+  assert.equal((await (await api({...job,op:'result',metrics:video})).json()).review,true);
+  await press(messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(count(),1);
+  const snapshot=JSON.parse(env.sql.prepare("SELECT payload FROM tt_screen_history WHERE post='42'").get().payload);
+  assert.equal(snapshot.avg_seconds,12.6);
+  assert.equal(snapshot.completion_pct,42.3);
+  assert.ok(!('photos' in snapshot) && !('views' in snapshot));
+});
