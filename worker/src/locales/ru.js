@@ -781,6 +781,8 @@ export default {
   cal_st_published: "✅ Опубликовано",
   cal_st_skipped: "⚪ Списано",
   cal_status_lbl: "Статус: {st}",
+  threads_source_ig: "Тема из Instagram · {date} · {title}",
+  threads_source_none: "Самостоятельный пост без привязки к Instagram",
   cal_topic_lbl: "🎬 <b>Тема:</b> {title}",
   cal_open_drive: "📂 <a href=\"{url}\">Открыть файл на Google Диске</a>",
   cal_tg_preview_hdr: "<b>Превью поста в Telegram:</b>",

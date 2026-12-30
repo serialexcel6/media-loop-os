@@ -1437,6 +1437,22 @@ async function getLiveIntelligenceContext(env, brandSlug) {
   return parts.join("\n\n");
 }
 
+// Keep the actual prompt source in the existing slot receipt, never in public text.
+function threadsSourceNote(slot, lang) {
+  if (slot.platform !== "threads" || slot.format !== "text" || slot.job_id) return "";
+  const ref = slotReceipt(slot).threads_source;
+  if (ref?.kind === "independent") return t(lang, "threads_source_none");
+  if (ref?.kind !== "instagram" || !Number.isFinite(ref.posted)) return "";
+  const date = getKyivParts(new Date(ref.posted * 1000));
+  return t(lang, "threads_source_ig", { date: date.ddmm, title: ref.title });
+}
+
+function threadsReceipt(slot, result, postId) {
+  const source = slot.format === "text" && !slot.job_id ? slotReceipt(slot).threads_source : undefined;
+  return JSON.stringify({ platform: "threads", media_type: result.media_type || "TEXT",
+    post_id: postId, published_at: new Date().toISOString(), threads_source: source });
+}
+
 async function writeThreadsText(env, brandSlug, profile, slot, sourceJob) {
   const lang = profile.language_name || profile.language;
   const uk = isUkrainianLang(profile.language) || isUkrainianLang(lang);
@@ -1444,6 +1460,7 @@ async function writeThreadsText(env, brandSlug, profile, slot, sourceJob) {
   const evening = Number(target.hhmm.slice(0, 2)) >= 16;
   const day = evening ? target.ymd : addDaysYmd(target.ymd, -1);
   let context = "";
+  let threadsSource = { kind: "independent" };
   if (sourceJob) {
     let script = {};
     try { script = JSON.parse(sourceJob.script_json || "{}") || {}; } catch {}
@@ -1452,19 +1469,23 @@ async function writeThreadsText(env, brandSlug, profile, slot, sourceJob) {
   } else {
     const igAnchorRef = await env.DB.prepare(
       `WITH feed AS (
-         SELECT title, body_text, COALESCE(
+         SELECT slot_id, title, body_text, COALESCE(
            CASE WHEN json_valid(publish_receipt_json)
              THEN unixepoch(json_extract(publish_receipt_json, '$.published_at')) END,
            unixepoch(scheduled_utc)) AS posted
          FROM calendar_slots WHERE brand_slug = ? AND platform = 'instagram'
            AND format IN ('reels','carousel','post') AND status = 'published'
            AND (trim(title) != '' OR trim(body_text) != '')
-       ) SELECT title, body_text FROM feed
+       ) SELECT slot_id, title, body_text, posted FROM feed
          WHERE posted >= unixepoch(?) AND posted < unixepoch(?) ORDER BY posted DESC LIMIT 1`
     ).bind(brandSlug, kyivYmdTimeToUtcIso(day, "16:00"),
       kyivYmdTimeToUtcIso(addDaysYmd(day, 1), "00:00")).first().catch(() => null);
     context = [igAnchorRef?.title, igAnchorRef?.body_text].filter(Boolean).join(" ")
       .replace(/#\S+/g, "").trim().slice(0, 600);
+    if (context) {
+      threadsSource = { kind: "instagram", slot_id: igAnchorRef.slot_id, posted: igAnchorRef.posted,
+        title: trimShort((igAnchorRef.title?.trim() || context).replace(/\s+/g, " "), 64) };
+    }
   }
   const recent = await env.DB.prepare(
     `SELECT body_text FROM calendar_slots WHERE brand_slug = ? AND platform = 'threads'
@@ -1491,16 +1512,32 @@ Return JSON only: {"body_text":"first option","alternative":"second option"}`;
   const norm = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const excluded = [context, ...previous].map(norm);
   const jargon = uk ? t("uk","threads_avoid").split("|") : [];
+  const emptyQuestions = new Set(uk ? t("uk","threads_empty_questions").split("|") : []);
+  const question = text => {
+    const match = text.match(/(?:^|[.!?…]|\s[—–])\s*([^.!?…]+?)\s*\?[\s!?…\p{Extended_Pictographic}\uFE0F]*$/u);
+    return match ? norm(match[1]) : "";
+  };
+  const previousQuestions = new Set(previous.map(question).filter(Boolean));
+  let choice;
   for (const option of [res.data?.body_text, res.data?.alternative]) {
     if (typeof option !== "string") continue;
     const body = option.replace(/\s+/g, " ").trim();
+    if (body.length > 200) continue;
     const key = norm(body);
-    if (!key || body.length > 200 || /[«»„“”"\x60#]|https?:|www\.|instagram|threads/i.test(body)
+    const ending = uk ? question(body) : "";
+    if (ending && (emptyQuestions.has(ending) || previousQuestions.has(ending))) continue;
+    if (!key || /[«»„“”"\x60#]|https?:|www\.|instagram|threads/i.test(body)
         || (body.match(/[.!?…]+(?=\s|$)/g) || []).length > 2
         || (uk && !/\p{Script=Cyrillic}/u.test(body))
         || jargon.some(term => key.includes(term))
         || excluded.some(text => text.includes(key) || (key.length > 22 && text.startsWith(key.slice(0, 22))))) continue;
-    return { ok: true, title: trimShort(body, 64), body_text: body, extra_text: "" };
+    // A concrete question wins over a generic observation. Never require a question.
+    if (!choice || ending) choice = body;
+    if (ending || !uk) break;
+  }
+  if (choice) {
+    return { ok: true, title: trimShort(choice, 64), body_text: choice, extra_text: "",
+      threadsSource: sourceJob ? undefined : threadsSource };
   }
   return {ok:false, error:"No suitable short Threads text"};
 }
@@ -2172,6 +2209,8 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
     t(lang, "cal_status_lbl", { st: stMap[s.status] || s.status }),
   ];
   if (s.title) lines.push(t(lang, "cal_topic_lbl", { title: escapeHtml(s.title) }));
+  const sourceNote = threadsSourceNote(s, lang);
+  if (sourceNote) lines.push(escapeHtml(sourceNote));
   if (s.drive_url) lines.push(t(lang, "cal_open_drive", { url: escapeHtml(s.drive_url) }));
   if (s.body_text) {
     if (s.platform === "telegram" && s.format === "post") {
@@ -2378,9 +2417,11 @@ export async function runCalendarReminders(env) {
       if (gen.ok && gen.body_text && !isDupAuto) {
         await env.DB.prepare(
           `UPDATE calendar_slots
-           SET status = 'ready', title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
+           SET status = 'ready', title = ?, body_text = ?, extra_text = ?, reminder_sent = 0,
+               publish_receipt_json = COALESCE(?, publish_receipt_json), updated_at = datetime('now')
            WHERE slot_id = ? AND status = 'draft'`
-        ).bind(gen.title || es.platform.toUpperCase(), gen.body_text, gen.extra_text || "", es.slot_id).run();
+        ).bind(gen.title || es.platform.toUpperCase(), gen.body_text, gen.extra_text || "",
+          gen.threadsSource ? JSON.stringify({ ...slotReceipt(es), threads_source: gen.threadsSource }) : null, es.slot_id).run();
       } else {
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft'`
@@ -2647,7 +2688,7 @@ export async function runCalendarReminders(env) {
       const thRes = await publishThreadsPost(env, s.brand_slug, thPayload);
       if (thRes?.ok) {
         const thExtId = String(thRes?.post_id || "");
-        const thRec = JSON.stringify({ platform: "threads", media_type: thRes?.media_type || "TEXT", post_id: thExtId, published_at: new Date().toISOString() });
+        const thRec = threadsReceipt(s, thRes, thExtId);
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
         ).bind(thExtId, thRec, s.slot_id).run();
@@ -2655,7 +2696,8 @@ export async function runCalendarReminders(env) {
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
-          t(lang, "cal_auto_pub_ok", { tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || ""), title: s.title || s.slot_id })
+          [t(lang, "cal_auto_pub_ok", { tag: formatSlotTag(s.platform, s.format, s.target_tier || linkedJobMeta.tier || ""), title: s.title || s.slot_id }),
+            threadsSourceNote(s, lang)].filter(Boolean).join("\n")
         );
         continue;
       }
@@ -3396,9 +3438,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         }
         const nextStatus = needsManualVisual(s.platform, s.format) ? "draft" : "ready";
         const updated = await env.DB.prepare(
-          `UPDATE calendar_slots SET status = ?, title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
+          `UPDATE calendar_slots SET status = ?, title = ?, body_text = ?, extra_text = ?, reminder_sent = 0,
+               publish_receipt_json = COALESCE(?, publish_receipt_json), updated_at = datetime('now')
            WHERE slot_id = ? AND status = ? AND scheduled_utc = ? AND job_id = ?`
-        ).bind(nextStatus, gen.title || t(lang, "cal_new_post"), gen.body_text, gen.extra_text, s.slot_id, s.status, s.scheduled_utc, s.job_id).run();
+        ).bind(nextStatus, gen.title || t(lang, "cal_new_post"), gen.body_text, gen.extra_text,
+          gen.threadsSource ? JSON.stringify({ ...slotReceipt(s), threads_source: gen.threadsSource }) : null,
+          s.slot_id, s.status, s.scheduled_utc, s.job_id).run();
         if (!updated.meta?.changes) {
           await sendText(token, chatId, t(lang, "cal_slot_missing"));
           return;
@@ -3818,7 +3863,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const res = await publishThreadsPost(env, s.brand_slug || brandSlug, thPubPayload);
         if (res?.ok) {
           const thExtId = String(res?.post_id || "");
-          const thRec = JSON.stringify({ platform: "threads", media_type: res?.media_type || "TEXT", post_id: thExtId, published_at: new Date().toISOString() });
+          const thRec = threadsReceipt(s, res, thExtId);
           await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
           ).bind(thExtId, thRec, s.slot_id).run();

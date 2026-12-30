@@ -780,6 +780,8 @@ export default {
   cal_st_published: "✅ Published",
   cal_st_skipped: "⚪ Skipped",
   cal_status_lbl: "Status: {st}",
+  threads_source_ig: "Topic from Instagram · {date} · {title}",
+  threads_source_none: "Standalone post without an Instagram source",
   cal_topic_lbl: "🎬 <b>Topic:</b> {title}",
   cal_open_drive: "📂 <a href=\"{url}\">Open file on Google Drive</a>",
   cal_tg_preview_hdr: "<b>Telegram post preview:</b>",

@@ -738,7 +738,7 @@ test('unavailable analytics cannot masquerade as an empty channel during import'
   assert.equal((await res.json()).ok,false);
 });
 
-async function simulateThreads(t, evening, reply, published = true, confirmLate = false) {
+async function simulateThreads(t, evening, reply, published = true, confirmLate = false, recent = "") {
   const {runCalendarReminders} = await import('../src/calendar.js');
   const env=setup(t);
   env.GEMINI_API_KEY='mock';
@@ -754,6 +754,8 @@ async function simulateThreads(t, evening, reply, published = true, confirmLate 
   put.run('draft','2026-12-29T18:00:00Z','ready','UnconfirmedScene');
   env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc)
     VALUES ('th','default','threads','text',?)`).run(new Date(at).toISOString());
+  if (recent) env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc,status,body_text)
+    VALUES ('last','default','threads','text','2026-12-27T18:30:00Z','published',?)`).run(recent);
   const prompts=[];
   fetch.mock.mockImplementation(async (url,init)=>{
     const req=JSON.parse(init.body);
@@ -777,7 +779,7 @@ async function simulateThreads(t, evening, reply, published = true, confirmLate 
   }
   assert.equal(prompts.length,1);
   assert.doesNotMatch(prompts[0],/UnconfirmedScene|lead content strategist|80-240/);
-  return {prompt:prompts[0],item:slot(env,'th')};
+  return {prompt:prompts[0],item:slot(env,'th'),env};
 }
 
 test('Kyiv morning continues yesterday and accepts a short observation without a question',async t=>{
@@ -794,6 +796,7 @@ test('Kyiv evening uses today and selects the conversational option in one reque
   const body='Ти б сказав другу, що тобі не подобається його дівчина?';
   const {prompt,item}=await simulateThreads(t,true,{body_text:'Це класичний мікроудар.',alternative:body});
   assert.match(prompt,/Evening:/);
+  assert.equal(JSON.parse(item.publish_receipt_json).threads_source.slot_id,'d');
   assert.match(prompt,/TodayScene/);
   assert.doesNotMatch(prompt,/YesterdayScene/);
   assert.equal(item.body_text,body);
@@ -809,6 +812,7 @@ test('evening text waits for late Instagram confirmation without generating twic
 test('an unconfirmed Instagram post leaves Threads independent',async t=>{
   const {prompt,item}=await simulateThreads(t,true,{body_text:'Хто теж пише відповідь у голові й забуває її надіслати?'},false);
   assert.doesNotMatch(prompt,/YesterdayScene|TodayScene/);
+  assert.equal(JSON.parse(item.publish_receipt_json).threads_source.kind,'independent');
   assert.equal(item.status,'ready');
 });
 
@@ -1327,4 +1331,54 @@ test('briefing identifies tomorrow’s gap in Kyiv and bounds the preview across
   assert.doesNotMatch(multi,/00:30/);
   env.sql.exec("UPDATE calendar_slots SET status='ready' WHERE slot_id LIKE 'gap%'");
   assert.match(await buildMorningPage(env),/нічого заповнювати не потрібно/);
+});
+
+test('Threads skips a stock tag question and keeps the source private through publication',async t=>{
+  const body='Ти б зізнався, що образився ще вчора, чи вже пізно?';
+  const {env,item}=await simulateThreads(t,false,{body_text:'Знову відкриваю старий чат. ЗНАЙОМО?! 🙃',alternative:body});
+  assert.equal(item.body_text,body);
+  const source=JSON.parse(item.publish_receipt_json).threads_source;
+  assert.equal(source.slot_id,'y');
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('ui_lang','uk')");
+  assert.match((await screen(env,'cal_open','th')).text,/Тема з Instagram · 28\.12 · YesterdayScene/);
+  env.THREADS_ACCESS_TOKEN='mock';
+  env.THREADS_POLL_DELAY_MS=0;
+  const sent=[], notices=[];
+  fetch.mock.mockImplementation(async (url,init)=>{
+    if (url.includes('graph.threads.net')) {
+      if (url.endsWith('/threads')) sent.push(init.body.get('text'));
+      return Response.json({id:'mockpost',status:'FINISHED'});
+    }
+    if (url.endsWith('/sendMessage')) notices.push(JSON.parse(init.body).text);
+    return Response.json({ok:true});
+  });
+  t.mock.timers.tick(15*60000);
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  await runCalendarReminders(env);
+  await runCalendarReminders(env);
+  assert.deepEqual(sent,[body]);
+  assert.equal(slot(env,'th').status,'published');
+  const receipt=JSON.parse(slot(env,'th').publish_receipt_json);
+  assert.equal(receipt.post_id,'mockpost');
+  assert.deepEqual(receipt.threads_source,source);
+  assert.match(notices.join(' '),/Тема з Instagram · 28\.12 · YesterdayScene/);
+});
+
+test('Threads avoids a repeated last question despite a different opening',async t=>{
+  const body='Коли ти востаннє йшов з гостей, бо просто хотів додому?';
+  const {item}=await simulateThreads(t,true,{body_text:'Усміхаюсь і киваю. Як ти кажеш ні?',alternative:body},
+    true,false,'Колега просить підмінити. Як ти кажеш ні?');
+  assert.equal(item.body_text,body);
+});
+
+test('Threads prefers a specific question and allows a natural use of a familiar word',async t=>{
+  const body='Чому в незнайомому місті кожне друге обличчя здається знайомим?';
+  const {item}=await simulateThreads(t,false,{body_text:'На вокзалі знову когось упізнав.',alternative:body});
+  assert.equal(item.body_text,body);
+});
+
+test('two canned Ukrainian questions leave the slot available for retry',async t=>{
+  const {item}=await simulateThreads(t,false,{body_text:'Цілий день збираюся подзвонити. Було таке?',alternative:'А ти?'});
+  assert.equal(item.status,'empty');
+  assert.equal(item.body_text,'');
 });
