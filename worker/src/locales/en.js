@@ -213,7 +213,7 @@ export default {
   rep_mp_today_hdr: "<b>📅 Today's Schedule:</b>",
   rep_mp_empty_slot: " — <i>empty</i>",
   rep_mp_no_slots: "• No slots scheduled for today.",
-  rep_mp_gaps: "• Open windows (48h): <b>{n}</b> 🔴",
+  rep_mp_gaps: "• Open slots in the next 48h · <b>{n}</b>",
   rep_mp_closed: "• No slots need filling in the next 48h",
   rep_mp_autotime: "• 🧠 Auto-timing: {val}",
   rep_mp_pulse_hdr: "<b>📈 Pulse & Reserve:</b>",

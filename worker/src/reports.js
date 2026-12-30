@@ -256,6 +256,18 @@ export async function buildMorningPage(env, trendScout = null) {
     }
     if (cal.gaps48h.length > 0) {
       lines.push(t(uiLang, "rep_mp_gaps", { n: cal.gaps48h.length }));
+      const gapDate = new Intl.DateTimeFormat("uk-UA", {
+        timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+      });
+      for (const gap of cal.gaps48h.slice(0, 3)) {
+        const when = gapDate.format(new Date(gap.scheduled_utc));
+        const platform = PLATFORMS[gap.platform]?.name || gap.platform;
+        const format = gap.source === "yt_l1_crosspost" ? t(uiLang, "rep_mp_youtube_link")
+          : FORMAT_LABELS[gap.format] || gap.format;
+        const draft = gap.status === "draft" ? " · " + t(uiLang, "cal_draft_lbl") : "";
+        lines.push(`${statusIcon(gap.status)} <b>${when}</b> · ${escapeHtml(platform)} ${escapeHtml(format)}${draft}`);
+      }
+      if (cal.gaps48h.length > 3) lines.push(t(uiLang, "rep_mp_more", { n: cal.gaps48h.length - 3 }));
     } else {
       lines.push(t(uiLang, "rep_mp_closed"));
     }

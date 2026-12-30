@@ -1303,3 +1303,28 @@ test('an owner can review a video snapshot without turning rounded views into co
   assert.equal(snapshot.completion_pct,42.3);
   assert.ok(!('photos' in snapshot) && !('views' in snapshot));
 });
+
+test('briefing identifies tomorrow’s gap in Kyiv and bounds the preview across New Year', async t => {
+  const { buildMorningPage } = await import('../src/reports.js');
+  const env = setup(t);
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('ui_lang','uk')");
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-30T05:00:00Z')});
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tg_publish_mode','auto')");
+  await sync(env);
+  env.sql.exec(`UPDATE calendar_slots SET status='ready' WHERE platform IN ('instagram','tiktok')
+    OR (platform='youtube' AND scheduled_utc LIKE '2026-12-30%')`);
+  const brief = await buildMorningPage(env);
+  assert.match(brief,/48 год · <b>1<\/b>\n🔴 <b>31\.12,? 19:35<\/b> · YouTube Shorts/);
+  env.sql.exec(`UPDATE calendar_slots SET status='ready' WHERE platform='youtube';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status) VALUES
+    ('gap1','default','2026-12-31T22:15:00.000Z','instagram','reels','draft'),
+    ('gap2','default','2026-12-31T22:20:00.000Z','youtube','shorts','empty'),
+    ('gap3','default','2026-12-31T22:25:00.000Z','youtube','shorts','empty'),
+    ('gap4','default','2026-12-31T22:30:00.000Z','youtube','shorts','empty')`);
+  const multi = await buildMorningPage(env);
+  assert.match(multi,/48 год · <b>4<\/b>\n🟡 <b>01\.01,? 00:15<\/b> · Instagram Reels · Чернетка/);
+  assert.match(multi,/00:25/);
+  assert.doesNotMatch(multi,/00:30/);
+  env.sql.exec("UPDATE calendar_slots SET status='ready' WHERE slot_id LIKE 'gap%'");
+  assert.match(await buildMorningPage(env),/нічого заповнювати не потрібно/);
+});

@@ -217,7 +217,7 @@ export default {
   rep_mp_today_hdr: "<b>📅 Графік на сьогодні:</b>",
   rep_mp_empty_slot: " — <i>порожньо</i>",
   rep_mp_no_slots: "• На сьогодні слотів поки немає.",
-  rep_mp_gaps: "• Незакриті вікна (48год): <b>{n}</b> 🔴",
+  rep_mp_gaps: "• Незакриті вікна на найближчі 48 год · <b>{n}</b>",
   rep_mp_closed: "• На найближчі 48 год нічого заповнювати не потрібно",
   rep_mp_autotime: "• 🧠 Авто-час: {val}",
   rep_mp_pulse_hdr: "<b>📈 Пульс і запас:</b>",
