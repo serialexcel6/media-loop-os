@@ -2726,6 +2726,29 @@ export async function runCalendarReminders(env) {
       autoFailReason = String(thRes?.error || t(lang, "cal_fail_th_api"));
     }
 
+    // An owner-confirmed draft follows its job even if the slot moves.
+    if (s.platform === "tiktok" && s.format === "carousel" && s.job_id &&
+        linkedJobMeta.tiktok_photo_inbox_confirmed) {
+      const claim = await env.DB.prepare(
+        `UPDATE calendar_slots SET reminder_sent=1, updated_at=datetime('now')
+         WHERE slot_id=? AND job_id=? AND brand_slug=? AND scheduled_utc=? AND status='ready' AND reminder_sent=0`
+      ).bind(s.slot_id,s.job_id,s.brand_slug,s.scheduled_utc).run();
+      if (claim.meta?.changes !== 1) continue;
+      const sent = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+        chat_id: String(env.TELEGRAM_CHAT_ID),
+        text: t(lang, "cal_existing_tt_draft", { time:getKyivParts(new Date(s.scheduled_utc)).hhmm }) +
+          (s.title ? "\n" + s.title : ""),
+        reply_markup: { inline_keyboard: [[
+          { text:t(lang,"cal_btn_done"), callback_data:`cal_done:${s.slot_id}` },
+          { text:t(lang,"cal_toast_cal"), callback_data:"cal_view:today" }
+        ]] }
+      }).catch(()=>null);
+      if (!sent?.ok) await env.DB.prepare(
+        `UPDATE calendar_slots SET reminder_sent=0 WHERE slot_id=? AND job_id=? AND scheduled_utc=? AND status='ready'`
+      ).bind(s.slot_id,s.job_id,s.scheduled_utc).run();
+      continue;
+    }
+
     // Reserve before dispatch so even a fast Stage 2 or a replay has one claimant.
     if (s.platform === "tiktok" && s.format === "carousel" && ttAuto && s.job_id &&
         photoEligible(env, linkedJobMeta) && env.GH_DISPATCH_TOKEN) {

@@ -1,7 +1,7 @@
 # MediaLoop OS — Current State
 
-- **Version:** v6.7.6 (2026-12-30)
-- **Candidate** for Telegram screenshot review, verified photo delivery and backup format 3. Last confirmed deployment is v6.7.5. Photo drafts remain opt-in.
+- **Version:** v6.7.7 (2026-12-30)
+- TikTok carousel Inbox delivery is opt-in at deployment. A confirmed draft receives a reminder only. Public posting remains manual.
 - **Architecture:** `$0` serverless, brand-agnostic content OS controlled from iPhone via Telegram Bot + Cloudflare Worker (`media-loop-os-hub`) + Cloudflare D1 (`media-loop-os-db`) + GitHub Actions + private Google Drive (`MediaLoop-OS/`).
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
 - **Symmetrical Format Matrix (`T0–T5`):** `T0` (text/interactive stories), `T1.1` (pure static PNG `9:16+4:5`), `T1.2` (static PNG + noir photo), `T2.1` (5-slide pure carousel), `T2.2` (5-slide carousel + noir photo), `T3` (20–25s solo mini-film), `T4` (30–40s 2-voice dialogue), `T5` (50–90s biweekly flagship).
