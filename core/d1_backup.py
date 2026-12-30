@@ -17,7 +17,7 @@ from pathlib import Path
 
 TABLES = ("brands", "jobs", "approvals", "interruptions", "analytics_daily",
           "analytics_videos", "tiktok_accounts", "competitors", "competitor_outliers",
-          "morning_pages", "settings", "calendar_slots")
+          "morning_pages", "settings", "calendar_slots", "tt_screen_history")
 SCHEMA = Path(__file__).resolve().parents[1] / "worker" / "schema.sql"
 REDACTED = "[REDACTED_IN_BACKUP]"
 LEGACY_COLUMNS = {"target_tier", "external_id", "external_url", "publish_receipt_json"}
@@ -47,7 +47,7 @@ def collect(fetch, page_size=100):
             rows.extend(batch)
             if len(rows) == count:
                 break
-    return {"ok": True, "format": 2, "version": version, "started_at": started,
+    return {"ok": True, "format": 3, "version": version, "started_at": started,
             "exported_at": datetime.now(timezone.utc).isoformat(),
             "total_rows": sum(counts.values()), "table_counts": counts, "tables": tables}
 
@@ -56,8 +56,9 @@ def restore_local(payload):
     """Rebuild all application rows in a fresh, isolated database, never a live connection."""
     tables = payload.get("tables") or {}
     legacy = "format" not in payload
-    if (payload.get("ok") is not True or set(tables) != set(TABLES)
-            or (not legacy and payload["format"] != 2)
+    required = TABLES if payload.get("format") == 3 else TABLES[:-1]
+    if (payload.get("ok") is not True or set(tables) != set(required)
+            or (not legacy and payload["format"] not in (2, 3))
             or any(not isinstance(rows, list) for rows in tables.values())):
         raise ValueError("Invalid or incomplete backup")
     counts = {name: len(rows) for name, rows in tables.items()}
@@ -69,7 +70,7 @@ def restore_local(payload):
     try:
         db.executescript(SCHEMA.read_text(encoding="utf-8"))
         db.execute("DELETE FROM settings")  # schema seeds only, in this new in-memory DB
-        for name in TABLES:
+        for name in required:
             rows = tables[name]
             columns = [r[1] for r in db.execute(f"PRAGMA table_info({name})")]
             if legacy and name == "calendar_slots" and rows:
@@ -105,7 +106,7 @@ def verify(payload):
         missing = db.execute("""SELECT COUNT(*) FROM calendar_slots s
             LEFT JOIN jobs j ON j.job_id=s.job_id AND j.brand_slug=s.brand_slug
             WHERE s.job_id <> '' AND j.job_id IS NULL""").fetchone()[0]
-        return {"tables": len(TABLES), "rows": payload["total_rows"], "unmatched_slots": missing,
+        return {"tables": len(payload["tables"]), "rows": payload["total_rows"], "unmatched_slots": missing,
                 "legacy": "format" not in payload, "integrity": "ok"}
 
 

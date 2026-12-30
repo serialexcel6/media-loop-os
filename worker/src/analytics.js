@@ -960,6 +960,7 @@ function buildAnalyticsKeyboard(activeTab = "overview", lang = "en") {
         tabBtn("youtube", "📺 YT"),
         tabBtn("tiktok", "🎵 TT"),
       ],
+      ...(activeTab === "tiktok" ? [[{ text:t(lang,"tts_title"), callback_data:"tts:list0" }]] : []),
       [
         tabBtn("instagram", "📸 IG"),
         tabBtn("telegram", "💬 TG"),

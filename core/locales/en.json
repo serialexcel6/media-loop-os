@@ -147,7 +147,7 @@
   "aud_brief_gender": "{f:.0f}% F / {m:.0f}% M",
   "aud_brief_peak": "⏰ Peak: {hours}",
   "an_yt_403": "⚠️ YouTube API 403 (needs youtube.readonly scope).",
-  "an_spike_title": "🚨 TikTok view spike ({brand})!\n\n{lines}\n\nDrop a fresh TikTok Studio export (.zip / .csv) into 06-ANALYTICS/inbox/ and run /sync_analytics if needed.",
+  "an_spike_title": "🚨 TikTok view spike ({brand})!\n\n{lines}\n\nDrop a fresh TikTok Studio export (.zip / .csv) into 06-ANALYTICS/inbox/ and run /sync_analytics if needed.\nOpen /ttstats to update the snapshot.",
   "an_updated_title": "✅ Analytics updated ({brand})",
   "an_videos_views": "• {cnt} videos • {views} views",
   "an_subs": "• Subscribers: {subs}",

@@ -738,7 +738,7 @@ test('unavailable analytics cannot masquerade as an empty channel during import'
   assert.equal((await res.json()).ok,false);
 });
 
-async function simulateThreads(t, evening, reply, published = true, confirmLate = false) {
+async function simulateThreads(t, evening, reply, published = true, confirmLate = false, recent = "") {
   const {runCalendarReminders} = await import('../src/calendar.js');
   const env=setup(t);
   env.GEMINI_API_KEY='mock';
@@ -754,6 +754,8 @@ async function simulateThreads(t, evening, reply, published = true, confirmLate 
   put.run('draft','2026-12-29T18:00:00Z','ready','UnconfirmedScene');
   env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc)
     VALUES ('th','default','threads','text',?)`).run(new Date(at).toISOString());
+  if (recent) env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,scheduled_utc,status,body_text)
+    VALUES ('last','default','threads','text','2026-12-27T18:30:00Z','published',?)`).run(recent);
   const prompts=[];
   fetch.mock.mockImplementation(async (url,init)=>{
     const req=JSON.parse(init.body);
@@ -777,7 +779,7 @@ async function simulateThreads(t, evening, reply, published = true, confirmLate 
   }
   assert.equal(prompts.length,1);
   assert.doesNotMatch(prompts[0],/UnconfirmedScene|lead content strategist|80-240/);
-  return {prompt:prompts[0],item:slot(env,'th')};
+  return {prompt:prompts[0],item:slot(env,'th'),env};
 }
 
 test('Kyiv morning continues yesterday and accepts a short observation without a question',async t=>{
@@ -794,6 +796,7 @@ test('Kyiv evening uses today and selects the conversational option in one reque
   const body='Ти б сказав другу, що тобі не подобається його дівчина?';
   const {prompt,item}=await simulateThreads(t,true,{body_text:'Це класичний мікроудар.',alternative:body});
   assert.match(prompt,/Evening:/);
+  assert.equal(JSON.parse(item.publish_receipt_json).threads_source.slot_id,'d');
   assert.match(prompt,/TodayScene/);
   assert.doesNotMatch(prompt,/YesterdayScene/);
   assert.equal(item.body_text,body);
@@ -809,6 +812,7 @@ test('evening text waits for late Instagram confirmation without generating twic
 test('an unconfirmed Instagram post leaves Threads independent',async t=>{
   const {prompt,item}=await simulateThreads(t,true,{body_text:'Хто теж пише відповідь у голові й забуває її надіслати?'},false);
   assert.doesNotMatch(prompt,/YesterdayScene|TodayScene/);
+  assert.equal(JSON.parse(item.publish_receipt_json).threads_source.kind,'independent');
   assert.equal(item.status,'ready');
 });
 
@@ -1111,8 +1115,8 @@ test('photo draft reserves once, validates ordered IDs, restricts staging and ex
   const env=setup(t);
   const cache = new Map();
   const origin='https://media.example.org';
-  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TIKTOK_VERIFIED_PHOTO_ORIGIN:origin,
-    TT_PHOTOS:{put:async(k,data,opts)=>{assert.equal(opts.expirationTtl,7200);cache.set(k,data);},get:async k=>cache.get(k)}});
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',WORKER_API_SECRET:'test',TT_PHOTO_INBOX:'enabled',TIKTOK_VERIFIED_PHOTO_ORIGIN:origin,
+    TT_PHOTOS:{put:async(k,data,opts)=>{assert.equal(opts.expirationTtl,7200);cache.set(k,{value:data,metadata:opts.metadata});},getWithMetadata:async k=>cache.get(k)||{}}});
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
   addJob(env);
   env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
@@ -1131,11 +1135,21 @@ test('photo draft reserves once, validates ordered IDs, restricts staging and ex
   const {lease}=await (await post({})).json();
   assert.ok(lease);
   assert.equal((await post({})).status,409);
-  const {url}=await (await post({op:'slide',lease,jpeg:'/9j/2Q=='})).json();
+  const slide={op:'slide',lease,jpeg:'/9j/2Q==',index:0};
+  assert.equal((await post({...slide,index:1})).status,409);
+  assert.equal((await post({...slide,jpeg:'!!'})).status,409);
+  const {url}=await (await post(slide)).json();
+  assert.equal((await post(slide)).status,409);
+  assert.equal((await post({op:'seal',lease})).status,409);
+  assert.equal((await post({...slide,index:1})).status,200);
+  assert.equal((await post({op:'seal',lease})).status,200);
+  assert.equal((await post({op:'seal',lease})).status,409);
   assert.ok(url.startsWith(origin+'/tt-slides/'));
   const get=method=>app.fetch(new Request(url,{method}),env,{});
   assert.equal((await get('HEAD')).headers.get('content-type'),'image/jpeg');
   assert.equal((await get('GET')).status,200);
+  t.mock.timers.tick(7200001);
+  assert.equal((await get('GET')).status,404);
   cache.clear();
   assert.equal((await get('GET')).status,404);
   await action(env,'cal_done','slides');
@@ -1169,4 +1183,279 @@ test('photo Inbox requires explicit deployment choice, HTTPS Worker and dedicate
   for (const url of ['http://media.example.org','https://media.example.org/x','https://u:p@media.example.org']) {
     assert.equal(photoOrigin({...env,WORKER_PUBLIC_URL:url}),'');
   }
+});
+
+async function reviewFixture(t) {
+  const app=(await import('../src/index.js')).default;
+  const env=setup(t);
+  Object.assign(env,{TELEGRAM_CHAT_ID:"123",TELEGRAM_WEBHOOK_SECRET:"demo",WORKER_API_SECRET:"internal",
+    TELEGRAM_BOT_TOKEN:"token",GH_DISPATCH_TOKEN:"demo"});
+  const messages=[], jobs=[];
+  fetch.mock.mockImplementation(async (url,opts)=>{
+    const data=JSON.parse(opts.body);
+    if(url.includes('api.github.com')){
+      jobs.push(data);
+      return new Response(null,{status:204});
+    }
+    if(url.endsWith('/sendMessage')) messages.push(data);
+    return Response.json({ok:true,result:{message_id:messages.length}});
+  });
+  env.sql.exec(`INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at,title,views,url)
+    VALUES ('default','tiktok','1234567890123456789','2025-01-01','Post',1201,'https://example.org/photo/1'),
+    ('default','tiktok','42','2025-02-01','Second',19,''),
+    ('other','tiktok','55','2025-02-01','Private',22,'')`);
+  const chat={type:"private",id:123}, from={id:123};
+  const api=(body,secret="internal")=>app.fetch(new Request("https://example.org/api/tiktok/screen",{
+    method:"POST",headers:{"X-Worker-Secret":secret},body:JSON.stringify(body)}),env,{});
+  const hook=update=>app.fetch(new Request("https://example.org/telegram/webhook",{
+    method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"demo"},body:JSON.stringify(update)}),env,{});
+  const press=data=>hook({callback_query:{id:"cb",data,message:{chat},from}});
+  const upload=(id,extra={})=>hook({message:{chat,from,reply_to_message:{message_id:id,from:{is_bot:true}},
+    photo:[{file_id:"privateRef"}],...extra}});
+  const count=()=>env.sql.prepare("SELECT COUNT(*) AS n FROM tt_screen_history").get().n;
+  const metrics={updated:'2025-03-01',views_display:['1,200','1.2K'],kind:'carousel',avg_photos:2.4,photos:4,
+    likes:45,comments:2,shares:3,saves:30,followers:6};
+  await hook({message:{chat,from,text:"/ttstats"}});
+  const rows=messages[0].reply_markup.inline_keyboard;
+  assert.equal(rows.length,2);
+  await press(rows[1][0].callback_data);
+  assert.match(messages.at(-1).text,/1234567890123456789/);
+  return {env,api,press,upload,count,metrics,messages,jobs};
+}
+
+test('owner reply, one-shot OCR, review before save, no snapshot overwrites or API pollution',async t=>{
+  const {env,api,press,upload,count,metrics,messages,jobs}=await reviewFixture(t);
+  await upload(999);
+  await upload(2,{from:{id:99}});
+  assert.equal(jobs.length,0);
+  await Promise.all([upload(2),upload(2)]);
+  assert.equal(jobs.length,1);
+  assert.deepEqual(Object.keys(jobs[0].inputs),['request_id']);
+  const req=jobs[0].inputs;
+  assert.equal((await api({...req,op:'claim'},'wrong')).status,403);
+  assert.equal((await (await api({...req,op:'claim'})).json()).file_id,'privateRef');
+  assert.equal((await api({...req,op:'claim'})).status,409);
+  await api({...req,op:'result',metrics});
+  assert.equal(count(),0);
+  const accept=messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.ok(accept.length<=64);
+  await Promise.all([press(accept),press(accept)]);
+  assert.equal(count(),1);
+  assert.equal(env.sql.prepare("SELECT views FROM analytics_videos WHERE title='Post'").get().views,1201);
+  assert.equal((await internalGet(env,"backup/export?table=tt_screen_requests")).status,400);
+  assert.equal((await (await internalGet(env,"backup/export?table=tt_screen_history")).json()).total_rows,1);
+  env.WORKER_API_SECRET="internal";
+  await press("tts:pick1234567890123456789");
+  await upload(messages.length);
+  await api({...jobs[1].inputs,op:'claim'});
+  await api({...jobs[1].inputs,op:'result',metrics:{...metrics,saves:456}});
+  await press(messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(count(),1);
+  assert.equal(JSON.parse(env.sql.prepare('SELECT payload FROM tt_screen_history').get().payload).saves,30);
+});
+
+test('expired, cancelled, wrong-format and stale measurements never enter history',async t=>{
+  const {env,api,press,upload,count,metrics,messages,jobs}=await reviewFixture(t);
+  await upload(2);
+  const req=jobs[0].inputs;
+  env.sql.exec('UPDATE tt_screen_requests SET expires=1');
+  assert.equal((await api({...req,op:'claim'})).status,409);
+  for(const changes of [{kind:'video',avg_seconds:6,completion_pct:14},{updated:'2001-01-01'},{photos:1},{}]){
+    await press("tts:pick1234567890123456789");
+    await upload(messages.length);
+    const job=jobs.at(-1).inputs;
+    await api({...job,op:'claim'});
+    const data=await (await api({...job,op:'result',metrics:{...metrics,...changes}})).json();
+    assert.equal(data.review,Object.keys(changes).length===0);
+    await press("tts:no"+job.request_id);
+    await press("tts:yes"+job.request_id);
+    assert.equal(count(),0);
+  }
+});
+
+test('legacy video links with no duration allow a verified carousel overview, timed videos reject it',async t=>{
+  const {env,api,press,upload,metrics,messages,jobs,count}=await reviewFixture(t);
+  env.sql.exec("UPDATE analytics_videos SET url='https://example.org/video/1', duration_sec=0 WHERE title='Post'");
+  for (const duration of [0,10]) {
+    env.sql.prepare("UPDATE analytics_videos SET duration_sec=? WHERE title='Post'").run(duration);
+    await press("tts:pick1234567890123456789");
+    assert.match(messages.at(-1).text,/2025-01-01 02:00/);
+    await upload(messages.length);
+    const job=jobs.at(-1).inputs;
+    await api({...job,op:'claim'});
+    const data=await (await api({...job,op:'result',metrics})).json();
+    assert.equal(data.review,duration===0);
+    if (duration===0) assert.match(messages.at(-1).text,/2.4 \/ 4/);
+    await press("tts:no"+job.request_id);
+    assert.equal(count(),0);
+  }
+});
+
+test('an owner can review a video snapshot without turning rounded views into counters',async t=>{
+  const {env,api,press,upload,metrics,messages,jobs,count}=await reviewFixture(t);
+  env.sql.exec("UPDATE analytics_videos SET url='https://example.org/video/42', duration_sec=10 WHERE title='Second'");
+  await press("tts:pick42");
+  await upload(messages.length);
+  const job=jobs.at(-1).inputs;
+  await api({...job,op:'claim'});
+  const video={...metrics,kind:'video',avg_seconds:12.6,completion_pct:42.3,views_display:['12K','12.3K']};
+  assert.equal((await (await api({...job,op:'result',metrics:video})).json()).review,true);
+  await press(messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(count(),1);
+  const snapshot=JSON.parse(env.sql.prepare("SELECT payload FROM tt_screen_history WHERE post='42'").get().payload);
+  assert.equal(snapshot.avg_seconds,12.6);
+  assert.equal(snapshot.completion_pct,42.3);
+  assert.ok(!('photos' in snapshot) && !('views' in snapshot));
+});
+
+test('briefing identifies tomorrow’s gap in Kyiv and bounds the preview across New Year', async t => {
+  const { buildMorningPage } = await import('../src/reports.js');
+  const env = setup(t);
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('ui_lang','uk')");
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-30T05:00:00Z')});
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tg_publish_mode','auto')");
+  await sync(env);
+  env.sql.exec(`UPDATE calendar_slots SET status='ready' WHERE platform IN ('instagram','tiktok')
+    OR (platform='youtube' AND scheduled_utc LIKE '2026-12-30%')`);
+  const brief = await buildMorningPage(env);
+  assert.match(brief,/48 год · <b>1<\/b>\n🔴 <b>31\.12,? 19:35<\/b> · YouTube Shorts/);
+  env.sql.exec(`UPDATE calendar_slots SET status='ready' WHERE platform='youtube';
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status) VALUES
+    ('gap1','default','2026-12-31T22:15:00.000Z','instagram','reels','draft'),
+    ('gap2','default','2026-12-31T22:20:00.000Z','youtube','shorts','empty'),
+    ('gap3','default','2026-12-31T22:25:00.000Z','youtube','shorts','empty'),
+    ('gap4','default','2026-12-31T22:30:00.000Z','youtube','shorts','empty')`);
+  const multi = await buildMorningPage(env);
+  assert.match(multi,/48 год · <b>4<\/b>\n🟡 <b>01\.01,? 00:15<\/b> · Instagram Reels · Чернетка/);
+  assert.match(multi,/00:25/);
+  assert.doesNotMatch(multi,/00:30/);
+  env.sql.exec("UPDATE calendar_slots SET status='ready' WHERE slot_id LIKE 'gap%'");
+  assert.match(await buildMorningPage(env),/нічого заповнювати не потрібно/);
+});
+
+test('Threads skips a stock tag question and keeps the source private through publication',async t=>{
+  const body='Ти б зізнався, що образився ще вчора, чи вже пізно?';
+  const {env,item}=await simulateThreads(t,false,{body_text:'Знову відкриваю старий чат. ЗНАЙОМО?! 🙃',alternative:body});
+  assert.equal(item.body_text,body);
+  const source=JSON.parse(item.publish_receipt_json).threads_source;
+  assert.equal(source.slot_id,'y');
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('ui_lang','uk')");
+  assert.match((await screen(env,'cal_open','th')).text,/Тема з Instagram · 28\.12 · YesterdayScene/);
+  env.THREADS_ACCESS_TOKEN='mock';
+  env.THREADS_POLL_DELAY_MS=0;
+  const sent=[], notices=[];
+  fetch.mock.mockImplementation(async (url,init)=>{
+    if (url.includes('graph.threads.net')) {
+      if (url.endsWith('/threads')) sent.push(init.body.get('text'));
+      return Response.json({id:'mockpost',status:'FINISHED'});
+    }
+    if (url.endsWith('/sendMessage')) notices.push(JSON.parse(init.body).text);
+    return Response.json({ok:true});
+  });
+  t.mock.timers.tick(15*60000);
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  await runCalendarReminders(env);
+  await runCalendarReminders(env);
+  assert.deepEqual(sent,[body]);
+  assert.equal(slot(env,'th').status,'published');
+  const receipt=JSON.parse(slot(env,'th').publish_receipt_json);
+  assert.equal(receipt.post_id,'mockpost');
+  assert.deepEqual(receipt.threads_source,source);
+  assert.match(notices.join(' '),/Тема з Instagram · 28\.12 · YesterdayScene/);
+});
+
+test('Threads avoids a repeated last question despite a different opening',async t=>{
+  const body='Коли ти востаннє йшов з гостей, бо просто хотів додому?';
+  const {item}=await simulateThreads(t,true,{body_text:'Усміхаюсь і киваю. Як ти кажеш ні?',alternative:body},
+    true,false,'Колега просить підмінити. Як ти кажеш ні?');
+  assert.equal(item.body_text,body);
+});
+
+test('Threads prefers a specific question and allows a natural use of a familiar word',async t=>{
+  const body='Чому в незнайомому місті кожне друге обличчя здається знайомим?';
+  const {item}=await simulateThreads(t,false,{body_text:'На вокзалі знову когось упізнав.',alternative:body});
+  assert.equal(item.body_text,body);
+});
+
+test('two canned Ukrainian questions leave the slot available for retry',async t=>{
+  const {item}=await simulateThreads(t,false,{body_text:'Цілий день збираюся подзвонити. Було таке?',alternative:'А ти?'});
+  assert.equal(item.status,'empty');
+  assert.equal(item.body_text,'');
+});
+
+for (const failure of ['gateway','disconnect','rejected']) {
+  test('Stage 2 dispatch '+failure+' keeps other reminders running and handles late receipts',async t=>{
+    const {runCalendarReminders}=await import('../src/calendar.js');
+    const env=setup(t);
+    env.GH_DISPATCH_TOKEN='mock';
+    env.TELEGRAM_CHAT_ID='1';
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-01T10:00:00Z')});
+    addJob(env);
+    env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+      INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text)
+      VALUES('clip','default','2026-10-01T10:00:00.000Z','tiktok','video','ready','j','t3','Caption'),
+            ('other','default','2026-10-01T10:04:00.000Z','x','text','ready','','t0','Other')`);
+    let attempts=0;
+    const notices=[];
+    fetch.mock.mockImplementation(async (url,init)=>{
+      if(url.includes('/dispatches')){
+        attempts++;
+        if(failure==='disconnect') throw Error('connection closed');
+        return new Response('',{status:failure==='gateway'?502:422});
+      }
+      notices.push(JSON.parse(init.body));
+      return Response.json({ok:true,result:{message_id:1}});
+    });
+    await runCalendarReminders(env);
+    await runCalendarReminders(env);
+    assert.equal(slot(env,'other').reminder_sent,1);
+    assert.equal(attempts,1);
+    const manual=JSON.stringify(notices).includes('cal_done:clip');
+    if(failure==='rejected'){
+      assert.equal(manual,true);
+      return;
+    }
+    assert.equal(manual,false);
+    assert.equal(slot(env,'clip').status,'publishing');
+    assert.equal(notices.filter(n=>n.text?.includes('TikTok')).length,1);
+    await action(env,'cal_pub_now','clip');
+    assert.equal(attempts,1);
+    await finalizeCalendarSlotResult(env,{slotId:'clip',jobId:'j',platform:'tiktok',status:'published',externalId:'p'});
+    assert.equal(slot(env,'clip').status,'published');
+  });
+}
+
+test('manual YouTube publish with lost reply cannot be started by a second tap',async t=>{
+  const env=setup(t);
+  env.GH_DISPATCH_TOKEN='mock';
+  env.TELEGRAM_CHAT_ID='1';
+  addJob(env);
+  env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier)
+    VALUES('short','default',?,'youtube','shorts','ready','j','t3')`).run(later);
+  let calls=0;
+  fetch.mock.mockImplementation(async url=>{
+    if(url.includes('/dispatches')){
+      calls++;
+      return new Response('',{status:503});
+    }
+    return Response.json({ok:true});
+  });
+  await action(env,'cal_pub_now','short');
+  await action(env,'cal_pub_now','short');
+  assert.equal(calls,1);
+  assert.equal(slot(env,'short').status,'publishing');
+});
+
+test('reapplying the release schema preserves a full calendar, jobs and settings',async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-30T05:00:00Z')});
+  addJob(env);
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'),('tiktok_publish_mode','inbox')");
+  await sync(env);
+  const read=()=>['jobs','calendar_slots','settings'].map(table=>env.sql.prepare('SELECT * FROM '+table+' ORDER BY rowid').all());
+  const before=read();
+  assert.ok(before[1].length>=49);
+  env.sql.exec(schema);
+  env.sql.exec(schema);
+  assert.deepEqual(read(),before);
 });

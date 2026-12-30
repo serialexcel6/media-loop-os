@@ -1,3 +1,4 @@
+import { statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
   finalizeCalendarSlotResult,
@@ -106,7 +107,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.7.5";
+const OS_VERSION = "6.7.6";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -912,6 +913,10 @@ export default {
       return Response.json({ ok: true, service: "media-loop-os-hub", stage: OS_VERSION });
     }
 
+    if (request.method === "POST" && url.pathname === "/api/tiktok/screen") {
+      if (!isAuthorizedInternal(request, env)) return new Response(null,{status:403});
+      return statsResult(env, await request.json().catch(()=>null));
+    }
     if (url.pathname.startsWith("/tt-slides/")) return serveSlide(request, env);
     if (request.method === "POST" && url.pathname === "/api/tiktok/photos") {
       if (!env.WORKER_API_SECRET || !isAuthorizedInternal(request, env)) return new Response(null, {status:403});
@@ -1037,7 +1042,7 @@ export default {
         "brands", "jobs", "approvals", "interruptions",
         "analytics_daily", "analytics_videos", "tiktok_accounts",
         "competitors", "competitor_outliers", "morning_pages",
-        "settings", "calendar_slots",
+        "settings", "calendar_slots", "tt_screen_history",
       ];
       const reqTable = String(url.searchParams.get("table") || "").trim();
       if (reqTable && !allTables.includes(reqTable)) {
@@ -1408,6 +1413,26 @@ export default {
         } catch {}
       }
 
+      const cb = update.callback_query;
+      const message = cb?.message || update.message;
+      const actor = cb?.from || message?.from;
+      if (message?.chat?.type === "private" && !actor?.is_bot && actor?.id &&
+          String(actor.id) === String(env.TELEGRAM_CHAT_ID) && actor.id === message.chat.id) {
+        if (cb?.data?.startsWith("tts:")) {
+          await tgApi(env.TELEGRAM_BOT_TOKEN,"answerCallbackQuery",{callback_query_id:cb.id}).catch(()=>{});
+          await statsAction(env,cb.data.slice(4));
+          return Response.json({ok:true});
+        }
+        if (!cb && /^\/ttstats(?:@\w+)?(?:\s+\d{1,25})?$/.test(message.text?.trim() || "")) {
+          const id = message.text.trim().split(/\s+/)[1];
+          await statsAction(env,id?"pick"+id:"list0");
+          return Response.json({ok:true});
+        }
+        if (!cb && (message.photo || message.document) && message.reply_to_message) {
+          await statsImage(env,message);
+          return Response.json({ok:true});
+        }
+      }
       if (update.callback_query) {
         await handleCallback(env, ctx, update.callback_query, request.url);
         return Response.json({ ok: true });
@@ -1456,6 +1481,7 @@ export default {
         const active = await getActiveBrand(env);
         const now = new Date();
         await Promise.all([
+          cleanScreens(env).catch((e) => notifyCronError("screen_cleanup", e)),
           syncTelegramAnalytics(env, active).catch((e) => notifyCronError("sync_tg", e)),
           syncInstagramAnalytics(env, active).catch((e) => notifyCronError("sync_ig", e)),
           syncThreadsAnalytics(env, active).catch((e) => notifyCronError("sync_threads", e)),
