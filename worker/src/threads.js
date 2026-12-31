@@ -228,6 +228,9 @@ export async function syncThreadsAnalytics(env, brandSlug) {
     `${TH_API_BASE}/${encodeURIComponent(userId)}/threads?fields=id,text,timestamp,media_type,permalink&limit=15&access_token=${encodeURIComponent(token)}`
   );
   const postsJson = await postsRes.json().catch(() => ({}));
+  if (!postsRes.ok || postsJson?.error || (!Array.isArray(postsJson?.data) && postsJson?.meta?.result_count !== 0)) {
+    return { ok: false, reason: "posts_unavailable_" + postsRes.status };
+  }
   const items = Array.isArray(postsJson?.data) ? postsJson.data : [];
 
   const videos = [];
@@ -245,7 +248,7 @@ export async function syncThreadsAnalytics(env, brandSlug) {
       comments: ins.replies,
       shares: ins.reposts + ins.quotes,
       saves: 0,
-      published_at: p.timestamp || new Date().toISOString(),
+      published_at: p.timestamp || null,
       source: "threads_api",
     });
   }

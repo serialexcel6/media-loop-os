@@ -1985,3 +1985,40 @@ test('a title edit during cooldown cancels recovery',async t=>{
   await tick();
   assert.equal(calls.length,1);
 });
+
+test('Meta dates and unique published IDs survive repeated schema and sync', async t => {
+  const env = setup(t);
+  const { upsertAnalytics, buildAnalyticsDashboard } = await import('../src/analytics.js');
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES('tg_channel_default','{"username":"test"}');
+    INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at,updated_at)
+      VALUES ('default','instagram','ig_7','2026-12-01T22:20:00+0000','2026-12-02');
+    INSERT INTO calendar_slots(slot_id,brand_slug,platform,external_id,format,status,target_tier,scheduled_utc)
+      VALUES ('a','default','instagram','7','carousel','published','T2.1',''),
+             ('b','default','threads','7','text','published','T0',''),
+             ('c','default','threads','th_7','text','published','T0',''),
+             ('d','default','telegram','7','text','published','T0',''),
+             ('e','other','instagram','7','carousel','published','T3',''),
+             ('f','default','instagram','7','carousel','ready','T3','');`);
+  env.sql.exec(schema);
+  env.sql.exec(schema);
+  const videos = [['threads','th_7'],['telegram','tg_test_7'],['telegram','tg_else_7']]
+    .map(([platform,video_id]) => ({platform,video_id,published_at:'2026-12-01T22:01:00+0000'}));
+  for(let i=0;i<2;i++) await upsertAnalytics(env,{brand_slug:brand,videos});
+  assert.deepEqual(env.sql.prepare('SELECT tier FROM analytics_videos ORDER BY id').all().map(r=>r.tier),['t2.1','','t0','']);
+  assert.equal(env.sql.prepare("SELECT updated_at FROM analytics_videos WHERE video_id='ig_7'").get().updated_at,'2026-12-02');
+  assert.equal(env.sql.prepare('SELECT count(datetime(published_at)) n FROM analytics_videos').get().n,4);
+  assert.match(await buildAnalyticsDashboard(env,brand,'quality'),/Telegram · 2 \/ 2 \/ 1 \/ 1/);
+  assert.match(await buildAnalyticsDashboard(env,brand,'instagram'),/02\.12/);
+});
+
+test('analytics includes posts below rank 250 and counts confirmed screens once',async t=>{
+  const env=setup(t);
+  const { buildAnalyticsDashboard }=await import('../src/analytics.js');
+  env.sql.exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<251)
+    INSERT INTO analytics_videos(brand_slug,platform,video_id,views)
+      SELECT 'default','tiktok',i,i FROM seq;
+    INSERT INTO tt_screen_history(brand,post,day,payload) VALUES
+      ('default','1','2026-12-01','{}'),('default','1','2026-12-02','{}'),('other','2','2026-12-03','{}');`);
+  assert.match(await buildAnalyticsDashboard(env,brand,'quality'),/1 of 251 posts/);
+  for(const tab of ['overview','tiktok']) assert.match(await buildAnalyticsDashboard(env,brand,tab),/251 posts/);
+});

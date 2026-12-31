@@ -199,3 +199,30 @@ CREATE TABLE IF NOT EXISTS tt_screen_history (
   payload TEXT NOT NULL, saved_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY(brand,post,day)
 );
+
+-- Meta returns UTC as +0000, which SQLite cannot parse.
+UPDATE analytics_videos SET published_at=substr(published_at,1,length(published_at)-5)||'Z'
+WHERE platform IN ('instagram','threads') AND substr(published_at,-5)='+0000'
+  AND datetime(replace(published_at,'+0000','Z')) IS NOT NULL;
+
+-- Only one published slot per analytics record and vice versa.
+CREATE VIEW IF NOT EXISTS analytics_slot_links AS
+WITH slots AS (
+  SELECT c.*, CASE c.platform
+    WHEN 'instagram' THEN 'ig_' WHEN 'threads' THEN 'th_' WHEN 'x' THEN 'x_'
+    WHEN 'telegram' THEN 'tg_'||(
+      SELECT CASE WHEN json_valid(value) THEN nullif(json_extract(value,'$.username'),'') END
+      FROM settings WHERE key='tg_channel_'||c.brand_slug
+    )||'_' ELSE '' END AS prefix
+  FROM calendar_slots c WHERE c.status='published' AND trim(c.external_id)!=''
+), pairs AS (
+  SELECT a.id AS analytics_id,c.slot_id,c.format,c.source,c.target_tier,
+    count(*) OVER (PARTITION BY a.id) AS slots_found,
+    count(*) OVER (PARTITION BY c.slot_id) AS records_found
+  FROM slots c JOIN analytics_videos a ON a.brand_slug=c.brand_slug AND a.platform=c.platform
+    AND (a.video_id=c.prefix||c.external_id OR
+        (a.video_id=c.external_id AND (c.platform!='telegram' OR
+          substr(a.video_id,1,length(c.prefix))=c.prefix)))
+)
+SELECT analytics_id,slot_id,format,source,target_tier FROM pairs
+WHERE slots_found=1 AND records_found=1;
