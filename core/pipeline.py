@@ -730,6 +730,9 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         return 1
 
     audio_wav = out_dir / f"{job_id}_voice.wav"
+    scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
+    if not scene_media:
+        raise RuntimeError("No saved scenes for repair")
     revoiced = False
     if need_revoice:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -758,7 +761,6 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
         download_file(g_token, audio_file_id, audio_wav)
         duration = probe_duration(audio_wav)
 
-    scene_media = download_folder_media(g_token, scenes_folder_id, out_dir / "scenes")
     ai_scene_fixes = list(ai_fix_plan.get("scene_fixes") or [])[:4]
     ai_scenes_repaired = 0
     repaired_scene_nums: list[str] = []
