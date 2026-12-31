@@ -825,6 +825,7 @@ export default {
   cal_st_processing: "⏳ TikTok accepted the file. Check Inbox for the draft",
   cal_st_inbox: "📥 Draft in TikTok Inbox. Publish it in the app",
   cal_st_match: "🔎 Possible duplicate. Check the platform",
+  cal_inbox_refs: "TikTok Inbox · {n} without public post ID (slots 1–8 days ago)",
   cal_links: "Analytics matches by ID · {n}/{total} (slots 1–8 days ago, excluding X)",
   cal_st_check: "🔎 No confirmation. Check the platform",
   cal_st_manual: "✋ Manual publication required",
