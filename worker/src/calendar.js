@@ -1058,15 +1058,8 @@ function medianOf(nums) {
 // Report historical comparisons only. Never rewrite a template from these data.
 export async function computeOptimalPublishTimes(env, brandSlug) {
   const rows = await env.DB.prepare(
-    `WITH confirmed AS (
-       SELECT platform, external_id, format, source
-       FROM calendar_slots
-       WHERE brand_slug = ?1 AND status = 'published' AND external_id != ''
-       GROUP BY platform, external_id HAVING COUNT(*) = 1
-     )
-     SELECT a.platform, c.format, a.views, unixepoch(a.published_at) AS ts
-     FROM analytics_videos a JOIN confirmed c
-       ON c.platform = a.platform AND c.external_id = a.video_id
+    `SELECT a.platform, c.format, a.views, unixepoch(a.published_at) AS ts
+     FROM analytics_videos a JOIN analytics_slot_links c ON a.id=c.analytics_id
      WHERE a.brand_slug = ?1 AND c.source != 'yt_l1_crosspost'
        AND a.views >= 0 AND unixepoch(a.published_at) BETWEEN unixepoch('now','-90 days')
        AND unixepoch('now','-1 day')`
