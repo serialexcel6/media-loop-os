@@ -53,7 +53,7 @@ def _worker_request(method: str, path: str, payload: dict | None = None) -> dict
     try:
         # Publishing POSTs cannot be replayed safely after a lost response.
         publish_post = method == "POST" and path in {
-            "/api/tiktok/photos", "/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish",
+            "/api/calendar/slots/claim-run", "/api/tiktok/photos", "/api/instagram/publish", "/api/instagram/finish", "/api/threads/publish",
         }
         with urlopen_with_retry(req, timeout=150 if path in ("/api/threads/publish", "/api/instagram/publish") else 30, max_attempts=1 if publish_post else 4) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -285,6 +285,16 @@ def main() -> int:
     script = json.loads(job.get("script_json") or "{}")
     video_meta = json.loads(job.get("video_meta_json") or "{}")
     tier = str(video_meta.get("tier") or "t3").lower()
+
+    if slot_id:
+        claim = _worker_request("POST", "/api/calendar/slots/claim-run", {
+            "slot_id": slot_id, "job_id": job_id, "platform": only,
+            "brand": job.get("brand_slug") or os.environ.get("DEFAULT_BRAND") or "default",
+            "expected_meta": job.get("video_meta_json"), "expected_script": job.get("script_json"),
+        })
+        if claim.get("ok") is not True:
+            print("[publish] Slot already claimed or no longer eligible. No upload.", flush=True)
+            return 0
 
     out_dir = Path("build_publish").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -772,6 +782,7 @@ def main() -> int:
 
     # Record the outcome before sending any optional Telegram notification.
     saved = True
+    button_id = slot_id
     for plat, out in slot_outcomes.items():
         try:
             result = _worker_request("POST", "/api/calendar/slots/finalize-by-job", {
@@ -780,6 +791,7 @@ def main() -> int:
                 "external_url": out.get("external_url", ""), "receipt": out,
             })
             if slot_id:
+                button_id = result.get("button_id") or slot_id
                 replay = (out["status"] == "published" and result.get("status") == "published"
                           and out.get("external_id") and result.get("external_id") == out["external_id"])
                 if not result.get("ok") or (result.get("ignored") and not replay):
@@ -836,11 +848,11 @@ def main() -> int:
             continue
         if slot_id and slot_outcomes[only]["status"] != "failed":
             continue
-        callback = f"cal_pub_now:{slot_id}" if slot_id else f"retry_{key}:{job_id}"
+        callback = f"cal_pub_now:{button_id}" if slot_id else f"retry_{key}:{job_id}"
         retry_buttons.append([{"text": label_map[key], "callback_data": callback}])
     tt_mode = slot_outcomes.get("tiktok", {}).get("mode")
     if saved and slot_id and (tt_mode == "inbox" or (tt_mode == "manual" and (is_static_t1 or tier in ("t2", "t2_1")))):
-        retry_buttons.append([{"text": t("pub_btn_mark_done"), "callback_data": f"cal_done:{slot_id}"}])
+        retry_buttons.append([{"text": t("pub_btn_mark_done"), "callback_data": f"cal_done:{button_id}"}])
 
     reply_markup = {"inline_keyboard": retry_buttons} if retry_buttons else None
     notices = [("\n\n".join(report_lines), {"reply_markup": reply_markup})]
