@@ -244,7 +244,7 @@ def upsert_file_in_folder(
     """Updates an existing same-named file in folder_id in place, or uploads a new one if absent."""
     safe_name = remote_name.replace("'", "\\'")
     q = f"name='{safe_name}' and '{folder_id}' in parents and trashed=false"
-    url = f"https://www.googleapis.com/drive/v3/files?q={urllib.parse.quote(q)}&fields=files(id,name,webViewLink)&pageSize=5"
+    url = f"https://www.googleapis.com/drive/v3/files?q={urllib.parse.quote(q)}&fields=files(id,name,webViewLink)&orderBy=modifiedTime%20desc&pageSize=5"
     found = _drive_json(access_token, url).get("files", [])
     if not found:
         return upload_file_to_folder(access_token, file_path, folder_id, remote_name, mime_type)
@@ -523,7 +523,7 @@ def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, st
     out: list[dict[str, str]] = []
     page_token = ""
     for _ in range(20):
-        qp = {"q": q, "fields": "nextPageToken,files(id,name,mimeType,createdTime)", "pageSize": "100"}
+        qp = {"q": q, "fields": "nextPageToken,files(id,name,mimeType,createdTime,modifiedTime)", "pageSize": "100"}
         if page_token:
             qp["pageToken"] = page_token
         res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{urllib.parse.urlencode(qp)}")
@@ -740,6 +740,18 @@ def download_folder_media(access_token: str, folder_id: str, dest_dir: Path) -> 
         if str(f.get("name", "")).lower().endswith(MEDIA_EXTS)
         or str(f.get("mimeType", "")).startswith(("image/", "video/"))
     ]
+    # Old repairs appended new versions. Replaying every copy overwrote the
+    # local file and shifted the indices of all subsequent shots.
+    latest = {}
+    def revision(item):
+        return (item.get("modifiedTime") or item.get("createdTime") or "", item["id"])
+
+    for entry in media_files:
+        match = re.fullmatch(r"scene_(\d+)", Path(entry.get("name", "")).stem, re.I)
+        key = ("scene", int(match[1])) if match else ("name", entry.get("name") or entry["id"])
+        if key not in latest or revision(entry) > revision(latest[key]):
+            latest[key] = entry
+    media_files = list(latest.values())
     media_files.sort(key=lambda x: str(x.get("name", "")).lower())
     downloaded: list[Path] = []
     dest_dir.mkdir(parents=True, exist_ok=True)
