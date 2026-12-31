@@ -366,7 +366,7 @@ async function publishTelegramChannelPost(env, tgChatId, slot) {
           caption: htmlText,
           parse_mode: "HTML",
         });
-        if (photoRes?.ok) return photoRes;
+        if (photoRes?.ok || photoRes?.error_code!==400) return photoRes;
       }
     }
   }
@@ -376,7 +376,7 @@ async function publishTelegramChannelPost(env, tgChatId, slot) {
     parse_mode: "HTML",
     ...preview,
   });
-  if (!res?.ok && /parse entities|can't parse/i.test(String(res?.description || ""))) {
+  if (res?.error_code===400 && /parse entities|can't parse/i.test(String(res?.description || ""))) {
     res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: String(tgChatId),
       text: plainText,
@@ -2245,6 +2245,9 @@ function canDispatchSlot(slot) {
 }
 
 function deliveryLabel(receipt) {
+  if(receipt.stage==="backoff") return "cal_backoff";
+  if(receipt.mode==="retry_exhausted") return "cal_retry_exhausted";
+  if(receipt.mode==="retry_changed") return "cal_retry_changed";
   if (receipt.confirmed_status === "failed") return "cal_st_failed";
   if (receipt.confirmed_status !== "manual_required") return "cal_st_dispatched";
   switch (receipt.mode) {
@@ -2342,7 +2345,8 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
     }
     // Inbox processing may finish after polling ends. Keep explicit owner confirmation available.
     const verify = isDispatched && ["processing", "possible_duplicate", "unconfirmed"].includes(slotReceipt(s).mode);
-    kb.push([
+    if(isDispatched && slotReceipt(s).stage==="backoff") kb.push([{text:t(lang,"cal_btn_verified"),callback_data:`cal_done:${s.slot_id}`}]);
+    else kb.push([
       { text: t(lang, verify ? "cal_btn_verified" : "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
       { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
     ]);
@@ -2394,11 +2398,75 @@ async function stageInstagram(env, s, from) {
     job_id:s.job_id, only:"instagram", slot_id:s.slot_id
   }).catch(()=>null);
   if (!dispatchRejected(result)) return true;
+  if(from==="ready" && await deferRejected(env,s,result,"auto",receipt)) return true;
   const reset = await env.DB.prepare(
     `UPDATE calendar_slots SET status=?, reminder_sent=?, publish_receipt_json=?
      WHERE slot_id=? AND status='dispatched' AND publish_receipt_json=?`
   ).bind(s.status,s.reminder_sent,s.publish_receipt_json,s.slot_id,receipt).run();
   return reset.meta?.changes !== 1;
+}
+
+// Only a rejected scheduled workflow may enter this queue. A timeout or 5xx
+// may already have started Stage 2. Never replay those requests.
+const retrySettings = {youtube:"youtube_privacy",telegram:"tg_publish_mode",instagram:"ig_publish_mode",tiktok:"tiktok_publish_mode"};
+const retryRevision = (s,j) => templateRevision(s.brand_slug,[s.slot_id,s.job_id,s.platform,s.format,s.target_tier,
+  s.scheduled_utc,s.title,s.body_text,s.extra_text,s.drive_url,j.status,j.video_meta_json,j.script_json]);
+
+async function deferRejected(env,s,result,mode,expected=s.publish_receipt_json){
+  if(result?.status!==429 || !mode || !s.job_id || s.external_id || s.external_url) return false;
+  const now=Date.now(), due=now+Math.max(60000,result.retryMs||0);
+  const tooLate=!Number.isFinite(due) || due>Date.parse(s.scheduled_utc)+25*60000;
+  const j=s.dispatchSnapshot;
+  const receipt=tooLate||!j ? JSON.stringify({mode:"retry_exhausted",confirmed_status:"manual_required"}) : JSON.stringify({stage:"backoff",reason:"github_429",due,mode,revision:await retryRevision(s,j)});
+  await env.DB.prepare(`UPDATE calendar_slots SET status='dispatched',reminder_sent=?,
+    publish_receipt_json=?,updated_at=datetime('now') WHERE slot_id=? AND brand_slug=? AND job_id=?
+    AND scheduled_utc=? AND status=? AND publish_receipt_json=? AND external_id='' AND external_url=''`)
+    .bind(tooLate||!j?0:1,receipt,s.slot_id,s.brand_slug,s.job_id,s.scheduled_utc,expected===s.publish_receipt_json?"publishing":"dispatched",expected).run();
+  // A competing update owns the result. Never roll it back.
+  return true;
+}
+
+async function resumeRejected(env,brand,now){
+  const rows=await env.DB.prepare(`SELECT c.*,j.status AS job_status,j.video_meta_json,j.script_json
+    FROM calendar_slots c LEFT JOIN jobs j ON j.job_id=c.job_id AND j.brand_slug=c.brand_slug
+    WHERE c.brand_slug=? AND c.status='dispatched'
+    AND CASE WHEN json_valid(c.publish_receipt_json) THEN
+      json_extract(c.publish_receipt_json,'$.stage')='backoff' AND json_extract(c.publish_receipt_json,'$.due')<=? ELSE 0 END
+    ORDER BY c.scheduled_utc LIMIT 5`).bind(brand,now).all();
+  for(const s of rows.results){
+    const r=slotReceipt(s),setting=retrySettings[s.platform];
+    const meta=queueJson(s.video_meta_json);
+    const slides=s.platform==="instagram" && s.format==="carousel";
+    const photo=s.platform==="tiktok" && ["photo","carousel"].includes(s.format);
+    const mode=setting && await env.DB.prepare("SELECT lower(trim(value)) AS value FROM settings WHERE key=?").bind(setting).first();
+    const externalKey={youtube:"youtube_video_id",tiktok:"tiktok_publish_id",instagram:"instagram_media_id",telegram:"telegram_message_id"}[s.platform];
+    const valid=externalKey && !meta[externalKey] && mode?.value===r.mode && r.reason==="github_429" && env.GH_DISPATCH_TOKEN &&
+      now<=Date.parse(s.scheduled_utc)+30*60000 && !s.external_id && !s.external_url &&
+      ["scheduled","vaulted","approved"].includes(s.job_status) &&
+      (!slides || (igSlidesEligible(env,meta)&&!meta.instagram_media_id)) &&
+      (!photo || (photoEligible(env,meta,s.format)&&!meta.tiktok_photo_inbox_confirmed)) &&
+      r.revision===await retryRevision(s,{...s,status:s.job_status});
+    const stop=async (expected,reason)=>env.DB.prepare(`UPDATE calendar_slots SET reminder_sent=0,
+      publish_receipt_json=?,updated_at=datetime('now') WHERE slot_id=? AND brand_slug=? AND job_id=?
+      AND status='dispatched' AND publish_receipt_json=?`)
+      .bind(JSON.stringify({mode:reason,confirmed_status:"manual_required"}),s.slot_id,brand,s.job_id,expected).run();
+    if(!valid){ await stop(s.publish_receipt_json,"retry_changed"); continue; }
+    const receipt=JSON.stringify({platform:s.platform,stage:"dispatched",dispatched_at:new Date(now).toISOString(),
+      mode:slides?"ig_slides":photo?"photo_inbox":s.platform==="tiktok"?r.mode:undefined,
+      privacy:s.platform==="youtube"?r.mode:undefined,retry:1});
+    const claim=await env.DB.prepare(`UPDATE calendar_slots SET publish_receipt_json=?,updated_at=datetime('now')
+      WHERE slot_id=? AND brand_slug=? AND job_id=? AND scheduled_utc=? AND status='dispatched'
+      AND publish_receipt_json=? AND external_id='' AND external_url='' AND platform=? AND format=? AND target_tier=?
+      AND title=? AND body_text=? AND extra_text=? AND drive_url=?
+      AND EXISTS(SELECT 1 FROM settings WHERE key=? AND lower(trim(value))=?)
+      AND EXISTS(SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND status=? AND video_meta_json IS ? AND script_json IS ?)`)
+      .bind(receipt,s.slot_id,brand,s.job_id,s.scheduled_utc,s.publish_receipt_json,s.platform,s.format,s.target_tier,
+        s.title,s.body_text,s.extra_text,s.drive_url,setting,r.mode,s.job_id,brand,s.job_status,s.video_meta_json,s.script_json).run();
+    if(!claim.meta?.changes) continue;
+    const result=await dispatchWorkflow(env,PUBLISH_WORKFLOW,{job_id:s.job_id,only:s.platform,slot_id:s.slot_id}).catch(()=>null);
+    if(dispatchRejected(result)) await stop(receipt,"retry_exhausted");
+    // Success and unknown delivery both wait for a receipt or the late-delivery check.
+  }
 }
 
 function dispatchRejected(result) {
@@ -2513,7 +2581,7 @@ export async function readiness(env,brand,lang) {
 async function reviewDue(env,brand,lang,now) {
   const overdue=new Date(now-30*60000).toISOString();
   const due=await env.DB.prepare(
-    `SELECT slot_id,platform,format,scheduled_utc,status,job_id FROM calendar_slots
+    `SELECT slot_id,platform,format,scheduled_utc,status,job_id,publish_receipt_json FROM calendar_slots
      WHERE brand_slug=? AND reminder_sent=0 AND ((status='ready' AND scheduled_utc<?)
       OR (status='dispatched' AND scheduled_utc<=?)) ORDER BY scheduled_utc LIMIT 5`
   ).bind(brand,overdue,new Date(now).toISOString()).all();
@@ -2524,7 +2592,7 @@ async function reviewDue(env,brand,lang,now) {
     if(!claim.meta?.changes) continue;
     const label=formatSlotTag(r.platform,r.format)+" · "+formatKyivLabel(r.scheduled_utc);
     const res=await tgApi(env.TELEGRAM_BOT_TOKEN,"sendMessage",{chat_id:env.TELEGRAM_CHAT_ID,
-      text:label+"\n"+t(lang,r.status==="ready"?"cal_overdue":"cal_due_review"),
+      text:label+"\n"+t(lang,r.status==="ready"?"cal_overdue":(["retry_changed","retry_exhausted","unconfirmed"].includes(slotReceipt(r).mode)?deliveryLabel(slotReceipt(r)):"cal_due_review")),
       reply_markup:{inline_keyboard:[[{text:label,callback_data:"cal_open:"+r.slot_id}]]}
     }).catch(()=>null);
     if(!res?.ok) await env.DB.prepare("UPDATE calendar_slots SET reminder_sent=0 WHERE "+where+" AND reminder_sent=1").bind(...args).run();
@@ -2537,6 +2605,7 @@ export async function runCalendarReminders(env) {
   await flagLateDeliveries(env, lang).catch(() => console.warn("[calendar] late delivery check failed"));
   const nowMs = Date.now();
   const activeBrand = await getActiveBrand(env);
+  await resumeRejected(env,activeBrand,nowMs).catch(()=>console.warn("[calendar] deferred dispatch check failed"));
   await reviewDue(env,activeBrand,lang,nowMs);
 
   const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
@@ -2630,12 +2699,14 @@ export async function runCalendarReminders(env) {
   ).bind(activeBrand,new Date(nowMs-30*60000).toISOString(),cutoff).all();
 
   for (const s of rows?.results || []) {
+    try {
     let autoFailReason = "";
     let linkedJobMeta = {};
     let linkedJobScript = {};
     if (s.job_id) {
       try {
-        const jr = await env.DB.prepare(`SELECT status, script_json, video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
+        const jr = await env.DB.prepare(`SELECT status, script_json, video_meta_json FROM jobs WHERE job_id = ? AND brand_slug = ?`).bind(s.job_id,s.brand_slug).first();
+        s.dispatchSnapshot=jr;
         if (jr?.video_meta_json) linkedJobMeta = JSON.parse(jr.video_meta_json);
         if (jr?.script_json) linkedJobScript = JSON.parse(jr.script_json);
       } catch {}
@@ -2684,6 +2755,7 @@ export async function runCalendarReminders(env) {
         } else {
           postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
         }
+        if(postRes?.uncertain){await holdUnknown(env,s);continue;}
         if (postRes?.ok) {
           const tgExtId = Array.isArray(postRes?.result)
             ? String(postRes.result[0]?.message_id || "")
@@ -2725,7 +2797,7 @@ export async function runCalendarReminders(env) {
         only: "telegram",
         slot_id: s.slot_id,
       });
-      if (dispatch.uncertain) continue;
+      if (dispatch?.uncertain || await deferRejected(env,s,dispatch,"auto")) continue;
       if (dispatch?.ok) {
         const dispReceipt = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
         await env.DB.prepare(
@@ -2766,7 +2838,7 @@ export async function runCalendarReminders(env) {
         }
         if (s.format === "carousel" && s.job_id && env.GH_DISPATCH_TOKEN && igSlidesEligible(env,linkedJobMeta)) {
           if (await stageInstagram(env,s,"ready")) continue;
-          autoFailReason = t(lang,"cal_fail_ig_car_url");
+          autoFailReason = t(lang,"cal_retry_exhausted");
         } else if (s.format === "carousel" && completePublicSlides(linkedJobMeta)) {
           const claim = await env.DB.prepare(
             `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
@@ -2778,6 +2850,7 @@ export async function runCalendarReminders(env) {
             mediaUrls: linkedJobMeta.public_urls_4x5,
             caption: igCap,
           });
+          if(igRes?.uncertain){await holdUnknown(env,s);continue;}
           if (igRes?.ok) {
             const igExtId = String(igRes?.media_id || igRes?.id || "");
             const igRec = JSON.stringify({ platform: "instagram", format: "carousel", media_id: igExtId, published_at: new Date().toISOString() });
@@ -2812,6 +2885,7 @@ export async function runCalendarReminders(env) {
             mediaUrl: String(linkedJobMeta.public_url_4x5),
             caption: igCap,
           });
+          if(igRes?.uncertain){await holdUnknown(env,s);continue;}
           if (igRes?.ok) {
             const igExtId = String(igRes?.media_id || igRes?.id || "");
             const igRec = JSON.stringify({ platform: "instagram", format: "post", media_id: igExtId, published_at: new Date().toISOString() });
@@ -2845,7 +2919,7 @@ export async function runCalendarReminders(env) {
             only: "instagram",
             slot_id: s.slot_id,
           });
-          if (dispatch.uncertain) continue;
+          if (dispatch?.uncertain || await deferRejected(env,s,dispatch,"auto")) continue;
           if (dispatch?.ok) {
             const dispReceipt = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
             await env.DB.prepare(
@@ -2889,6 +2963,7 @@ export async function runCalendarReminders(env) {
         thPayload.imageUrl = String(linkedJobMeta.public_url_4x5);
       }
       const thRes = await publishThreadsPost(env, s.brand_slug, thPayload);
+      if(thRes?.uncertain){await holdUnknown(env,s);continue;}
       if (thRes?.ok) {
         const thExtId = String(thRes?.post_id || "");
         const thRec = threadsReceipt(s, thRes, thExtId);
@@ -2948,6 +3023,8 @@ export async function runCalendarReminders(env) {
       }).catch(()=>null);
       // A lost acknowledgement might already have started a run. Never invite a duplicate.
       if (!dispatchRejected(result)) continue;
+      if(await deferRejected(env,s,result,ttMode,receipt)) continue;
+      autoFailReason=t(lang,"cal_retry_exhausted");
       const reset = await env.DB.prepare(
         `UPDATE calendar_slots SET status='ready', reminder_sent=0, publish_receipt_json='{}'
          WHERE slot_id=? AND status='dispatched' AND publish_receipt_json=?`
@@ -2972,7 +3049,7 @@ export async function runCalendarReminders(env) {
           only: "tiktok",
           slot_id: s.slot_id,
         });
-        if (dispatch.uncertain) continue;
+        if (dispatch?.uncertain || await deferRejected(env,s,dispatch,ttMode)) continue;
         if (dispatch?.ok) {
           const dispReceipt = JSON.stringify({ platform: "tiktok", mode: ttMode, stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
@@ -3009,7 +3086,7 @@ export async function runCalendarReminders(env) {
           only: "youtube",
           slot_id: s.slot_id,
         });
-        if (dispatch.uncertain) continue;
+        if (dispatch?.uncertain || await deferRejected(env,s,dispatch,ytPriv)) continue;
         if (dispatch?.ok) {
           const dispReceipt = JSON.stringify({ platform: "youtube", privacy: ytPriv, stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(
@@ -3279,7 +3356,20 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ? AND status='ready' AND scheduled_utc=? AND job_id=?`
       ).bind(s.slot_id,s.scheduled_utc,s.job_id).run();
     }
+    } catch {
+      // Do not let a broken channel prevent other slots from being processed.
+      console.warn("[calendar] slot processing interrupted",s.slot_id);
+      await holdUnknown(env,s).catch(()=>console.warn("[calendar] awaiting late receipt check"));
+    }
   }
+}
+
+async function holdUnknown(env,s){
+  await env.DB.prepare(`UPDATE calendar_slots SET status='dispatched',reminder_sent=0,
+    publish_receipt_json=?,updated_at=datetime('now') WHERE slot_id=? AND brand_slug=? AND job_id=?
+    AND scheduled_utc=? AND status='publishing' AND publish_receipt_json=?`)
+    .bind(JSON.stringify({mode:"unconfirmed",confirmed_status:"manual_required",review_at:new Date().toISOString()}),
+      s.slot_id,s.brand_slug,s.job_id,s.scheduled_utc,s.publish_receipt_json).run();
 }
 
 async function vaultChoices(env,brandSlug,s,selected="",pool=null) {
@@ -4399,6 +4489,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         ? { format: "carousel", mediaUrls: jMeta.public_urls_4x5, caption: igCap }
         : { format: "post", mediaUrl: String(jMeta.public_url_4x5 || ""), caption: igCap };
       const igRes = await publishInstagramMedia(env, s.brand_slug || brandSlug, igPayload);
+      if(igRes?.uncertain){await holdUnknown(env,s);await sendText(token,chatId,t(lang,"cal_st_check"));return true;}
       if (igRes?.ok) {
         const igExtId = String(igRes?.media_id || igRes?.id || "");
         const igRec = JSON.stringify({ platform: "instagram", format: igPayload.format, media_id: igExtId, published_at: new Date().toISOString() });
@@ -4439,6 +4530,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
           thPubPayload.imageUrl = String(thJobMeta.public_url_4x5);
         }
         const res = await publishThreadsPost(env, s.brand_slug || brandSlug, thPubPayload);
+      if(res?.uncertain){await holdUnknown(env,s);await sendText(token,chatId,t(lang,"cal_st_check"));return true;}
         if (res?.ok) {
           const thExtId = String(res?.post_id || "");
           const thRec = threadsReceipt(s, res, thExtId);
@@ -4482,6 +4574,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         return true;
       }
       const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
+      if(res?.uncertain){await holdUnknown(env,s);await sendText(token,chatId,t(lang,"cal_st_check"));return true;}
       if (res?.ok) {
         const tgExtId = String(res?.result?.message_id || "");
         const tgRec = JSON.stringify({ platform: "telegram", format: s.format, message_id: tgExtId, published_at: new Date().toISOString() });
@@ -4578,7 +4671,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_snooze") {
     const nextIso = new Date(Date.now() + 60 * 60_000).toISOString();
     const result = await env.DB.prepare(
-      `UPDATE calendar_slots SET scheduled_utc = ?, reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft','ready','dispatched')`
+      `UPDATE calendar_slots SET scheduled_utc = ?, reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft','ready','dispatched') AND CASE WHEN json_valid(publish_receipt_json) THEN coalesce(json_extract(publish_receipt_json,'$.stage'),'')!='backoff' ELSE 1 END`
     ).bind(nextIso, arg, brandSlug).run();
     if (!result.meta?.changes) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
