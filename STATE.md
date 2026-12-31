@@ -5,8 +5,8 @@
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
 - **Symmetrical Format Matrix (`T0–T5`):** `T0` (text/interactive stories), `T1.1` (pure static PNG `9:16+4:5`), `T1.2` (static PNG + noir photo), `T2.1` (5-slide pure carousel), `T2.2` (5-slide carousel + noir photo), `T3` (20–25s solo mini-film), `T4` (30–40s 2-voice dialogue), `T5` (50–90s biweekly flagship).
 - **Calendar 2.3** default windows in Kyiv — 11:30 Threads · 19:00 Telegram · 19:25 TikTok · 19:30 Instagram · 19:35 YouTube Shorts · 19:40 X · 20:30 Threads. Timing suggestions do not rewrite the grid. A YouTube announcement is independent of the editorial Telegram slot.
-
 ## Recent Releases
+- **Stage 1 · 2026-12-31** — Verify source and Drive before rendering, require both masters, update scene files in place and verify D1 registration. Worker remains v6.9.0.
 - **v6.9.0** — Check media variants and platform receipts before calendar assignment. Report failed reservations without marking the job scheduled.
 - **v6.8.9** — Report TikTok Inbox transport IDs separately from public post ID matches. No historical slots changed.
 - **v6.8.8** — Calendar Stage 2 runner claim, owner reminder recovery without replay, media eligibility checks, revision-bound report buttons and exact analytics coverage. Deploy Worker with TikTok Inbox enabled before running new Stage 2 code.
