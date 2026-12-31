@@ -1669,3 +1669,65 @@ test('parallel vault attachments reserve a job once per brand, platform and form
   await Promise.all(['a','b'].map(id=>action(env,'cal_attach',id+'|v')));
   assert.equal(['a','b'].filter(id=>slot(env,id).job_id==='v').length,1);
 });
+
+import {weeklyPlan} from '../src/calendar.js';
+function planSetup(t) {
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-31T08:00:00Z')});
+  env.sql.exec(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,target_tier) VALUES
+    ('general','default','2026-12-31T17:35:00.000Z','youtube','shorts','t1'),
+    ('specific','default','2027-01-01T17:35:00.000Z','youtube','shorts','t1_1'),
+    ('other','default','2027-01-02T17:35:00.000Z','youtube','shorts','t1_1'),
+    ('past','default','2026-12-31T07:35:00.000Z','youtube','shorts','t1'),
+    ('later','default','2027-01-06T22:00:00.000Z','youtube','shorts','t1'),
+    ('text','default','2026-12-31T17:00:00.000Z','telegram','post','t0'),
+    ('ig','default','2026-12-31T17:30:00.000Z','instagram','reels','t1_1');
+    INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES
+    ('a','default','Morning','vaulted','{"tier":"t1_1","drive_url":"https://example.org/one"}'),
+    ('b','default','Night','vaulted','{"tier":"t1","drive_url":"https://example.org/two"}'),
+    ('c','default','Missing','vaulted','{"tier":"t1_1","media_missing":1,"drive_url":"https://example.org/missing"}'),
+    ('d','default','Used','vaulted','{"tier":"t1_1","youtube_video_id":"id","drive_url":"https://example.org/used"}');`);
+  return env;
+}
+test('weekly preview preserves exact variants, allows cross-posts and leaves the database untouched',async t=>{
+  const env=planSetup(t);
+  env.sql.exec('PRAGMA query_only=ON');
+  const plan=await weeklyPlan(env,brand);
+  assert.deepEqual(plan.map(x=>[x.s.slot_id,x.j?.job_id]),[['ig','a'],['general','b'],['specific','a'],['other',undefined]]);
+  const menu=await screen(env,'cal_plan','0');
+  assert.equal(menu.actions.filter(x=>x.startsWith('cal_match:')).length,3);
+  assert.doesNotMatch(menu.text,/\{total\}|\{found\}|\{missing\}/);
+});
+test('assignment buttons reject changed assets, confirmed matches keep time and cannot be replayed',async t=>{
+  const env=planSetup(t);
+  const [ig,yt]=await weeklyPlan(env,brand);
+  env.sql.exec("UPDATE jobs SET topic='Updated' WHERE job_id='a'");
+  await action(env,'cal_match',ig.key);
+  assert.equal(slot(env,'ig').status,'empty');
+  await action(env,'cal_match',yt.key);
+  assert.equal(slot(env,'general').job_id,'b');
+  assert.equal(slot(env,'general').scheduled_utc,yt.s.scheduled_utc);
+  await action(env,'cal_match',yt.key);
+  assert.equal(slot(env,'specific').status,'empty');
+  assert.equal(slot(env,'other').status,'empty');
+});
+test('timing exposes limited samples without promoting an untested hour',async t=>{
+  const env=setup(t);
+  timingBatch(env,'youtube','shorts',12,900,4);
+  timingBatch(env,'youtube','shorts',14,100,5);
+  const output=await computeOptimalPublishTimes(env,brand);
+  assert.equal(output.comparisons.length,0);
+  assert.match(output.progress[0].samples.join(' '),/× 5 .*× 4/);
+});
+test('photo variants cannot silently fill pure typography slots for T1 and T2',async t=>{
+  const env=planSetup(t);
+  env.sql.exec(`DELETE FROM jobs WHERE job_id='b';
+    INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES
+    ('car','default','Photo','vaulted','{"tier":"t2_1","drive_url_9x16":"https://example.org/car"}');
+    INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,target_tier)
+    VALUES ('tt','default','2026-12-31T17:25:00.000Z','tiktok','carousel','t2')`);
+  const plan=await weeklyPlan(env,brand);
+  assert.ok(plan.filter(x=>['general','tt'].includes(x.s.slot_id)).every(x=>!x.j));
+  env.sql.exec("UPDATE calendar_slots SET target_tier='t2_1' WHERE slot_id='tt'");
+  assert.equal((await weeklyPlan(env,brand)).find(x=>x.s.slot_id==='tt').j.job_id,'car');
+});
