@@ -324,7 +324,7 @@ export async function finishInstagramContainer(env, brandSlug, containerId) {
   });
   const pubData = await pubRes.json().catch(() => ({}));
   if (!pubRes.ok || !pubData?.id) {
-    return { ok: false, error: formatMetaError(pubData, `publish HTTP ${pubRes.status}`) };
+    return { ok: false, uncertain: pubRes.ok || pubRes.status===408 || pubRes.status>=500, error: formatMetaError(pubData, `publish HTTP ${pubRes.status}`) };
   }
   return { ok: true, published: true, media_id: pubData.id };
 }
@@ -463,7 +463,7 @@ export async function publishInstagramMedia(
   });
   const pubData = await pubRes.json().catch(() => ({}));
   if (!pubRes.ok || !pubData?.id) {
-    return { ok: false, error: formatMetaError(pubData, `publish HTTP ${pubRes.status}`) };
+    return { ok: false, uncertain: pubRes.ok || pubRes.status===408 || pubRes.status>=500, error: formatMetaError(pubData, `publish HTTP ${pubRes.status}`) };
   }
   return { ok: true, published: true, media_id: pubData.id, media_type: fmt.toUpperCase() };
 }
