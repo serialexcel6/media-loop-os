@@ -2252,9 +2252,19 @@ function deliveryLabel(receipt) {
   }
 }
 
+// A reminder flag can change immediately after Telegram receives a keyboard.
+// Only bind fields identifying the actual material and delivery state.
+const actionFields = ["brand_slug","status","scheduled_utc","platform","format","job_id",
+  "target_tier","title","body_text","extra_text","drive_url","publish_receipt_json","external_id"];
+const actionValues = row => actionFields.map(k => row[k] ?? null);
+const sameSlot = actionFields.map(k => k + " IS ?").join(" AND ");
+export async function slotButtonId(row) {
+  return row.slot_id + "!" + await templateRevision(row.brand_slug, [row.slot_id,...actionValues(row)]);
+}
+
 async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today") {
   const lang = await getUiLang(env);
-  const s = await env.DB.prepare(`SELECT *, ${AUTO_TEXT_SQL} AS auto_text FROM calendar_slots WHERE slot_id = ?`).bind(slotId).first();
+  const s = await env.DB.prepare(`SELECT *, ${AUTO_TEXT_SQL} AS auto_text FROM calendar_slots WHERE slot_id = ? AND brand_slug = ?`).bind(slotId, await getActiveBrand(env)).first();
   if (!s) {
     await sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "cal_slot_missing"));
     return;
@@ -2298,7 +2308,7 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
     const sigTier = isStaticTier(tTier) ? "t1" : isCarouselTier(tTier) ? "t2" : (tTier === "t5" ? "t5" : tTier === "t4" ? "t4" : "t3");
     if (tTier === "t0" || s.format === "stories" || s.format === "text" || (s.platform === "telegram" && s.format === "post")) {
       const genLbl = s.format === "stories" ? t(lang, "cal_btn_gen_story") : t(lang, "cal_btn_gen_post");
-      kb.push([{ text: genLbl, callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: genLbl, callback_data: `cal_gen:${await slotButtonId(s)}` }]);
     } else if (isCarouselTier(tTier) || s.format === "carousel") {
       kb.push([{ text: t(lang, "cal_btn_from_vault", { tier: tLabel || "T2" }), callback_data: `cal_pick_vid:${s.slot_id}` }]);
       kb.push([{ text: t(lang, "cal_btn_new_car", { tier: tLabel || "T2" }), callback_data: `discover_signals:3|${sigTier}` }]);
@@ -2311,11 +2321,11 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
     }
   } else if (s.status === "draft") {
     kb.push([
-      { text: t(lang, "cal_btn_vis_ready"), callback_data: `cal_ready:${s.slot_id}` },
+      { text: t(lang, "cal_btn_vis_ready"), callback_data: `cal_ready:${await slotButtonId(s)}` },
     ]);
     kb.push([
-      { text: t(lang, "cal_btn_regen"), callback_data: `cal_gen:${s.slot_id}` },
-      { text: t(lang, "cal_btn_already_pub"), callback_data: `cal_done:${s.slot_id}` },
+      { text: t(lang, "cal_btn_regen"), callback_data: `cal_gen:${await slotButtonId(s)}` },
+      { text: t(lang, "cal_btn_already_pub"), callback_data: `cal_done:${await slotButtonId(s)}` },
     ]);
   } else if (s.status === "ready" || s.status === "dispatched") {
     const isDispatched = s.status === "dispatched";
@@ -2333,23 +2343,23 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
       const pLbl = pLblMap[s.platform] || s.platform;
       const btnKey = isDispatched ? "cal_btn_retry_pub" : "cal_btn_pub_to";
       kb.push([
-        { text: t(lang, btnKey, { plat: pLbl }), callback_data: `cal_pub_now:${s.slot_id}` },
+        { text: t(lang, btnKey, { plat: pLbl }), callback_data: `cal_pub_now:${await slotButtonId(s)}` },
       ]);
     }
     // Inbox processing may finish after polling ends. Keep explicit owner confirmation available.
     const verify = isDispatched && ["processing", "possible_duplicate", "unconfirmed"].includes(slotReceipt(s).mode);
-    if(isDispatched && slotReceipt(s).stage==="backoff") kb.push([{text:t(lang,"cal_btn_verified"),callback_data:`cal_done:${s.slot_id}`}]);
+    if(isDispatched && slotReceipt(s).stage==="backoff") kb.push([{text:t(lang,"cal_btn_verified"),callback_data:`cal_done:${await slotButtonId(s)}`}]);
     else kb.push([
-      { text: t(lang, verify ? "cal_btn_verified" : "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
-      { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
+      { text: t(lang, verify ? "cal_btn_verified" : "cal_btn_done"), callback_data: `cal_done:${await slotButtonId(s)}` },
+      { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${await slotButtonId(s)}` },
     ]);
     if (!isDispatched && !isVideoFormat(s.platform, s.format)) {
-      kb.push([{ text: t(lang, "cal_btn_regen_txt"), callback_data: `cal_gen:${s.slot_id}` }]);
+      kb.push([{ text: t(lang, "cal_btn_regen_txt"), callback_data: `cal_gen:${await slotButtonId(s)}` }]);
     }
   }
   const canDelete = ["empty", "ready", "draft"].includes(s.status);
   kb.push([
-    ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: slotAction("cal_del", s.slot_id, back) }] : []),
+    ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: slotAction("cal_del", await slotButtonId(s), back) }] : []),
     { text: t(lang, "cal_btn_back_cal"), callback_data: `cal_view:${back}` },
   ]);
 
@@ -2716,8 +2726,8 @@ export async function runCalendarReminders(env) {
         autoFailReason = t(lang, "cal_fail_tg_nolink");
       } else {
         const claim = await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-        ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+        ).bind(s.slot_id, ...actionValues(s)).run();
         if (!(claim?.meta?.changes > 0)) continue;
         const tgSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
         const tgNeedsCarousel = s.format === "carousel" || isCarouselTier(tgSlotTier);
@@ -2782,8 +2792,8 @@ export async function runCalendarReminders(env) {
         continue;
       }
       const claim = await env.DB.prepare(
-        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-      ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+      ).bind(s.slot_id, ...actionValues(s)).run();
       if (!(claim?.meta?.changes > 0)) continue;
       const dispatch = await dispatchCalendarPost(env, lang, s, {
         job_id: s.job_id,
@@ -2823,8 +2833,8 @@ export async function runCalendarReminders(env) {
           const receipt = JSON.stringify({mode:"possible_duplicate",confirmed_status:"manual_required"});
           const hold = await env.DB.prepare(
             `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
-             WHERE slot_id=? AND status='ready' AND scheduled_utc=? AND job_id=?`
-          ).bind(receipt,s.slot_id,s.scheduled_utc,s.job_id).run();
+             WHERE slot_id=? AND status='ready' AND ${sameSlot}`
+          ).bind(receipt,s.slot_id,...actionValues(s)).run();
           if (hold.meta?.changes) await sendText(env.TELEGRAM_BOT_TOKEN,String(env.TELEGRAM_CHAT_ID),
             "Instagram · "+t(lang,"cal_st_match")+" · "+(s.title || s.slot_id));
           continue;
@@ -2834,8 +2844,8 @@ export async function runCalendarReminders(env) {
           autoFailReason = t(lang,"cal_retry_exhausted");
         } else if (s.format === "carousel" && completePublicSlides(linkedJobMeta)) {
           const claim = await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-          ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+          ).bind(s.slot_id, ...actionValues(s)).run();
           if (!(claim?.meta?.changes > 0)) continue;
           const igCap = ensureSlotHashtags("instagram", "carousel", s.body_text, linkedJobScript);
           const igRes = await publishInstagramMedia(env, s.brand_slug, {
@@ -2869,8 +2879,8 @@ export async function runCalendarReminders(env) {
           autoFailReason = String(igRes?.error || "Instagram API error");
         } else if (s.format === "post" && linkedJobMeta.public_url_4x5) {
           const claim = await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-          ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+          ).bind(s.slot_id, ...actionValues(s)).run();
           if (!(claim?.meta?.changes > 0)) continue;
           const igCap = ensureSlotHashtags("instagram", "post", s.body_text, linkedJobScript);
           const igRes = await publishInstagramMedia(env, s.brand_slug, {
@@ -2904,8 +2914,8 @@ export async function runCalendarReminders(env) {
           autoFailReason = String(igRes?.error || "Instagram API error");
         } else if (s.format === "reels" && s.job_id) {
           const claim = await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-          ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+            `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+          ).bind(s.slot_id, ...actionValues(s)).run();
           if (!(claim?.meta?.changes > 0)) continue;
           const dispatch = await dispatchCalendarPost(env, lang, s, {
             job_id: s.job_id,
@@ -2946,8 +2956,8 @@ export async function runCalendarReminders(env) {
         continue;
       }
       const claim = await env.DB.prepare(
-        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-      ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+        `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+      ).bind(s.slot_id, ...actionValues(s)).run();
       if (!(claim?.meta?.changes > 0)) continue;
       const thPayload = { text: s.body_text };
       if (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
@@ -2991,7 +3001,7 @@ export async function runCalendarReminders(env) {
         text: t(lang, "cal_existing_tt_draft", { time:getKyivParts(new Date(s.scheduled_utc)).hhmm }) +
           (s.title ? "\n" + s.title : ""),
         reply_markup: { inline_keyboard: [[
-          { text:t(lang,"cal_btn_done"), callback_data:`cal_done:${s.slot_id}` },
+          { text:t(lang,"cal_btn_done"), callback_data:`cal_done:${await slotButtonId(s)}` },
           { text:t(lang,"cal_toast_cal"), callback_data:"cal_view:today" }
         ]] }
       }).catch(()=>null);
@@ -3034,8 +3044,8 @@ export async function runCalendarReminders(env) {
           continue;
         }
         const claim = await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-        ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+        ).bind(s.slot_id, ...actionValues(s)).run();
         if (!(claim?.meta?.changes > 0)) continue;
         const dispatch = await dispatchCalendarPost(env, lang, s, {
           job_id: s.job_id,
@@ -3071,8 +3081,8 @@ export async function runCalendarReminders(env) {
           continue;
         }
         const claim = await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND scheduled_utc = ? AND job_id = ?`
-        ).bind(s.slot_id, s.scheduled_utc, s.job_id).run();
+          `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
+        ).bind(s.slot_id, ...actionValues(s)).run();
         if (!(claim?.meta?.changes > 0)) continue;
         const dispatch = await dispatchCalendarPost(env, lang, s, {
           job_id: s.job_id,
@@ -3334,8 +3344,8 @@ export async function runCalendarReminders(env) {
       reply_markup: {
         inline_keyboard: [
           [
-            { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${s.slot_id}` },
-            { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${s.slot_id}` },
+            { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${await slotButtonId(s)}` },
+            { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${await slotButtonId(s)}` },
           ],
           [
             { text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" },
@@ -3732,6 +3742,23 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   const token = env.TELEGRAM_BOT_TOKEN;
   const msgId = cb?.message?.message_id || null;
   const brandSlug = await getActiveBrand(env);
+  let checkedSlot = null;
+  if (["cal_done","cal_del","cal_ready","cal_snooze","cal_gen","cal_pub_now"].includes(action)) {
+    const {id,back} = slotLocation(arg);
+    const key = id.split("!")[0];
+    checkedSlot = await env.DB.prepare("SELECT * FROM calendar_slots WHERE slot_id=? AND brand_slug=?")
+      .bind(key,brandSlug).first();
+    if (!checkedSlot || id !== await slotButtonId(checkedSlot)) {
+      const closed = checkedSlot?.status === "published";
+      await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id,
+        text:t(lang,closed ? "cal_toast_already_pub" : checkedSlot ? "cal_review_current" : "cal_slot_missing")});
+      // Older Stage 2 messages have only the ID. Keep their original report intact.
+      if (checkedSlot && !closed && checkedSlot.status !== "skipped")
+        await sendSlotCard(env,chatId,key,null,back);
+      return true;
+    }
+    arg = action === "cal_del" ? key + "|" + back : key;
+  }
   if(["cal_work","cal_origin","cal_queue","cal_review","cal_produce"].includes(action)){
     await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
     if(action==="cal_work") await workScreen(env,chatId,msgId,brandSlug,lang,arg);
@@ -3972,11 +3999,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         : slotIsCarousel
           ? [
               [{ text: t(lang, "cal_btn_t2topic"), callback_data: "discover_signals:3|t2" }],
-              [{ text: t(lang, "cal_btn_gentxt"), callback_data: `cal_gen:${s.slot_id}` }],
+              [{ text: t(lang, "cal_btn_gentxt"), callback_data: `cal_gen:${await slotButtonId(s)}` }],
             ]
           : [
               [{ text: t(lang, "cal_btn_t1topic"), callback_data: "discover_signals:3|t1" }],
-              [{ text: t(lang, "cal_btn_gentxt"), callback_data: `cal_gen:${s.slot_id}` }],
+              [{ text: t(lang, "cal_btn_gentxt"), callback_data: `cal_gen:${await slotButtonId(s)}` }],
             ];
       await tgApi(token, "sendMessage", {
         chat_id: chatId,
@@ -4000,7 +4027,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     kb.push([
       slotIsVideo
         ? { text: t(lang, "cal_btn_create_vid"), callback_data: "discover_signals:3" }
-        : { text: t(lang, "cal_btn_gen_scratch"), callback_data: `cal_gen:${s.slot_id}` },
+        : { text: t(lang, "cal_btn_gen_scratch"), callback_data: `cal_gen:${await slotButtonId(s)}` },
     ]);
     const pickNoun = slotIsCarousel ? t(lang, "cal_pick_car") : slotIsStatic ? t(lang, "cal_pick_card") : t(lang, "cal_pick_vid");
     await tgApi(token, "sendMessage", {
@@ -4073,8 +4100,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_gen") {
-    const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ? AND brand_slug = ? AND status IN ('empty', 'draft', 'ready')`).bind(arg, brandSlug).first();
-    if (!s) {
+    const s = checkedSlot;
+    if (!["empty","draft","ready"].includes(s.status)) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
       return true;
     }
@@ -4090,10 +4117,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const updated = await env.DB.prepare(
           `UPDATE calendar_slots SET status = ?, title = ?, body_text = ?, extra_text = ?, reminder_sent = 0,
                publish_receipt_json = COALESCE(?, publish_receipt_json), updated_at = datetime('now')
-           WHERE slot_id = ? AND status = ? AND scheduled_utc = ? AND job_id = ?`
+           WHERE slot_id = ? AND ${sameSlot}`
         ).bind(nextStatus, gen.title || t(lang, "cal_new_post"), gen.body_text, gen.extra_text,
           gen.threadsSource ? JSON.stringify({ ...slotReceipt(s), threads_source: gen.threadsSource }) : null,
-          s.slot_id, s.status, s.scheduled_utc, s.job_id).run();
+          s.slot_id, ...actionValues(s)).run();
         if (!updated.meta?.changes) {
           await sendText(token, chatId, t(lang, "cal_slot_missing"));
           return;
@@ -4322,7 +4349,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_derive") {
     const jobId = arg;
-    const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ? AND brand_slug=?`).bind(jobId,brandSlug).first();
     if (!j) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_content_missing") });
       return true;
@@ -4335,29 +4362,41 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const thFallback = kyivYmdTimeToUtcIso(getKyivParts(now).hhmm >= "20:15" ? addDaysYmd(todayYmd, 1) : todayYmd, "20:30");
     const tgFallback = kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 1), "19:00");
 
+    const existingText = (plat,fmt) => env.DB.prepare(
+      `SELECT * FROM calendar_slots WHERE brand_slug=? AND job_id=? AND platform=? AND format=?
+       AND status NOT IN ('skipped','empty') ORDER BY scheduled_utc DESC LIMIT 1`
+    ).bind(brandSlug,jobId,plat,fmt).first();
+    async function prepareText(platform,format) {
+      const saved = await existingText(platform,format);
+      if (saved) return {ok:true, saved, body_text:saved.body_text || saved.title};
+      return generateSlotContent(env,brandSlug,{platform,format},j).catch(() => ({ok:false}));
+    }
     async function placeDerived(plat, fmt, fallbackUtc, gen) {
-      const existing = await env.DB.prepare(
-        `SELECT slot_id, scheduled_utc FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND platform = ? AND status != 'skipped' LIMIT 1`
-      ).bind(brandSlug, jobId, plat).first();
-      if (existing) return { skipped: true, slotId: existing.slot_id, schedUtc: existing.scheduled_utc };
+      const existing = await existingText(plat,fmt);
+      if (existing) return { skipped:true, row:existing, schedUtc:existing.scheduled_utc };
+      if (gen.saved) throw Error(t(lang,"cal_changed_pick"));
+      const unique = `NOT EXISTS (SELECT 1 FROM calendar_slots WHERE brand_slug=? AND job_id=?
+        AND platform=? AND format=? AND status NOT IN ('skipped','empty'))`;
       const emptySlot = await env.DB.prepare(
         `SELECT slot_id, scheduled_utc FROM calendar_slots
          WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc >= ?
          ORDER BY scheduled_utc ASC LIMIT 1`
       ).bind(brandSlug, plat, fmt, nowIsoStr).first();
       if (emptySlot) {
-        await env.DB.prepare(
+        const row = await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, reminder_sent = 0, updated_at = datetime('now')
-           WHERE slot_id = ? AND status = 'empty'`
-        ).bind(jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "", emptySlot.slot_id).run();
-        return { skipped: false, slotId: emptySlot.slot_id, schedUtc: emptySlot.scheduled_utc };
+           WHERE slot_id = ? AND status = 'empty' AND scheduled_utc=? AND brand_slug=? AND ${unique} RETURNING *`
+        ).bind(jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "", emptySlot.slot_id,emptySlot.scheduled_utc,brandSlug,brandSlug,jobId,plat,fmt).first();
+        if (!row) throw Error(t(lang,"cal_changed_pick"));
+        return { skipped: false, row, slotId: emptySlot.slot_id, schedUtc: emptySlot.scheduled_utc };
       }
       const sid = makeSlotId();
-      await env.DB.prepare(
+      const row = await env.DB.prepare(
         `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, source)
-         VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, 'spread')`
-      ).bind(sid, brandSlug, fallbackUtc, plat, fmt, jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "").run();
-      return { skipped: false, slotId: sid, schedUtc: fallbackUtc };
+         SELECT ?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, 'spread' WHERE ${unique} RETURNING *`
+      ).bind(sid, brandSlug, fallbackUtc, plat, fmt, jobId, gen.title || j.topic, gen.body_text, gen.extra_text || "",brandSlug,jobId,plat,fmt).first();
+      if (!row) throw Error(t(lang,"cal_changed_pick"));
+      return { skipped: false, row, slotId: sid, schedUtc: fallbackUtc };
     }
 
     const xFallback = kyivYmdTimeToUtcIso(getKyivParts(now).hhmm >= "20:45" ? addDaysYmd(todayYmd, 1) : todayYmd, "21:00");
@@ -4366,26 +4405,24 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const work = async () => {
       try {
         const [thGen, tgGen, xGen] = await Promise.all([
-          generateSlotContent(env, brandSlug, { platform: "threads", format: "text" }, j).catch((e) => ({ ok: false, error: String(e) })),
-          generateSlotContent(env, brandSlug, { platform: "telegram", format: "post" }, j).catch((e) => ({ ok: false, error: String(e) })),
-          generateSlotContent(env, brandSlug, { platform: "x", format: "text" }, j).catch((e) => ({ ok: false, error: String(e) })),
+          prepareText("threads","text"), prepareText("telegram","post"), prepareText("x","text"),
         ]);
         if (thGen.ok && thGen.body_text) {
           const resTh = await placeDerived("threads", "text", thFallback, thGen);
           const tagTh = resTh.skipped ? t(lang, "cal_already_sched", { dt: formatKyivLabel(resTh.schedUtc) }) : formatKyivLabel(resTh.schedUtc);
-          out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml(thGen.body_text.slice(0, 500))}</code>`);
-          if (resTh.slotId) pubRow.push({ text: t(lang, "cal_btn_to_th"), callback_data: `cal_pub_now:${resTh.slotId}` });
+          out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml((resTh.row.body_text || resTh.row.title).slice(0, 500))}</code>`);
+          if (canDispatchSlot(resTh.row)) pubRow.push({ text: t(lang, "cal_btn_to_th"), callback_data: `cal_pub_now:${await slotButtonId(resTh.row)}` });
         }
         if (tgGen.ok && tgGen.body_text) {
           const resTg = await placeDerived("telegram", "post", tgFallback, tgGen);
           const tagTg = resTg.skipped ? t(lang, "cal_already_sched", { dt: formatKyivLabel(resTg.schedUtc) }) : formatKyivLabel(resTg.schedUtc);
-          out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml(tgGen.body_text.slice(0, 900))}</code>`);
-          if (resTg.slotId) pubRow.push({ text: t(lang, "cal_btn_to_tg"), callback_data: `cal_pub_now:${resTg.slotId}` });
+          out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml((resTg.row.body_text || resTg.row.title).slice(0, 900))}</code>`);
+          if (canDispatchSlot(resTg.row)) pubRow.push({ text: t(lang, "cal_btn_to_tg"), callback_data: `cal_pub_now:${await slotButtonId(resTg.row)}` });
         }
         if (xGen.ok && xGen.body_text) {
           const resX = await placeDerived("x", "text", xFallback, xGen);
           const tagX = resX.skipped ? t(lang, "cal_already_sched", { dt: formatKyivLabel(resX.schedUtc) }) : formatKyivLabel(resX.schedUtc);
-          out.push("", t(lang, "cal_x_manual_hdr", { tag: tagX }), `<code>${escapeHtml(xGen.body_text.slice(0, 300))}</code>`);
+          out.push("", t(lang, "cal_x_manual_hdr", { tag: tagX }), `<code>${escapeHtml((resX.row.body_text || resX.row.title).slice(0, 300))}</code>`);
         }
         const kb = [];
         if (pubRow.length) kb.push(pubRow);
@@ -4406,7 +4443,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_pub_now") {
-    const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ? AND brand_slug = ?`).bind(arg, brandSlug).first();
+    const s = checkedSlot;
     if (!canDispatchSlot(s)) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
       return true;
@@ -4425,8 +4462,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const prevSt = String(s.status || "ready");
       const claim = await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ?
-           AND status = ? AND publish_receipt_json = ? AND scheduled_utc = ? AND job_id = ?`
-      ).bind(s.slot_id, s.status, s.publish_receipt_json, s.scheduled_utc, s.job_id).run();
+           AND ${sameSlot}`
+      ).bind(s.slot_id, ...actionValues(s)).run();
       if (!(claim?.meta?.changes > 0)) {
         await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
         return true;
@@ -4501,8 +4538,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const prevSt = String(s.status || "ready");
       const claim = await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ?
-           AND status = ? AND publish_receipt_json = ? AND scheduled_utc = ? AND job_id = ?`
-      ).bind(s.slot_id, s.status, s.publish_receipt_json, s.scheduled_utc, s.job_id).run();
+           AND ${sameSlot}`
+      ).bind(s.slot_id, ...actionValues(s)).run();
       if (!(claim?.meta?.changes > 0)) {
         await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
         return true;
@@ -4588,8 +4625,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const prevSt = String(s.status || "ready");
       const claim = await env.DB.prepare(
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ?
-           AND status = ? AND publish_receipt_json = ? AND scheduled_utc = ? AND job_id = ?`
-      ).bind(s.slot_id, s.status, s.publish_receipt_json, s.scheduled_utc, s.job_id).run();
+           AND ${sameSlot}`
+      ).bind(s.slot_id, ...actionValues(s)).run();
       if (!(claim?.meta?.changes > 0)) {
         await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
         return true;
@@ -4622,8 +4659,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_ready") {
     const result = await env.DB.prepare(
-      `UPDATE calendar_slots SET status = 'ready', reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft')`
-    ).bind(arg, brandSlug).run();
+      `UPDATE calendar_slots SET status = 'ready', reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ? AND ${sameSlot} AND status IN ('draft')`
+    ).bind(arg, ...actionValues(checkedSlot)).run();
     if (!result.meta?.changes) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
       return true;
@@ -4634,13 +4671,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_done") {
-    const slotRow = await env.DB.prepare(`SELECT job_id,platform,format,title,target_tier,scheduled_utc FROM calendar_slots WHERE slot_id = ? AND brand_slug = ?`).bind(arg, brandSlug).first().catch(() => null);
+    const slotRow = checkedSlot;
     const result = await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now'),
-        publish_receipt_json=json_set(CASE WHEN json_valid(publish_receipt_json) THEN publish_receipt_json ELSE '{}' END,
+        publish_receipt_json=json_set(CASE WHEN json_valid(publish_receipt_json) THEN CASE WHEN json_type(publish_receipt_json)='object' THEN publish_receipt_json ELSE '{}' END ELSE '{}' END,
           '$.confirmed_by','owner','$.confirmed_at',datetime('now'))
-        WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft','ready','dispatched')`
-    ).bind(arg, brandSlug).run();
+        WHERE slot_id = ? AND ${sameSlot} AND status IN ('draft','ready','dispatched')`
+    ).bind(arg, ...actionValues(checkedSlot)).run();
     if (!result.meta?.changes) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
       return true;
@@ -4662,10 +4699,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_snooze") {
-    const nextIso = new Date(Date.now() + 60 * 60_000).toISOString();
+    const nextIso = new Date(Math.max(Date.now(), Date.parse(checkedSlot.scheduled_utc) || 0) + 60 * 60_000).toISOString();
     const result = await env.DB.prepare(
-      `UPDATE calendar_slots SET scheduled_utc = ?, reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ? AND brand_slug = ? AND status IN ('draft','ready','dispatched') AND CASE WHEN json_valid(publish_receipt_json) THEN coalesce(json_extract(publish_receipt_json,'$.stage'),'')!='backoff' ELSE 1 END`
-    ).bind(nextIso, arg, brandSlug).run();
+      `UPDATE calendar_slots SET scheduled_utc = ?, reminder_sent = 0, updated_at = datetime('now') WHERE slot_id = ? AND ${sameSlot} AND status IN ('draft','ready','dispatched') AND CASE WHEN json_valid(publish_receipt_json) THEN coalesce(json_extract(publish_receipt_json,'$.stage'),'')!='backoff' ELSE 1 END`
+    ).bind(nextIso, arg, ...actionValues(checkedSlot)).run();
     if (!result.meta?.changes) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
       return true;
@@ -4729,8 +4766,8 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       env.DB.prepare(
         `UPDATE calendar_slots SET status = 'skipped', source = 'cancelled',
           reminder_sent = 1, updated_at = datetime('now')
-         WHERE slot_id = ? AND brand_slug = ? AND status IN ('empty', 'ready', 'draft')`
-      ).bind(id, brandSlug),
+         WHERE slot_id = ? AND ${sameSlot} AND status IN ('empty', 'ready', 'draft')`
+      ).bind(id, ...actionValues(checkedSlot)),
       env.DB.prepare(
         `UPDATE jobs SET status = 'vaulted',
            video_meta_json = json_remove(COALESCE(NULLIF(video_meta_json, ''), '{}'), '$.scheduled_utc', '$.manual_reminder_sent'),

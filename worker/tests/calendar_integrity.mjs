@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import {
-  syncCalendarWindow, handleCalendarCallback,
+  syncCalendarWindow, handleCalendarCallback, slotButtonId,
   repackUnpublishedCalendar, finalizeCalendarSlotResult,
 } from '../src/calendar.js';
 
@@ -11,7 +11,13 @@ const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const brand = 'default';
 const later = new Date(Date.now() + 86400000).toISOString();
 const sync = env => syncCalendarWindow(env, brand, { force: true });
-const action = (env, name, id) => handleCalendarCallback(env, {}, 1, { id: 'test' }, name, id);
+const action = async (env, name, id) => {
+  if (['cal_done','cal_ready','cal_del','cal_pub_now','cal_gen','cal_snooze'].includes(name) && !id.includes('!')) {
+    const row = slot(env,id);
+    if (row) id = await slotButtonId(row);
+  }
+  return handleCalendarCallback(env, {}, 1, { id: 'test' }, name, id);
+};
 const finalize = (env, status) => finalizeCalendarSlotResult(env, { slotId: 'yt', status });
 const jobStatus = env => env.sql.prepare("SELECT status FROM jobs WHERE job_id='j'").get().status;
 const slot = (env, id) => env.sql.prepare("SELECT * FROM calendar_slots WHERE slot_id=?").get(id);
@@ -459,11 +465,11 @@ test('slot card distinguishes a TikTok upload in progress from a delivered draft
   const save = mode => finalizeCalendarSlotResult(env,{slotId:'tt', status:'manual_required', receipt:{mode}});
   await save('processing');
   const pending = await screen(env,'cal_open','tt');
-  assert.ok(pending.actions.includes('cal_done:tt'));
-  assert.ok(!pending.actions.includes('cal_pub_now:tt'));
+  assert.ok(pending.actions.some(x=>x.startsWith('cal_done:tt!')));
+  assert.ok(!pending.actions.some(x=>x.startsWith('cal_pub_now:tt')));
   await save('inbox');
   const inbox = await screen(env,'cal_open','tt');
-  assert.ok(inbox.actions.includes('cal_done:tt'));
+  assert.ok(inbox.actions.some(x=>x.startsWith('cal_done:tt!')));
   assert.notEqual(pending.text,inbox.text);
   assert.notDeepEqual(pending.labels,inbox.labels);
 });
@@ -1096,7 +1102,7 @@ test('TikTok photo carousel stays manual in Inbox mode and confirmation never di
   assert.match(msg.text,/вручну.*Inbox/);
   assert.match(msg.text,/Збережіть цю добірку #demo/);
   assert.doesNotMatch(msg.text,/закріпи|5 слайдів/);
-  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:slides');
+  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:'+await slotButtonId(slot(env,'slides')));
   t.mock.timers.tick(300000);
   await runCalendarReminders(env);
   assert.equal(slot(env,'slides').status,'ready');
@@ -1170,7 +1176,7 @@ test('X reminder keeps the post and optional reply separate with a single tier',
   assert.equal(msg.text.match(/T0/g)?.length,1);
   assert.match(msg.text,/<code>Main thought<\/code>[\s\S]*Відповідь за бажанням[\s\S]*<code>Second thought<\/code>/);
   assert.doesNotMatch(msg.text,/закріплений|додай 1-шу/);
-  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:xt');
+  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data,'cal_done:'+await slotButtonId(slot(env,'xt')));
 });
 
 test('photo Inbox requires explicit deployment choice, HTTPS Worker and dedicated KV',async()=>{
@@ -2021,4 +2027,56 @@ test('analytics includes posts below rank 250 and counts confirmed screens once'
       ('default','1','2026-12-01','{}'),('default','1','2026-12-02','{}'),('other','2','2026-12-03','{}');`);
   assert.match(await buildAnalyticsDashboard(env,brand,'quality'),/1 of 251 posts/);
   for(const tab of ['overview','tiktok']) assert.match(await buildAnalyticsDashboard(env,brand,tab),/251 posts/);
+});
+
+test('old reminders cannot confirm, publish, postpone, regenerate or cancel replacement content',async t=>{
+  const env=setup(t);
+  addJob(env); add(env,'post','ready','telegram');
+  env.sql.exec("UPDATE calendar_slots SET format='post',body_text='original'");
+  const original=await slotButtonId(slot(env,'post'));
+  env.sql.exec("UPDATE calendar_slots SET body_text='replacement'");
+  const expected=slot(env,'post');
+  for(const name of ['cal_done','cal_gen','cal_snooze','cal_del','cal_pub_now']){
+    for(const arg of [original,'post']) {
+      await handleCalendarCallback(env,{},1,{id:'old'},name,arg);
+      assert.deepEqual(slot(env,'post'),expected);
+    }
+  }
+  assert.ok(fetch.mock.calls.every(c=>c.arguments[0].startsWith('https://api.telegram.org/')));
+  assert.equal(jobStatus(env),'scheduled');
+});
+
+test('snooze adds an hour to a future slot once and invalidates prior confirmation',async t=>{
+  const env=setup(t);
+  addJob(env);add(env,'post','ready','x');
+  const key=await slotButtonId(slot(env,'post'));
+  for(const name of ['cal_snooze','cal_snooze','cal_done']) await action(env,name,key);
+  assert.equal(Date.parse(slot(env,'post').scheduled_utc),Date.parse(later)+3600000);
+  assert.equal(slot(env,'post').status,'ready');
+  env.sql.exec("UPDATE calendar_slots SET publish_receipt_json='null'");
+  await action(env,'cal_done','post');
+  assert.equal(JSON.parse(slot(env,'post').publish_receipt_json).confirmed_by,'owner');
+});
+
+test('reopening derived texts reuses stored material and skips model requests',async t=>{
+  const env=setup(t);
+  addJob(env);
+  for(const [p,fmt] of [['threads','text'],['telegram','post'],['x','text']]){
+    add(env,p,'ready',p);
+    env.sql.prepare('UPDATE calendar_slots SET format=?,body_text=? WHERE slot_id=?').run(fmt,'Saved '+p,p);
+  }
+  const preview=await screen(env,'cal_derive','j');
+  for(const p of ['telegram','threads','x']) assert.ok(preview.text.includes('Saved '+p),preview.text);
+  for(const p of ['telegram','threads']) assert.ok(preview.actions.includes('cal_pub_now:'+await slotButtonId(slot(env,p))));
+  assert.ok(fetch.mock.calls.every(c=>c.arguments[0].startsWith('https://api.telegram.org/')));
+});
+
+test('manual X confirmation counted once alongside historical unknown receipts',async t=>{
+  const {buildMorningPage}=await import('../src/reports.js');
+  const env=setup(t);
+  add(env,'old','published','instagram');add(env,'msg','ready','x');
+  const key=await slotButtonId(slot(env,'msg'));
+  await action(env,'cal_done',key);
+  await action(env,'cal_done',key);
+  assert.match(await buildMorningPage(env,{}),/API 0 · manual 1 · unspecified 1/);
 });
