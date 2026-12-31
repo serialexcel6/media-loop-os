@@ -1871,3 +1871,117 @@ test('manual content arriving during production claim prevents dispatch',async t
   assert.equal(env.sql.prepare("SELECT status FROM jobs WHERE job_id='y'").get().status,'idea');
   assert.ok(fetch.mock.calls.every(c=>!String(c.arguments[0]).includes('github.com')));
 });
+
+async function recoveryCase(t,platform='youtube',format='shorts',second=204,delay='360'){
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);
+  Object.assign(env,{GH_DISPATCH_TOKEN:'mock',TELEGRAM_CHAT_ID:'1',TT_PHOTO_INBOX:'enabled',WORKER_PUBLIC_URL:'https://media.example.org',TT_PHOTOS:{put:async()=>{}}});
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-31T10:00:00Z')});
+  addJob(env);
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('youtube_privacy','private'),('tg_publish_mode','auto'),('ig_publish_mode','auto'),('tiktok_publish_mode','inbox')");
+  const meta=format==='carousel'?{tier:'t2',slide_count:2,carousel_file_ids:['a','b'],carousel_file_ids_9x16:['a','b']}:{tier:'t3'};
+  env.sql.prepare("UPDATE jobs SET video_meta_json=?").run(JSON.stringify(meta));
+  env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,target_tier,body_text) VALUES('r','default',?,?,?,'ready','j',?,'Demo')").run(new Date().toISOString(),platform,format,meta.tier);
+  const calls=[],alerts=[];
+  fetch.mock.mockImplementation(async (url,init)=>{
+    if(url.includes('/dispatches')){
+      calls.push(JSON.parse(init.body).inputs);
+      if(calls.length===1) return new Response(null,{status:429,headers:{'Retry-After':delay}});
+      return new Response(null,{status:second});
+    }
+    alerts.push(JSON.parse(init.body));
+    return Response.json({ok:true,result:{message_id:42}});
+  });
+  const tick=()=>runCalendarReminders(env);
+  await tick();
+  assert.equal(calls.length,1);
+  return {env,tick,calls,alerts,receipt:()=>JSON.parse(slot(env,'r').publish_receipt_json)};
+}
+
+for(const [platform,format] of [['youtube','shorts'],['telegram','video'],['instagram','reels'],['instagram','carousel'],['tiktok','video'],['tiktok','carousel']]){
+  test('rate limit retries once after cooldown under concurrent cron '+platform+' '+format,async t=>{
+    const {tick,calls,alerts,receipt}=await recoveryCase(t,platform,format);
+    assert.equal(receipt().stage,'backoff');
+    t.mock.timers.tick(300000);
+    await tick();
+    assert.equal(calls.length,1);
+    t.mock.timers.tick(300000);
+    await Promise.all([tick(),tick()]);
+    await tick();
+    assert.equal(calls.length,2);
+    assert.deepEqual(calls[1],calls[0]);
+    assert.equal(receipt().retry,1);
+    if(format==='carousel')assert.equal(receipt().mode,platform==='instagram'?'ig_slides':'photo_inbox');
+    assert.equal(alerts.length,0);
+  });
+}
+for(const reason of ['privacy','owner','content','asset','expired']){
+  test('no replay after '+reason+' change during cooldown',async t=>{
+    const {env,tick,calls,alerts}=await recoveryCase(t);
+    if(reason==='privacy') env.sql.exec("UPDATE settings SET value='public' WHERE key='youtube_privacy'");
+    if(reason==='owner') await action(env,'cal_done','r');
+    if(reason==='content') env.sql.exec("UPDATE calendar_slots SET body_text='changed'");
+    if(reason==='asset') env.sql.exec("UPDATE jobs SET video_meta_json='{}'");
+    t.mock.timers.tick(reason==='expired'?2000000:600000);
+    await tick(); await tick();
+    assert.equal(calls.length,1);
+    if(reason==='owner') assert.equal(slot(env,'r').status,'published');
+    else assert.equal(alerts.length,1);
+  });
+}
+for(const status of [429,503]){
+  test('second dispatch '+status+' never triggers a third attempt',async t=>{
+    const {tick,calls,alerts,receipt}=await recoveryCase(t,'youtube','shorts',status);
+    t.mock.timers.tick(600000);
+    await tick(); await tick(); await tick();
+    assert.equal(calls.length,2);
+    assert.equal(alerts.length,status===429?1:0);
+    if(status===429) assert.equal(receipt().mode,'retry_exhausted');
+    else assert.equal(receipt().stage,'dispatched');
+  });
+}
+test('long cooldown never causes a late public send',async t=>{
+  const {tick,calls,alerts}=await recoveryCase(t,'youtube','shorts',204,'7200');
+  await tick();await tick();
+  assert.equal(calls.length,1);
+  assert.equal(alerts.length,1);
+});
+for(const reason of ['gateway','disconnect','malformed']){
+  test('uncertain Telegram '+reason+' blocks resend and preserves other reminders',async t=>{
+    const {runCalendarReminders}=await import('../src/calendar.js');
+    const env=setup(t);
+    env.TELEGRAM_CHAT_ID='1';
+    env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tg_channel_default','{"chat_id":"-100001"}'),('tg_publish_mode','auto');
+      INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,body_text)
+      VALUES('a','default',strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 seconds'),'telegram','post','ready','Demo'),
+      ('b','default',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'x','text','ready','Other')`);
+    let sends=0;
+    fetch.mock.mockImplementation(async (url,init)=>{
+      if(JSON.parse(init.body).chat_id==='-100001'){
+        sends++;
+        if(reason==='disconnect') throw Error('disconnect');
+        return new Response('bad',{status:reason==='gateway'?502:200});
+      }
+      return Response.json({ok:true,result:{message_id:42}});
+    });
+    await runCalendarReminders(env); await runCalendarReminders(env);
+    assert.equal(sends,1);
+    assert.equal(JSON.parse(slot(env,'a').publish_receipt_json).mode,'unconfirmed');
+    assert.equal(slot(env,'b').reminder_sent,1);
+  });
+}
+test('late receipt wins over a queued retry',async t=>{
+  const {env,tick,calls}=await recoveryCase(t);
+  await finalizeCalendarSlotResult(env,{slotId:'r',jobId:'j',platform:'youtube',status:'published',externalId:'confirmed'});
+  t.mock.timers.tick(600000);
+  await tick();
+  assert.equal(calls.length,1);
+  assert.equal(slot(env,'r').external_id,'confirmed');
+});
+test('a title edit during cooldown cancels recovery',async t=>{
+  const {env,tick,calls}=await recoveryCase(t);
+  env.sql.exec("UPDATE calendar_slots SET title='other'");
+  t.mock.timers.tick(600000);
+  await tick();
+  assert.equal(calls.length,1);
+});
