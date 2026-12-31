@@ -227,6 +227,9 @@ export async function syncInstagramAnalytics(env, brandSlug) {
   const mediaUrl = `${apiBase}/${profileTarget}/media?fields=id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count&limit=15&access_token=${encodeURIComponent(token)}`;
   const mediaRes = await fetch(mediaUrl);
   const mediaJson = await mediaRes.json().catch(() => ({}));
+  if (!mediaRes.ok || mediaJson?.error || (!Array.isArray(mediaJson?.data) && mediaJson?.meta?.result_count !== 0)) {
+    return { ok: false, reason: "posts_unavailable_" + mediaRes.status };
+  }
   const items = Array.isArray(mediaJson?.data) ? mediaJson.data : [];
 
   const videos = [];
@@ -240,13 +243,13 @@ export async function syncInstagramAnalytics(env, brandSlug) {
       video_id: `ig_${m.id}`,
       title,
       url: String(m.permalink || ""),
-      views: ins.views || ins.reach || 0,
+      views: ins.views || 0,
       likes: Number(m.like_count || 0),
       comments: Number(m.comments_count || 0),
       shares: Number(ins.shares || 0),
       saves: Number(ins.saved || 0),
       reach: Number(ins.reach || 0),
-      published_at: m.timestamp || new Date().toISOString(),
+      published_at: m.timestamp || null,
       source: "ig_graph",
     });
   }
