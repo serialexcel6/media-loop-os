@@ -1099,5 +1099,104 @@ class TemporaryDriveAccessTests(unittest.TestCase):
             self.assertEqual(gdrive.revoke_anyone_permissions("test", "fid"), 1)
 
 
+class ProductionIntegrity(unittest.TestCase):
+    def setUp(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from core import pipeline
+        self.p = pipeline
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {k:"test" for k in (
+            "TELEGRAM_BOT_TOKEN","TELEGRAM_CHAT_ID","WORKER_URL","WORKER_API_SECRET","GEMINI_API_KEY")}, clear=True))
+        self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("network disabled")))
+        for name in ("_worker_request","get_google_access_token","load_brand","_ensure_brand_fonts",
+                     "send_alert","download_flow_inbox_media","_ensure_full_script","synthesize_voiceover",
+                     "synthesize_dialogue_voiceover","send_video_for_approval","send_photo_for_approval"):
+            self.enterContext(patch.object(pipeline,name))
+        pipeline.load_brand.return_value.slug = "default"
+        pipeline._worker_request.return_value = {"brand_slug":"default","status":"queued"}
+        pipeline.get_google_access_token.return_value = "test"
+
+    def invoke(self, mode, tier="t3"):
+        from unittest.mock import patch
+        with patch.object(sys,"argv",["pipeline","--mode",mode,"--tier",tier,"--job-id","sample","--output-dir",self.root]):
+            return self.p.main()
+
+    def test_empty_flow_stops_before_generation(self):
+        self.p.download_flow_inbox_media.return_value = []
+        for mode in ("t4_assemble","t5_assemble"):
+            self.assertEqual(self.invoke(mode),1)
+        self.p._ensure_full_script.assert_not_called()
+        self.p.synthesize_voiceover.assert_not_called()
+        self.p.synthesize_dialogue_voiceover.assert_not_called()
+
+    def test_missing_token_blocks_all_tiers(self):
+        self.p.get_google_access_token.return_value = None
+        for tier in ("t1","t1_1","t2","t2_1","t3","t4","t5"):
+            with self.assertRaisesRegex(RuntimeError,"Drive token"):
+                self.invoke("render",tier)
+        self.p._ensure_full_script.assert_not_called()
+
+    def test_missing_or_stale_job_cannot_regenerate(self):
+        for row in (None, {"brand_slug":"other"}, {"brand_slug":"default","status":"published"},
+                    {"brand_slug":"default","status":"pending_approval"}):
+            self.p._worker_request.return_value = row
+            with self.assertRaises(RuntimeError):
+                self.invoke("render")
+        self.p._ensure_full_script.assert_not_called()
+
+    def test_registration_lost_ack_requires_exact_readback(self):
+        for mid in (12,13):
+            self.p._worker_request.side_effect = [None,{"status":"pending_approval","brand_slug":"default","telegram_message_id":mid}]
+            args = ("sample","default","x","voice",{},{},12)
+            if mid == 12:
+                self.p._register_job_in_worker(*args)
+            else:
+                with self.assertRaisesRegex(RuntimeError,"confirm registration"):
+                    self.p._register_job_in_worker(*args)
+
+    def test_carousel_rejects_partial_or_empty_sets_before_upload(self):
+        from core import gdrive
+        from unittest.mock import patch
+        with patch.object(gdrive,"ensure_project_tree") as tree:
+            for other in ([Path("a")],[Path("a"),Path("a")]):
+                with self.assertRaisesRegex(RuntimeError,"Carousel"):
+                    gdrive.upload_carousel_folder("test","default","t","id",[Path("a"),Path("b")],slides_9x16=other)
+            tree.assert_not_called()
+
+    def test_clean_master_error_stops_bundle_and_scene_is_upserted(self):
+        from core import gdrive
+        from unittest.mock import patch
+        path=Path(__file__)
+        with patch.object(gdrive,"ensure_project_tree",return_value={"masters_month":"m","sources_month":"s"}), \
+             patch.object(gdrive,"ensure_folder",return_value="folder"), \
+             patch.object(gdrive,"upsert_file_in_folder",side_effect=[{"id":"master"},{"id":"scene"},RuntimeError("clean failed")]) as up:
+            with self.assertRaisesRegex(RuntimeError,"clean failed"):
+                gdrive.upload_job_bundle("test","default","t","id",path,path,scene_files=[path])
+            self.assertEqual(up.call_args_list[1].args[3],"scene_01.py")
+
+    def test_repair_uses_latest_numbered_scene_once(self):
+        from core import gdrive
+        from unittest.mock import patch
+        rows = [{"id":"new","name":"scene_01.jpg","modifiedTime":"2026-12-30"},
+                {"id":"old","name":"scene_01.jpg","modifiedTime":"2026-12-21"},
+                {"id":"older","name":"scene_01.png","createdTime":"2026-12-20"},
+                {"id":"next","name":"scene_02.jpg","createdTime":"2026-12-21"}]
+        for order in (rows,rows[::-1]):
+            with patch.object(gdrive,"list_files_in_folder",return_value=order), patch.object(gdrive,"download_file") as dl:
+                paths = gdrive.download_folder_media("test","scenes",Path(self.root))
+                self.assertEqual([c.args[1] for c in dl.call_args_list],["new","next"])
+                self.assertEqual([p.name for p in paths],["scene_01.jpg","scene_02.jpg"])
+
+    def test_failed_card_upload_never_sends_approval(self):
+        from unittest.mock import patch
+        self.p._ensure_full_script.return_value = ({"title":"Example"},"Example",None,0)
+        with patch("core.cards.render_t1_dual",return_value={"9x16":Path("a"),"4x5":Path("b")}), \
+             patch.object(self.p,"upload_t1_static_bundle",side_effect=RuntimeError("Drive unavailable")):
+            with self.assertRaisesRegex(RuntimeError,"Drive unavailable"):
+                self.invoke("render","t1")
+        self.p.send_photo_for_approval.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

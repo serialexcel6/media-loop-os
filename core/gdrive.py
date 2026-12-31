@@ -244,7 +244,7 @@ def upsert_file_in_folder(
     """Updates an existing same-named file in folder_id in place, or uploads a new one if absent."""
     safe_name = remote_name.replace("'", "\\'")
     q = f"name='{safe_name}' and '{folder_id}' in parents and trashed=false"
-    url = f"https://www.googleapis.com/drive/v3/files?q={urllib.parse.quote(q)}&fields=files(id,name,webViewLink)&pageSize=5"
+    url = f"https://www.googleapis.com/drive/v3/files?q={urllib.parse.quote(q)}&fields=files(id,name,webViewLink)&orderBy=modifiedTime%20desc&pageSize=5"
     found = _drive_json(access_token, url).get("files", [])
     if not found:
         return upload_file_to_folder(access_token, file_path, folder_id, remote_name, mime_type)
@@ -324,29 +324,27 @@ def upload_job_bundle(
             for idx, sp in enumerate(valid_scenes, start=1):
                 ext = sp.suffix.lower() or ".jpg"
                 mime = "video/mp4" if ext in (".mp4", ".mov", ".webm", ".mkv", ".m4v") else ("image/png" if ext == ".png" else "image/jpeg")
-                upload_file_to_folder(access_token, sp, sc_folder_id, f"scene_{idx:02d}{ext}", mime)
+                upsert_file_in_folder(access_token, sp, sc_folder_id, f"scene_{idx:02d}{ext}", mime)
             master_info["scenes_folder_id"] = sc_folder_id
             master_info["scenes_folder_url"] = f"https://drive.google.com/drive/folders/{sc_folder_id}"
         except Exception as exc:
             print(f"[gdrive] Scenes folder upload warning: {exc}", flush=True)
 
-    if tiktok_clean_mp4 and tiktok_clean_mp4.is_file():
-        try:
-            # v6.5.5: Save voice-only [NoMusic].mp4 directly alongside master in 02-MASTERS (upsert in place)
-            tt_info = upsert_file_in_folder(
-                access_token,
-                tiktok_clean_mp4,
-                folder_id=masters_proj_id,
-                remote_name=f"{base} [NoMusic].mp4",
-                mime_type="video/mp4",
-            )
-            master_info["tiktok_id"] = tt_info["id"]
-            master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
-            master_info["nomusic_file_id"] = tt_info["id"]
-            master_info["nomusic_url"] = tt_info["webViewLink"]
-        except Exception as exc:
-            print(f"[gdrive] Clean NoMusic master upload warning: {exc}", flush=True)
-
+    if tiktok_clean_mp4 is not None:
+        if not tiktok_clean_mp4.is_file():
+            raise RuntimeError("Missing clean video")
+        # v6.5.5: Save voice-only [NoMusic].mp4 directly alongside master in 02-MASTERS (upsert in place)
+        tt_info = upsert_file_in_folder(
+            access_token,
+            tiktok_clean_mp4,
+            folder_id=masters_proj_id,
+            remote_name=f"{base} [NoMusic].mp4",
+            mime_type="video/mp4",
+        )
+        master_info["tiktok_id"] = tt_info["id"]
+        master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
+        master_info["nomusic_file_id"] = tt_info["id"]
+        master_info["nomusic_url"] = tt_info["webViewLink"]
     return master_info
 
 
@@ -425,6 +423,11 @@ def upload_carousel_folder(
     bg_images: list[Path | None] | None = None,
 ) -> dict[str, Any]:
     """Uploads dual-aspect Carousel folders (4x5/ + 9x16/ + cover_4x5.png) into 02-MASTERS and sources into 03-SOURCES."""
+    if len(slide_paths) < 2 or len(slide_paths) != len(slides_9x16 or []):
+        raise RuntimeError("Carousel requires matching 4:5 and 9:16 slide sets")
+    for group in (slide_paths, slides_9x16):
+        if len({p.name for p in group}) != len(group) or any(not p.is_file() or not p.stat().st_size for p in group):
+            raise RuntimeError("Carousel contains missing, empty or duplicate slides")
     tree = ensure_project_tree(access_token, brand_slug)
     proj_folder = make_project_folder_name(title, job_id)
     folder_id = ensure_folder(access_token, f"{proj_folder} [Carousel]", parent_id=tree["masters_month"])
@@ -520,7 +523,7 @@ def list_files_in_folder(access_token: str, folder_id: str) -> list[dict[str, st
     out: list[dict[str, str]] = []
     page_token = ""
     for _ in range(20):
-        qp = {"q": q, "fields": "nextPageToken,files(id,name,mimeType,createdTime)", "pageSize": "100"}
+        qp = {"q": q, "fields": "nextPageToken,files(id,name,mimeType,createdTime,modifiedTime)", "pageSize": "100"}
         if page_token:
             qp["pageToken"] = page_token
         res = _drive_json(access_token, f"https://www.googleapis.com/drive/v3/files?{urllib.parse.urlencode(qp)}")
@@ -737,6 +740,18 @@ def download_folder_media(access_token: str, folder_id: str, dest_dir: Path) -> 
         if str(f.get("name", "")).lower().endswith(MEDIA_EXTS)
         or str(f.get("mimeType", "")).startswith(("image/", "video/"))
     ]
+    # Old repairs appended new versions. Replaying every copy overwrote the
+    # local file and shifted the indices of all subsequent shots.
+    latest = {}
+    def revision(item):
+        return (item.get("modifiedTime") or item.get("createdTime") or "", item["id"])
+
+    for entry in media_files:
+        match = re.fullmatch(r"scene_(\d+)", Path(entry.get("name", "")).stem, re.I)
+        key = ("scene", int(match[1])) if match else ("name", entry.get("name") or entry["id"])
+        if key not in latest or revision(entry) > revision(latest[key]):
+            latest[key] = entry
+    media_files = list(latest.values())
     media_files.sort(key=lambda x: str(x.get("name", "")).lower())
     downloaded: list[Path] = []
     dest_dir.mkdir(parents=True, exist_ok=True)
