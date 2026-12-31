@@ -1604,3 +1604,68 @@ test('screen conversion prefers exact views and spike reminder stops after fresh
   env.sql.exec("INSERT INTO tt_screen_history(brand,post,day,payload) VALUES ('default','123',date('now'),'{}')");
   assert.ok(!await recentSpike(env,'default'));
 });
+
+test('platform calendar separates upcoming gaps, keeps page on return and never writes', async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-28T06:00:00Z')});
+  await sync(env);
+  env.sql.exec("INSERT INTO settings(key,value) VALUES ('threads_publish_mode','auto'); PRAGMA query_only=ON");
+  const list=await screen(env,'cal_view','channels');
+  assert.ok(list.labels.some(x=>x.includes('Threads · 14')&&!x.includes('🔴')));
+  assert.ok(list.labels.some(x=>x.includes('YouTube · 7 · 🔴 7')));
+  const th=await screen(env,'cal_view','p_threads');
+  assert.match(th.text,/11:30/);
+  assert.match(th.text,/20:30/);
+  assert.doesNotMatch(th.text,/19:35/);
+  assert.ok(th.actions.includes('cal_view:p_threads~1'));
+  const next=await screen(env,'cal_view','p_threads~1');
+  const pick=next.actions.find(x=>x.startsWith('cal_open:'));
+  assert.ok((await screen(env,'cal_open',pick.slice(9))).actions.includes('cal_view:p_threads~1'));
+  for(const p of ['youtube','tiktok','instagram','telegram','threads','x']){
+    const rule=await screen(env,'cal_view','schedule_'+p);
+    assert.ok(rule.actions.some(x=>x.startsWith('cal_tpl_toggle:')));
+  }
+});
+
+test('turning off one Threads window retains the other and all assigned posts',async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-28T06:00:00Z')});
+  await sync(env);
+  const windows=()=>env.sql.prepare("SELECT * FROM calendar_slots WHERE platform='threads' AND scheduled_utc LIKE '2026-12-28%' ORDER BY scheduled_utc").all();
+  const [am,pm]=windows();
+  env.sql.prepare("UPDATE calendar_slots SET status='ready',title='Keep' WHERE slot_id=?").run(pm.slot_id);
+  const toggle=async id=>{
+    const menu=await screen(env,'cal_view','schedule_threads');
+    const key=menu.actions.find(k=>k.startsWith('cal_tpl_toggle:'+id+'|'));
+    const after=await screen(env,'cal_tpl_toggle',key.split(':')[1]);
+    assert.ok(after.actions.includes('cal_view:p_threads'));
+  };
+  await toggle('mon_th_am');
+  assert.equal(windows().length,1);
+  assert.equal(slot(env,am.slot_id),undefined);
+  await toggle('mon_th_pm');
+  assert.equal(slot(env,pm.slot_id).title,'Keep');
+  await toggle('mon_th_am');
+  assert.equal(windows().length,2);
+});
+
+test('vault searches past 25 rejected rows, excludes L1 and rechecks stale buttons',async t=>{
+  const env=setup(t);
+  const put=env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES (?,'default','Topic','vaulted',?)");
+  for(let i=0;i<30;i++)put.run('a'+i,JSON.stringify({tier:'l1',drive_url:'wide'}));
+  put.run('z',JSON.stringify({tier:'t1_2',drive_url:'vertical'}));
+  env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc) VALUES ('yt','default','youtube','shorts','empty',?)").run(later);
+  const choices=await screen(env,'cal_pick_vid','yt');
+  assert.deepEqual(choices.actions.filter(x=>x.startsWith('cal_attach:')),['cal_attach:yt|z']);
+  env.sql.exec("UPDATE jobs SET video_meta_json=json_set(video_meta_json,'$.media_missing',1) WHERE job_id='z'");
+  await action(env,'cal_attach','yt|z');
+  assert.equal(slot(env,'yt').status,'empty');
+});
+
+test('parallel vault attachments reserve a job once per brand, platform and format',async t=>{
+  const env=setup(t);
+  env.sql.exec(`INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES ('v','default','Topic','vaulted','{"tier":"t3","drive_url":"clip"}')`);
+  for (const id of ['a','b']) env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc) VALUES (?,'default','youtube','shorts','empty',?)").run(id,later);
+  await Promise.all(['a','b'].map(id=>action(env,'cal_attach',id+'|v')));
+  assert.equal(['a','b'].filter(id=>slot(env,id).job_id==='v').length,1);
+});
