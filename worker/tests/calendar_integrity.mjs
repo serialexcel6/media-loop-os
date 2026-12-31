@@ -2263,3 +2263,43 @@ test('TikTok transport receipts do not depress public ID coverage',async t=>{
   assert.match(check.text,/TikTok Inbox · 1/);
   assert.equal(slot(env,'inbox').external_id,'inbox:123');
 });
+
+import {handleScheduleCommand} from '../src/vault.js';
+test('single scheduling never reports an empty or unavailable asset as scheduled',async t=>{
+  const env=setup(t);stock(env,1);
+  env.sql.exec("UPDATE jobs SET video_meta_json='{}' WHERE job_id='stock0'");
+  await handleScheduleCommand(env,1,'/schedule stock0 2027-01-07 16:00');
+  assert.equal(env.sql.prepare("SELECT status FROM jobs WHERE job_id='stock0'").get().status,'vaulted');
+  assert.ok(!snapshot(env).some(s=>s.job_id==='stock0'));
+  env.sql.exec(`UPDATE jobs SET video_meta_json='{"tier":"t4","drive_file_id":"masterId"}' WHERE job_id='stock0'`);
+  await handleScheduleCommand(env,1,'/schedule stock0 2027-01-07 16:00');
+  assert.equal(snapshot(env).find(s=>s.job_id==='stock0')?.drive_url,'https://drive.google.com/file/d/masterId/view');
+});
+test('spread validates requested orientation before committing any assignment',async t=>{
+  const env=setup(t);stock(env,4);
+  for(const [i,meta] of [{tier:'t1',drive_url_9x16:'v',drive_url:'v'},{tier:'t2_1',drive_url_4x5:'p',carousel_drive_url:'root'},{tier:'t2',drive_url_9x16:'v',drive_url:'parent'},{tier:'t5',drive_url:' '}].entries()){
+    env.sql.prepare("UPDATE jobs SET video_meta_json=? WHERE job_id=?").run(JSON.stringify(meta),'stock'+i);
+    await action(env,'cal_spread','stock'+i);
+  }
+  assert.ok(!snapshot(env).some(r=>r.job_id.startsWith('stock')));
+  assert.equal(env.sql.prepare("SELECT count(*) n FROM jobs WHERE status='vaulted' AND job_id LIKE 'stock%'").get().n,4);
+});
+test('spread reuses only remaining platforms and routes T1–T5 variants',async t=>{
+  const env=setup(t);stock(env,9);
+  for(const [i,tier] of ['t1','t1_1','t1_2','t2','t2_1','t2_2','t3','t4','t5'].entries()){
+    const m={tier,drive_url:'https://example.org/master',telegram_message_id:71,drive_url_4x5:'https://example.org/p',drive_url_9x16:'https://example.org/v'};
+    if(i>=6) Object.assign(m,{tiktok_photo_inbox_confirmed:true,youtube_video_id:'old'});
+    env.sql.prepare("UPDATE jobs SET video_meta_json=? WHERE job_id=?").run(JSON.stringify(m),'stock'+i);
+    await action(env,'cal_spread','stock'+i);
+    const rows=snapshot(env).filter(r=>r.job_id==='stock'+i && r.status!=='skipped');
+    assert.deepEqual(rows.map(r=>r.platform).sort(),i<3?['instagram','tiktok','youtube']:i<6?['instagram','tiktok']:['instagram']);
+    for(const r of rows) assert.equal(r.drive_url,'https://example.org/'+(i>=6?'master':i>=3&&r.platform==='instagram'?'p':'v'));
+  }
+});
+test('single scheduling does not recreate an already published slot without a job receipt',async t=>{
+  const env=setup(t);stock(env,1);
+  env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,job_id) VALUES ('prior','default','youtube','shorts','published',?,'stock0')").run(later);
+  await handleScheduleCommand(env,1,'/schedule stock0 2027-01-07 16:00');
+  assert.deepEqual(snapshot(env).filter(r=>r.job_id==='stock0').map(r=>r.status),['published']);
+  assert.equal(env.sql.prepare("SELECT status FROM jobs WHERE job_id='stock0'").get().status,'published');
+});
