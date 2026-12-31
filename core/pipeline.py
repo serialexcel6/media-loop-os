@@ -27,7 +27,7 @@ from core.analytics import run_sync_analytics
 from core.competitors import run_discover_competitors, run_sync_competitors
 from core.critic import critique_and_refine_script, review_rendered_preview
 from core.strategist import run_breakout_council, run_breakout_hunter, run_single_agent, run_weekly_strategy
-from core.brand_loader import load_brand
+from core.brand_loader import BrandKnowledge, load_brand
 from core.brain import generate_script
 from core.drive_cleanup import format_cleanup_report_html, run_drive_cleanup
 from core.gdrive import (
@@ -50,7 +50,7 @@ from core.gdrive import (
     upload_carousel_folder,
     upload_t1_static_bundle,
     upload_job_bundle,
-    upload_file_to_folder,
+    upsert_file_in_folder,
     upload_single_master,
 )
 from core.render import mix_background_music, render_hybrid_videos, render_t1_card_videos, verify_render_qa
@@ -173,8 +173,14 @@ def _register_job_in_worker(
             "video_meta": video_meta,
         },
     )
-    if res:
-        print(f"[pipeline] Synced job {job_id} ({status}) to Worker D1: {res}", flush=True)
+    if not res or res.get("ok") is not True or res.get("job_id") != job_id:
+        # A dropped acknowledgement need not trigger another render or approval message.
+        row = _worker_request("GET", f"/api/jobs/{job_id}")
+        if not (telegram_message_id and row and row.get("status") == status
+                and row.get("brand_slug") == brand_slug
+                and row.get("telegram_message_id") == telegram_message_id):
+            raise RuntimeError(f"Worker did not confirm registration of {job_id} ({status}). Check D1 before retry.")
+    print(f"[pipeline] Synced job {job_id} ({status}) to Worker D1", flush=True)
 
 
 def _create_dry_run_fixture(out_dir: Path) -> tuple[dict, Path, float]:
@@ -429,6 +435,8 @@ def _run_repair_carousel(
         next_tier = "t2_1" if (cur_tier == "t2_1" or repair_action == "regen_bg") else "t2"
 
     g_token = get_google_access_token()
+    if not g_token:
+        raise RuntimeError("Missing Drive token for repair")
     bg_images: list[Path | None] | None = None
     flux_calls = int(video_meta.get("flux_calls") or 0)
     if next_tier == "t2_1":
@@ -544,6 +552,8 @@ def _run_repair_t1(
         next_tier = "t1_1" if (cur_tier == "t1_1" or repair_action == "regen_bg") else "t1"
 
     g_token = get_google_access_token()
+    if not g_token:
+        raise RuntimeError("Missing Drive token for repair")
     bg_image: Path | None = None
     flux_calls = int(video_meta.get("flux_calls") or 0)
     if next_tier == "t1_1":
@@ -774,7 +784,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
                     else:
                         scene_media.append(new_scene_path)
                     try:
-                        upload_file_to_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{sidx:02d}.jpg", "image/jpeg")
+                        upsert_file_in_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{sidx:02d}.jpg", "image/jpeg")
                     except Exception as exc:
                         print(f"[pipeline] AI-fix scene upload warning: {exc}", flush=True)
                     ai_scenes_repaired += 1
@@ -800,7 +810,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
             else:
                 scene_media.append(new_scene_path)
             try:
-                upload_file_to_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{repair_idx:02d}.jpg", "image/jpeg")
+                upsert_file_in_folder(g_token, new_scene_path, scenes_folder_id, f"scene_{repair_idx:02d}.jpg", "image/jpeg")
             except Exception as exc:
                 print(f"[pipeline] Updated scene upload warning: {exc}", flush=True)
             print(f"[pipeline] Repaired single scene #{repair_idx} (60 Neurons).", flush=True)
@@ -864,7 +874,7 @@ def _run_repair_video(job_id: str, repo_root: Path, out_dir: Path) -> int:
     qa_info["music_volume_pct"] = vol_pct
     if revoiced:
         try:
-            new_audio_id = upload_file_to_folder(
+            new_audio_id = upsert_file_in_folder(
                 g_token, audio_wav, video_meta.get("sources_folder_id") or scenes_folder_id, f"{readable_name}.wav", "audio/wav"
             ).get("id", "")
             if new_audio_id:
@@ -1024,17 +1034,13 @@ def _run_review_preview(job_id: str, out_dir: Path) -> int:
         send_alert(tg_token, tg_chat, t("pipe_review_fail", job_id=job_id))
         return 1
 
-    video_meta["preview_review"] = rev
-    _register_job_in_worker(
-        job_id=job_id,
-        brand_slug=brand_slug,
-        topic=topic,
-        voice=voice_name,
-        script=script,
-        video_meta=video_meta,
-        telegram_message_id=existing.get("telegram_message_id"),
-        status=str(existing.get("status") or "pending_approval"),
-    )
+    saved = _worker_request("POST", f"/api/jobs/{job_id}/preview-review", {
+        "brand_slug": brand_slug, "review": rev,
+        "expected_script": existing.get("script_json"),
+        "expected_meta": existing.get("video_meta_json"),
+    })
+    if not saved or not saved.get("ok"):
+        raise RuntimeError("Preview changed or review was not saved. Reload the current job.")
     send_preview_review_report(
         bot_token=tg_token,
         chat_id=tg_chat,
@@ -1056,6 +1062,8 @@ def _ensure_full_script(
     tier: str,
     dry_run: bool,
     out_dir: Path,
+    existing: dict | None = None,
+    drive_token: str | None = None,
 ) -> tuple[dict, str, Path | None, float]:
     """Loads existing pitch/script from D1 and expands fast Worker pitches into full scripts when needed."""
     if dry_run:
@@ -1065,7 +1073,6 @@ def _ensure_full_script(
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     existing_script: dict | None = None
     if mode in ("render", "t4_kit", "t4_assemble", "t5_kit", "t5_assemble"):
-        existing = _worker_request("GET", f"/api/jobs/{job_id}")
         if existing and existing.get("script_json"):
             existing_script = json.loads(existing["script_json"])
             topic = topic or str(existing.get("topic") or "")
@@ -1097,7 +1104,7 @@ def _ensure_full_script(
     sfx_catalog: list[str] = []
     if not dry_run:
         try:
-            g_tok_sfx = get_google_access_token()
+            g_tok_sfx = drive_token
             if g_tok_sfx:
                 sfx_catalog = [f["name"] for f in list_drive_sfx_catalog(g_tok_sfx, brand.slug) if f.get("name")]
                 if sfx_catalog:
@@ -1280,6 +1287,8 @@ def main() -> int:
     elif mode in ("t5_kit", "t5_assemble"):
         tier = "t5"
 
+    if args.dry_run and mode not in ("full", "render", "pitch", "t4_kit", "t5_kit", "t4_assemble", "t5_assemble", "d1_backup"):
+        raise RuntimeError("Offline dry run is unavailable for this operation")
     if mode == "sync_brands":
         return _run_sync_brands()
     if mode == "d1_backup":
@@ -1309,9 +1318,32 @@ def main() -> int:
     if mode == "repair":
         return _run_repair_video(job_id, repo_root, out_dir)
 
-    brand = load_brand(repo_root, args.brand)
+    existing = None
+    g_token = None
     if not args.dry_run:
-        _ensure_brand_fonts(get_google_access_token(), args.brand)
+        for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "WORKER_URL", "WORKER_API_SECRET"):
+            if not os.environ.get(name, "").strip():
+                raise RuntimeError(f"Missing production setting: {name}")
+        if raw_job_id and mode in ("render", "t4_kit", "t5_kit", "t4_assemble", "t5_assemble", "full"):
+            existing = _worker_request("GET", f"/api/jobs/{job_id}")
+            if not existing or existing.get("brand_slug") != args.brand:
+                raise RuntimeError("Could not verify source job and brand before generation")
+            if existing.get("status") in {"vaulted", "scheduled", "publishing", "published", "archived", "deleted", "skipped"}:
+                raise RuntimeError("Source job no longer available for production")
+            if existing.get("status") == "pending_approval":
+                raise RuntimeError("Preview already awaiting approval")
+            if tier in ("t1", "t2"):
+                meta = json.loads(existing.get("video_meta_json") or "{}")
+                if meta.get("tier") == tier+"_1" or meta.get("visual_style") == "photo":
+                    tier += "_1"
+        if mode != "pitch":
+            g_token = get_google_access_token()
+            if not g_token:
+                raise RuntimeError("Missing Drive token before production")
+    brand = (BrandKnowledge(args.brand, "en", "Algenib", {}) if args.dry_run
+             else load_brand(repo_root, args.brand))
+    if g_token:
+        _ensure_brand_fonts(g_token, args.brand)
     voice_name = args.voice.strip() or brand.default_voice
     topic = args.topic.strip()
     print(f"[pipeline] Job {job_id} | mode={mode} | tier={tier} | brand={brand.slug} | voice={voice_name}", flush=True)
@@ -1320,10 +1352,33 @@ def main() -> int:
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     script_json_path = out_dir / "script.json"
 
-    script, topic, audio_wav, duration = _ensure_full_script(job_id, brand, topic, mode, tier, args.dry_run, out_dir)
+    scene_media: list[Path] = []
+    if not args.dry_run:
+        if mode in ("t4_assemble", "t5_assemble"):
+            if not g_token:
+                raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
+            scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
+            if not scene_media:
+                lbl_btn = t("pipe_btn_t4_assemble") if tier == "t4" else t("pipe_btn_t5_assemble")
+                send_alert(
+                    tg_token,
+                    tg_chat,
+                    t("pipe_flow_empty", brand=args.brand, job_id=job_id, btn=lbl_btn),
+                    parse_mode="HTML",
+                )
+                return 1
+            print(f"[pipeline] {tier.upper()} downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
+    elif tier in ("t3", "t4", "t5"):
+        # Exercise the real scene compositor with a local test pattern.
+        from PIL import Image
+        pattern = out_dir / "test-pattern.png"
+        Image.linear_gradient("L").resize((540, 960)).convert("RGB").save(pattern)
+        scene_media = [pattern] * 3
+    script, topic, audio_wav, duration = _ensure_full_script(
+        job_id, brand, topic, mode, tier, args.dry_run, out_dir, existing, g_token)
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    if not script.get("qa_passed", True) and mode in ("pitch", "full"):
+    if not script.get("qa_passed", True):
         reason = script.get("loop_interruption_reason") or script.get("qa_notes") or "Editorial QA failed"
         print(f"[pipeline] LOOP INTERRUPTED: {reason}", flush=True)
         try:
@@ -1363,19 +1418,15 @@ def main() -> int:
 
     # MODE: t4_kit (prepare Two-Voice Dialogue OTS/Reaction Shot List + Drive inbox folder)
     if mode == "t4_kit":
-        g_token = get_google_access_token() if not args.dry_run else None
         flow_url = "https://drive.google.com/drive/my-drive"
         flow_id = ""
         if g_token:
             folder_info = ensure_flow_inbox_folder(g_token, brand.slug, job_id)
             flow_url = folder_info["webViewLink"]
             flow_id = folder_info["id"]
-            try:
-                sheet_path = out_dir / "DIRECTOR_SHOT_LIST.txt"
-                sheet_path.write_text(format_t4_director_sheet_text(script, job_id), encoding="utf-8")
-                upload_file_to_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
-            except Exception as exc:
-                print(f"[pipeline] T4 director sheet upload warning: {exc}", flush=True)
+            sheet_path = out_dir / "DIRECTOR_SHOT_LIST.txt"
+            sheet_path.write_text(format_t4_director_sheet_text(script, job_id), encoding="utf-8")
+            upsert_file_in_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
         if not args.dry_run:
             resp = send_t4_dialogue_kit(tg_token, tg_chat, job_id, brand.slug, script, flow_url)
             msg_id = resp.get("result", {}).get("message_id")
@@ -1394,19 +1445,15 @@ def main() -> int:
 
     # MODE: t5_kit (prepare Google Flow Shot List + Drive inbox folder)
     if mode == "t5_kit":
-        g_token = get_google_access_token() if not args.dry_run else None
         flow_url = "https://drive.google.com/drive/my-drive"
         flow_id = ""
         if g_token:
             folder_info = ensure_flow_inbox_folder(g_token, brand.slug, job_id)
             flow_url = folder_info["webViewLink"]
             flow_id = folder_info["id"]
-            try:
-                sheet_path = out_dir / "DIRECTOR_SHOT_LIST.txt"
-                sheet_path.write_text(format_t5_director_sheet_text(script, job_id), encoding="utf-8")
-                upload_file_to_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
-            except Exception as exc:
-                print(f"[pipeline] T5 director sheet upload warning: {exc}", flush=True)
+            sheet_path = out_dir / "DIRECTOR_SHOT_LIST.txt"
+            sheet_path.write_text(format_t5_director_sheet_text(script, job_id), encoding="utf-8")
+            upsert_file_in_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
         if not args.dry_run:
             resp = send_t5_flow_kit(tg_token, tg_chat, job_id, brand.slug, script, flow_url)
             msg_id = resp.get("result", {}).get("message_id")
@@ -1423,22 +1470,8 @@ def main() -> int:
         print(f"[pipeline] T5 Google Flow Kit sent (Job {job_id}).", flush=True)
         return 0
 
-    # Check D1 visual_style flag so workflow_dispatch can stay on tier=t1/t2 (skipping faster-whisper install)
-    if tier in ("t1", "t2") and not args.dry_run and raw_job_id:
-        try:
-            job_row_pre = _worker_request("GET", f"/api/jobs/{job_id}")
-            if job_row_pre and job_row_pre.get("video_meta_json"):
-                vm_pre = json.loads(job_row_pre["video_meta_json"] or "{}")
-                if str(vm_pre.get("tier") or "").lower() in ("t1_1", "t2_1"):
-                    tier = str(vm_pre["tier"]).lower()
-                elif str(vm_pre.get("visual_style") or "").lower() == "photo":
-                    tier = "t1_1" if tier == "t1" else "t2_1"
-        except Exception:
-            pass
-
     # TIER T1 / T1.1: Pure static dual-aspect PNG card (9:16 + 4:5), NO video, NO music
     if tier in ("t1", "t1_1"):
-        g_token = get_google_access_token() if not args.dry_run else None
         bg_image: Path | None = None
         flux_calls = 0
         if tier == "t1_1" and not args.dry_run:
@@ -1519,7 +1552,6 @@ def main() -> int:
         print(f"[pipeline] {tier.upper()} Carousel rendered: {len(slides_4x5)} slides (4:5 + 9:16)", flush=True)
 
         if not args.dry_run:
-            g_token = get_google_access_token()
             if g_token:
                 up = upload_carousel_folder(
                     g_token,
@@ -1583,12 +1615,9 @@ def main() -> int:
             if tier == "t3" and duration > 24.5:
                 duration = pace_wav_for_shorts(audio_wav, max_duration=24.5)
 
-    g_token = None
     drive_music_path: Path | None = None
-    scene_media: list[Path] = []
     if not args.dry_run:
         try:
-            g_token = get_google_access_token()
             if g_token:
                 mood = str(script.get("music_mood") or "dark")
                 if mode in ("t4_assemble", "t5_assemble"):
@@ -1608,28 +1637,16 @@ def main() -> int:
         except Exception as exc:
             print(f"[pipeline] Drive music lookup warning (continuing): {exc}", flush=True)
 
-        if mode in ("t4_assemble", "t5_assemble"):
-            if not g_token:
-                raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
-            scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
-            if not scene_media:
-                lbl_btn = t("pipe_btn_t4_assemble") if tier == "t4" else t("pipe_btn_t5_assemble")
-                send_alert(
-                    tg_token,
-                    tg_chat,
-                    t("pipe_flow_empty", brand=args.brand, job_id=job_id, btn=lbl_btn),
-                    parse_mode="HTML",
-                )
-                return 1
-            print(f"[pipeline] {tier.upper()} downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
-        else:
+        if mode not in ("t4_assemble", "t5_assemble"):
             try:
                 max_sc = min(10, max(7, len(script.get("beats") or []))) if tier == "t4" else min(9, max(6, len(script.get("beats") or [])))
                 scene_media = generate_scene_images(script, out_dir / "scenes", max_scenes=max_sc)
                 if not scene_media and tg_token and tg_chat and not args.dry_run:
                     send_alert(tg_token, tg_chat, t("pipe_no_flux_scenes", job_id=job_id), parse_mode="HTML")
             except Exception as exc:
-                print(f"[pipeline] Visual generation warning (continuing): {exc}", flush=True)
+                raise RuntimeError("Visual generation failed before video rendering") from exc
+            if not scene_media:
+                raise RuntimeError("No generated scenes available for rendering")
 
     readable_name = make_readable_basename(str(script.get("title", "")), job_id)
     output_mp4 = out_dir / f"{readable_name}.mp4"
@@ -1665,45 +1682,39 @@ def main() -> int:
     qa_info["scene_count"] = len(scene_media)
     qa_info["music_volume_pct"] = 8 if tier == "t4" else 10
     qa_info["voice_label"] = resolved_voice_label
-    qa_info["tts_calls"] = len(turn_segments) if turn_segments else 1
-    qa_info["flux_calls"] = 0 if mode in ("t4_assemble", "t5_assemble") else len(scene_media)
+    qa_info["tts_calls"] = 0 if args.dry_run else (len(turn_segments) if turn_segments else 1)
+    qa_info["flux_calls"] = 0 if args.dry_run or mode in ("t4_assemble", "t5_assemble") else len(scene_media)
     if turn_segments:
         qa_info["dialogue_turns"] = turn_segments
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:
-        try:
-            g_token = g_token or get_google_access_token()
-            if g_token:
-                drive_info = upload_job_bundle(
-                    access_token=g_token,
-                    brand_slug=brand.slug,
-                    title=str(script.get("title", "")),
-                    job_id=job_id,
-                    master_mp4=output_mp4,
-                    tiktok_clean_mp4=output_clean_mp4,
-                    audio_wav=audio_wav,
-                    subtitles_ass=output_clean_mp4.with_suffix(".ass"),
-                    script_json=script_json_path,
-                    scene_files=scene_media,
-                )
-                qa_info["drive_file_id"] = drive_info["id"]
-                qa_info["drive_url"] = drive_info["webViewLink"]
-                if drive_info.get("tiktok_id"):
-                    qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
-                if drive_info.get("tiktok_webViewLink"):
-                    qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
-                if drive_info.get("project_folder_id"):
-                    qa_info["masters_folder_id"] = drive_info["project_folder_id"]
-                if drive_info.get("audio_file_id"):
-                    qa_info["audio_file_id"] = drive_info["audio_file_id"]
-                if drive_info.get("subtitles_file_id"):
-                    qa_info["subtitles_file_id"] = drive_info["subtitles_file_id"]
-                if drive_info.get("scenes_folder_id"):
-                    qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
-        except Exception as exc:
-            print(f"[pipeline] Google Drive upload warning (continuing): {exc}", flush=True)
-
+        drive_info = upload_job_bundle(
+            access_token=g_token,
+            brand_slug=brand.slug,
+            title=str(script.get("title", "")),
+            job_id=job_id,
+            master_mp4=output_mp4,
+            tiktok_clean_mp4=output_clean_mp4,
+            audio_wav=audio_wav,
+            subtitles_ass=output_clean_mp4.with_suffix(".ass"),
+            script_json=script_json_path,
+            scene_files=scene_media,
+        )
+        qa_info["drive_file_id"] = drive_info["id"]
+        qa_info["drive_url"] = drive_info["webViewLink"]
+        if drive_info.get("tiktok_id"):
+            qa_info["tiktok_file_id"] = drive_info["tiktok_id"]
+        if drive_info.get("tiktok_webViewLink"):
+            qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
+        if drive_info.get("project_folder_id"):
+            qa_info["masters_folder_id"] = drive_info["project_folder_id"]
+        if drive_info.get("audio_file_id"):
+            qa_info["audio_file_id"] = drive_info["audio_file_id"]
+        if drive_info.get("subtitles_file_id"):
+            qa_info["subtitles_file_id"] = drive_info["subtitles_file_id"]
+        if drive_info.get("scenes_folder_id"):
+            qa_info["scenes_folder_id"] = drive_info["scenes_folder_id"]
         thumb_b64 = _extract_preview_thumb_b64(output_mp4, out_dir)
         if thumb_b64:
             qa_info["preview_thumb_b64"] = thumb_b64
