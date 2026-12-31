@@ -1176,6 +1176,19 @@ class ProductionIntegrity(unittest.TestCase):
                 gdrive.upload_job_bundle("test","default","t","id",path,path,scene_files=[path])
             self.assertEqual(up.call_args_list[1].args[3],"scene_01.py")
 
+    def test_repair_uses_latest_numbered_scene_once(self):
+        from core import gdrive
+        from unittest.mock import patch
+        rows = [{"id":"new","name":"scene_01.jpg","modifiedTime":"2026-12-30"},
+                {"id":"old","name":"scene_01.jpg","modifiedTime":"2026-12-21"},
+                {"id":"older","name":"scene_01.png","createdTime":"2026-12-20"},
+                {"id":"next","name":"scene_02.jpg","createdTime":"2026-12-21"}]
+        for order in (rows,rows[::-1]):
+            with patch.object(gdrive,"list_files_in_folder",return_value=order), patch.object(gdrive,"download_file") as dl:
+                paths = gdrive.download_folder_media("test","scenes",Path(self.root))
+                self.assertEqual([c.args[1] for c in dl.call_args_list],["new","next"])
+                self.assertEqual([p.name for p in paths],["scene_01.jpg","scene_02.jpg"])
+
     def test_failed_card_upload_never_sends_approval(self):
         from unittest.mock import patch
         self.p._ensure_full_script.return_value = ({"title":"Example"},"Example",None,0)
