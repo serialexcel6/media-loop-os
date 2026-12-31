@@ -1061,5 +1061,24 @@ class PhotoDraftTests(unittest.TestCase):
                 wait.assert_called_once_with(65)
                 submit.assert_called_once()
 
+class TemporaryDriveAccessTests(unittest.TestCase):
+    def test_missing_grant_blocks_handoff(self):
+        from unittest.mock import patch
+        from core import gdrive
+        with patch.object(gdrive, "_drive_json", return_value={}):
+            with self.assertRaises(RuntimeError):
+                gdrive.make_file_public_video("test", "fid")
+
+    def test_count_only_confirmed_revocations(self):
+        from unittest.mock import patch
+        from core import gdrive
+        perms = [{"type": "anyone", "id": str(i)} for i in range(2)]
+        with patch.object(gdrive, "_drive_json", return_value={"permissions": perms}), \
+             patch.object(gdrive, "_urlopen_read_with_retry", side_effect=[TimeoutError(), TimeoutError(), b""]):
+            with self.assertRaises(TimeoutError):
+                gdrive.revoke_file_permission("test", "fid", "0")
+            self.assertEqual(gdrive.revoke_anyone_permissions("test", "fid"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

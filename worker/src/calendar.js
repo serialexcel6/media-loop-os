@@ -854,10 +854,10 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   // 0. Auto-archive any vaulted/scheduled jobs whose calendar slots are all published (0 pending)
   await env.DB.prepare(
     `UPDATE jobs SET status = 'published', updated_at = datetime('now')
-     WHERE status IN ('vaulted', 'scheduled')
-       AND EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status = 'published')
-       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched'))`
-  ).run().catch(() => {});
+     WHERE brand_slug = ? AND status IN ('vaulted', 'scheduled')
+       AND EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.brand_slug = jobs.brand_slug AND cs.job_id = jobs.job_id AND cs.status = 'published')
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.brand_slug = jobs.brand_slug AND cs.job_id = jobs.job_id AND cs.status IN ('ready', 'draft', 'publishing', 'dispatched'))`
+  ).bind(brandSlug).run().catch(() => {});
 
   // 1. Silently retire expired empty slots so the calendar never becomes a wall of overdue red debt
   await env.DB.prepare(
@@ -869,7 +869,9 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   const legacy = opts.skipLegacyMigrate
     ? { results: [] }
     : await env.DB.prepare(
-    `SELECT * FROM jobs WHERE status = 'scheduled' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '') LIMIT 15`
+    `SELECT * FROM jobs WHERE status = 'scheduled' AND (brand_slug = ?1 OR brand_slug IS NULL OR brand_slug = '')
+       AND NOT EXISTS (SELECT 1 FROM calendar_slots cs WHERE cs.job_id=jobs.job_id AND cs.brand_slug=?1)
+       LIMIT 15`
   ).bind(brandSlug).all();
   for (const j of legacy?.results || []) {
     let meta = {};
@@ -915,7 +917,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
 
   // 2b. One-time seamless template & hygiene upgrades
   const verKey = `calendar_tpl_ver_${brandSlug}`;
-  const verRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(verKey).first().catch(() => null);
+  const verRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(verKey).first();
   const curVer = Number(verRow?.value || 0);
   if (curVer < 2) {
     await env.DB.prepare(
@@ -1846,7 +1848,9 @@ const REPACK_SNAPSHOT = `
     'slots', json_group_array(json_object(
       'id', slot_id, 'at', scheduled_utc, 'platform', platform, 'format', format,
       'job', job_id, 'status', status, 'tier', tier, 'key', template_key,
-      'source', source, 'sent', reminder_sent, 'updated', updated_at
+      'source', source, 'sent', reminder_sent, 'updated', updated_at,
+      'clean', job_id='' AND title='' AND body_text='' AND extra_text='' AND drive_url=''
+        AND reminder_sent=0 AND external_id='' AND external_url='' AND publish_receipt_json='{}'
     ))
   ) AS snapshot FROM (
     SELECT cs.*, COALESCE(CASE WHEN json_valid(j.video_meta_json)
@@ -1855,6 +1859,11 @@ const REPACK_SNAPSHOT = `
     WHERE cs.brand_slug = ?1 AND (cs.status != 'skipped' OR cs.source = 'cancelled')
     ORDER BY cs.scheduled_utc, cs.slot_id
   )`;
+
+function dailyMedia(platform, format) {
+  return isMainFeedSlot(platform, format) || (platform === "youtube" && format === "shorts")
+    || (platform === "telegram" && ["photo","video","carousel"].includes(format));
+}
 
 function planRepack({ slots, template, version }, now) {
   if (Number(version || 0) !== TEMPLATE_VERSION) throw new Error("Refresh calendar before repacking");
@@ -1875,12 +1884,12 @@ function planRepack({ slots, template, version }, now) {
 
   function reserve(s, ymd, at) {
     times.add(`${s.platform}|${at}`);
-    if (isMainFeedSlot(s.platform, s.format)) mainDays.add(`${s.platform}|${ymd}`);
+    if (dailyMedia(s.platform, s.format)) mainDays.add(`${s.platform}|${ymd}`);
     if (s.job && !auto(s.platform)) jobDays.add(`${s.job}|${ymd}`);
   }
 
   for (const s of slots) {
-    if (s.status === "empty" && s.source === "template") continue;
+    if (s.status === "empty" && s.source === "template" && s.clean) continue;
     if (s.source === "cancelled") {
       if (s.key) blockedKeys.add(s.key);
       times.add(`${s.platform}|${s.at}`);
@@ -1901,7 +1910,7 @@ function planRepack({ slots, template, version }, now) {
     if (p === "instagram") return f === "stories" ? "19:45" : "19:30";
     if (p === "youtube") return f === "shorts" ? "19:35" : "19:40";
     if (p === "x") return "19:40";
-    if (p === "telegram") return f === "video" ? "19:30" : "19:00";
+    if (p === "telegram") return f === "video" ? "19:30" : dailyMedia(p, f) ? "19:15" : "19:00";
     if (p === "threads") return "20:30";
     return "19:30";
   };
@@ -1912,7 +1921,10 @@ function planRepack({ slots, template, version }, now) {
     if (candidates.has(kind)) return candidates.get(kind);
     const matches = tpl.filter(x => x.platform === s.platform && x.format === s.format);
     const options = [];
-    for (let day = 0; day < 46; day++) {
+    const demand = pending.filter(x => x.platform === s.platform).length;
+    const weekly = matches.length ? new Set(matches.filter(x => x.enabled).map(x => x.dow)).size : 7;
+    const horizon = Math.min(730, Math.max(46, Math.ceil(demand * 7 / (weekly || 1)) + 21));
+    for (let day = 0; day < horizon; day++) {
       const dow = (firstDow - 1 + day) % 7 + 1;
       const ymd = addDaysYmd(today, day);
       const items = matches.length ? matches.filter(x => x.enabled && x.dow === dow)
@@ -1930,6 +1942,9 @@ function planRepack({ slots, template, version }, now) {
     return options;
   }
 
+  // Allocate platforms in a stable order, keeping chronological order within each.
+  const order = ["tiktok","instagram","youtube","telegram","threads","x"];
+  pending.sort((a,b) => order.indexOf(a.platform) - order.indexOf(b.platform));
   let moved = 0;
   for (const s of pending) {
     // A collision requires review. Neither the title nor a job id authorizes deletion.
@@ -1938,10 +1953,11 @@ function planRepack({ slots, template, version }, now) {
     if (s.job) pairs.add(pair);
     const available = choices(s).filter(x =>
       !times.has(`${s.platform}|${x.at}`) &&
-      !(isMainFeedSlot(s.platform, s.format) && mainDays.has(`${s.platform}|${x.ymd}`)) &&
+      !(dailyMedia(s.platform, s.format) && mainDays.has(`${s.platform}|${x.ymd}`)) &&
       !(s.job && !auto(s.platform) && jobDays.has(`${s.job}|${x.ymd}`))
     );
-    const dest = available.find(x => x.day < 7 && x.tier === s.tier) || available[0];
+    const dest = available[0]?.at === s.at ? available[0]
+      : available.find(x => x.day < 7 && x.tier === s.tier) || available[0];
     if (!dest) throw new Error("No free calendar occurrence");
     reserve(s, dest.ymd, dest.at);
     if (dest.at !== s.at) moved++;
@@ -1949,8 +1965,8 @@ function planRepack({ slots, template, version }, now) {
   }
 
   for (const s of slots) {
-    if (s.status !== "empty" || s.source !== "template" || s.at < kyivStart) continue;
-    if (times.has(`${s.platform}|${s.at}`) || (isMainFeedSlot(s.platform, s.format) &&
+    if (s.status !== "empty" || s.source !== "template" || !s.clean || s.at < kyivStart) continue;
+    if (times.has(`${s.platform}|${s.at}`) || (dailyMedia(s.platform, s.format) &&
         mainDays.has(`${s.platform}|${getKyivParts(new Date(s.at)).ymd}`))) {
       changes.push({ id: s.id, retire: true });
     }
@@ -1958,11 +1974,14 @@ function planRepack({ slots, template, version }, now) {
   return { changes, moved, keptPublished: slots.filter(s => s.status === "published").length };
 }
 
-export async function repackUnpublishedCalendar(env, brandSlug) {
+export async function repackUnpublishedCalendar(env, brandSlug, revision = null) {
   await ensureCalendarTables(env);
   const row = await env.DB.prepare(REPACK_SNAPSHOT).bind(brandSlug).first();
   if (!row?.snapshot) throw new Error("Incomplete calendar snapshot");
   const { changes, moved, keptPublished } = planRepack(JSON.parse(row.snapshot), new Date());
+  if (revision !== null && revision !== await templateRevision(brandSlug, [row.snapshot, changes])) {
+    throw new Error("Calendar preview expired");
+  }
   if (changes.length) {
     // One SQLite statement, including the optimistic check. No filled row is
     // removed or recreated. Only conflicting empty placeholders are retired.
@@ -3868,11 +3887,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_repack") {
-    if (arg === "apply") {
+    if (/^apply![a-f0-9]{16}$/.test(arg)) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_repacking") });
       let res;
       try {
-        res = await repackUnpublishedCalendar(env, brandSlug);
+        res = await repackUnpublishedCalendar(env, brandSlug, arg.slice(6));
       } catch {
         await sendText(token, chatId, t(lang, "cal_repack_review"));
         return true;
@@ -3885,14 +3904,18 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       });
       return true;
     }
-    const cntRow = await env.DB.prepare(
-      `SELECT
-         SUM(CASE WHEN status IN ('ready', 'draft') AND reminder_sent = 0 AND source != 'yt_l1_crosspost' THEN 1 ELSE 0 END) AS unpub_cnt,
-         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS pub_cnt
-       FROM calendar_slots WHERE brand_slug = ?`
-    ).bind(brandSlug).first().catch(() => ({ unpub_cnt: 0, pub_cnt: 0 }));
-    const unpubCnt = Number(cntRow?.unpub_cnt || 0);
-    const pubCnt = Number(cntRow?.pub_cnt || 0);
+    let revision, unpubCnt, pubCnt;
+    try {
+      const { snapshot } = await env.DB.prepare(REPACK_SNAPSHOT).bind(brandSlug).first();
+      const state = JSON.parse(snapshot);
+      const preview = planRepack(state, new Date());
+      revision = await templateRevision(brandSlug, [snapshot, preview.changes]);
+      unpubCnt = state.slots.filter(s => ["draft","ready"].includes(s.status) && !s.sent && s.source !== "yt_l1_crosspost").length;
+      pubCnt = preview.keptPublished;
+    } catch {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_repack_review"), show_alert: true });
+      return true;
+    }
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     const payload = {
       chat_id: chatId,
@@ -3910,7 +3933,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
-          [{ text: t(lang, "cal_btn_repack_yes"), callback_data: "cal_repack:apply" }],
+          [{ text: t(lang, "cal_btn_repack_yes"), callback_data: "cal_repack:apply!" + revision }],
           [{ text: t(lang, "cal_btn_cancel"), callback_data: "cal_view:grid" }],
         ],
       },
@@ -4137,197 +4160,179 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
 
   if (action === "cal_spread") {
     const jobId = arg;
-    const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-    if (!j) {
+    const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ? AND brand_slug = ? AND status IN ('vaulted','scheduled','published')`).bind(jobId, brandSlug).first();
+    if (!j || j.broken_link) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_content_missing") });
       return true;
     }
-    await syncCalendarWindow(env, brandSlug, { force: true });
-    let meta = {};
-    let sc = {};
-    try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    try { sc = JSON.parse(j.script_json || "{}") || {}; } catch {}
-    const tier = String(meta.tier || "t3").toLowerCase();
-    const tierBadge = prettyTier(tier);
-    const isCar = isCarouselTier(tier);
-    const isCard = isStaticTier(tier);
-    const toastMsg =
-      isCar ? t(lang, "cal_toast_spread_car", { tier: tierBadge }) :
-      isCard ? t(lang, "cal_toast_spread_card", { tier: tierBadge }) :
-      t(lang, "cal_toast_spread_vid", { tier: tierBadge });
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: toastMsg });
-
-    const title = String(sc.title || j.topic || jobId).trim();
-    const ytTitleRaw = String(sc.youtube_title || title).trim();
-    const ytTitle = clampYtTitle(ytTitleRaw, 100, true);
-    const ytDesc = String(sc.youtube_description || sc.tiktok_seo_caption || "").trim();
-    const ttTags = Array.isArray(sc.tiktok_hashtags) ? sc.tiktok_hashtags.slice(0, 5).join(" ") : "";
-    const ttCap = [String(sc.tiktok_seo_caption || sc.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
-    const igBase = [String(sc.hook || title).trim(), String(sc.tiktok_seo_caption || sc.youtube_description || "").trim()].filter(Boolean).join("\n\n");
-    const igCap = [igBase, ttTags].filter(Boolean).join("\n\n");
-    const tgCap = String(sc.telegram_caption || sc.caption || title).trim();
-    const thCap = clampXText(String(sc.telegram_caption || `${sc.hook || title}\n\n${sc.t1_closing || ""}`).trim(), 480);
-    const xCap = clampXText(String(sc.hook || title).trim(), 255);
-    const firstComment = String(sc.first_comment || sc.t1_closing || "").trim();
-
-    const slides = Array.isArray(sc.carousel_slides) ? sc.carousel_slides : [];
-    const xThreadParts = [
-      `1/ ${String(sc.hook || title).trim()}`,
-      ...slides.slice(0, 3).map((sl, idx) => `${idx + 2}/ ${String(sl.headline || "").trim()}: ${String(sl.body || "").replace(/\*\*/g, "").trim()}`),
-      `${Math.min(3, slides.length) + 2}/ ${String(sc.t1_closing || sc.viewer_value || "").replace(/\*\*/g, "").trim()}`,
-    ].filter(Boolean);
-    const xThreadBody = xThreadParts.join("\n\n").slice(0, 1350);
-
-    const tpl = await getCalendarTemplate(env, brandSlug);
-    const tplTime = (plat, fmt, defTime) => {
-      const hit = tpl.find((x) => x.platform === plat && x.format === fmt && x.enabled) || tpl.find((x) => x.platform === plat && x.format === fmt);
-      return hit?.time || defTime;
-    };
-
-    let plan = [];
-    if (isCard) {
-      plan = [
-        { platform: "telegram", format: "photo", fallbackTime: "19:15", body: tgCap, extra: "", sameDayAuto: true },
-        { platform: "tiktok", format: "photo", fallbackTime: tplTime("tiktok", "photo", "19:25"), body: ttCap, extra: firstComment },
-        { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
-        { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
-      ];
-    } else if (isCar) {
-      plan = [
-        { platform: "telegram", format: "carousel", fallbackTime: "19:15", body: tgCap, extra: "", sameDayAuto: true },
-        { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "19:25"), body: ttCap, extra: firstComment },
-        { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "19:30"), body: igCap, extra: firstComment },
-      ];
-    } else {
-      plan = [
-        { platform: "tiktok", format: "video", fallbackTime: tplTime("tiktok", "video", "19:25"), body: ttCap, extra: firstComment },
-        { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
-        { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
-        { platform: "telegram", format: "video", fallbackTime: "19:30", body: tgCap, extra: "", sameDayAuto: true },
-      ];
-    }
-
-    const now = new Date();
-    const nowIsoStr = now.toISOString();
-    const todayYmd = getKyivParts(now).ymd;
-    const jobExistingRows = await env.DB.prepare(
-      `SELECT slot_id, platform, format, scheduled_utc FROM calendar_slots
-       WHERE brand_slug = ? AND job_id = ? AND status != 'skipped'`
-    ).bind(brandSlug, jobId).all();
-    const usedManualYmds = new Set(
-      (jobExistingRows?.results || [])
-        .filter((r) => r.platform !== "telegram" && r.platform !== "threads")
-        .map((r) => getKyivParts(new Date(r.scheduled_utc)).ymd)
-    );
-    const busyMainRows = await env.DB.prepare(
-      `SELECT platform, format, scheduled_utc FROM calendar_slots
-       WHERE brand_slug = ? AND status NOT IN ('skipped', 'empty') AND scheduled_utc >= ?`
-    ).bind(brandSlug, kyivYmdTimeToUtcIso(todayYmd, "00:00")).all().catch(() => ({ results: [] }));
-    const occupiedMainDays = new Set(
-      (busyMainRows?.results || [])
-        .filter((r) => isMainFeedSlot(r.platform, r.format))
-        .map((r) => `${r.platform}|${getKyivParts(new Date(r.scheduled_utc)).ymd}`)
-    );
-    const isDayBlocked = (plat, fmt, ymd) =>
-      usedManualYmds.has(ymd) || (isMainFeedSlot(plat, fmt) && occupiedMainDays.has(`${plat}|${ymd}`));
-
-    let minYmd = todayYmd;
     const createdLines = [];
-    let earliestUtc = "";
-
-    for (const step of plan) {
-      const existing = (jobExistingRows?.results || []).find((r) => r.platform === step.platform);
-      if (existing) {
-        const exYmd = getKyivParts(new Date(existing.scheduled_utc)).ymd;
-        createdLines.push(t(lang, "cal_spread_exists", { tag: formatSlotTag(step.platform, step.format), dt: formatKyivLabel(existing.scheduled_utc) }));
-        if (!step.sameDayAuto) {
-          const nextAfterEx = addDaysYmd(exYmd, 1);
-          if (nextAfterEx > minYmd) minYmd = nextAfterEx;
-        }
-        continue;
+    let title, isCard, isCar, tierBadge;
+    try {
+      await syncCalendarWindow(env, brandSlug, { force: true });
+      const meta = JSON.parse(j.video_meta_json || "{}");
+      const sc = JSON.parse(j.script_json || "{}") || {};
+      if (meta.broken_link || meta.media_missing || String(meta.tier).toLowerCase() === "l1") {
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_content_missing"), show_alert: true });
+        return true;
       }
+      const tier = String(meta.tier || "t3").toLowerCase();
+      tierBadge = prettyTier(tier);
+      isCar = isCarouselTier(tier);
+      isCard = isStaticTier(tier);
+      const toastMsg =
+        isCar ? t(lang, "cal_toast_spread_car", { tier: tierBadge }) :
+        isCard ? t(lang, "cal_toast_spread_card", { tier: tierBadge }) :
+        t(lang, "cal_toast_spread_vid", { tier: tierBadge });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: toastMsg });
 
-      const slotAsset = resolveAssetForSlot(meta, step.platform, step.format);
-      const slotDriveUrl = slotAsset.url || String(meta.drive_url || "");
+      title = String(sc.title || j.topic || jobId).trim();
+      const ytTitleRaw = String(sc.youtube_title || title).trim();
+      const ytTitle = clampYtTitle(ytTitleRaw, 100, true);
+      const ytDesc = String(sc.youtube_description || sc.tiktok_seo_caption || "").trim();
+      const ttTags = Array.isArray(sc.tiktok_hashtags) ? sc.tiktok_hashtags.slice(0, 5).join(" ") : "";
+      const ttCap = [String(sc.tiktok_seo_caption || sc.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
+      const igBase = [String(sc.hook || title).trim(), String(sc.tiktok_seo_caption || sc.youtube_description || "").trim()].filter(Boolean).join("\n\n");
+      const igCap = [igBase, ttTags].filter(Boolean).join("\n\n");
+      const tgCap = String(sc.telegram_caption || sc.caption || title).trim();
+      const firstComment = String(sc.first_comment || sc.t1_closing || "").trim();
 
-      let actualSchedUtc = "";
-      if (step.sameDayAuto) {
-        let targetYmd = todayYmd;
-        let candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
-        if (candUtc <= nowIsoStr) {
-          targetYmd = addDaysYmd(targetYmd, 1);
-          candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
-        }
-        actualSchedUtc = candUtc;
-        const slotId = makeSlotId();
-        await env.DB.prepare(
-          `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, target_tier)
-           VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread', ?)`
-        ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl, tier).run();
+      const tpl = await getCalendarTemplate(env, brandSlug);
+      const tplTime = (plat, fmt, defTime) => {
+        const hit = tpl.find((x) => x.platform === plat && x.format === fmt && x.enabled) || tpl.find((x) => x.platform === plat && x.format === fmt);
+        return hit?.time || defTime;
+      };
+
+      let plan = [];
+      if (isCard) {
+        plan = [
+          { platform: "telegram", format: "photo", fallbackTime: "19:15", body: tgCap, extra: "", sameDayAuto: true },
+          { platform: "tiktok", format: "photo", fallbackTime: tplTime("tiktok", "photo", "19:25"), body: ttCap, extra: firstComment },
+          { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
+          { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
+        ];
+      } else if (isCar) {
+        plan = [
+          { platform: "telegram", format: "carousel", fallbackTime: "19:15", body: tgCap, extra: "", sameDayAuto: true },
+          { platform: "tiktok", format: "carousel", fallbackTime: tplTime("tiktok", "carousel", "19:25"), body: ttCap, extra: firstComment },
+          { platform: "instagram", format: "carousel", fallbackTime: tplTime("instagram", "carousel", "19:30"), body: igCap, extra: firstComment },
+        ];
       } else {
-        while (isDayBlocked(step.platform, step.format, minYmd)) {
-          minYmd = addDaysYmd(minYmd, 1);
-        }
-        const minStartUtc = kyivYmdTimeToUtcIso(minYmd, "00:00");
-        const searchFromUtc = minStartUtc > nowIsoStr ? minStartUtc : nowIsoStr;
-        const emptyRows = await env.DB.prepare(
-          `SELECT slot_id, scheduled_utc, target_tier FROM calendar_slots
-           WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty' AND scheduled_utc >= ?
-           ORDER BY scheduled_utc ASC LIMIT 16`
-        ).bind(brandSlug, step.platform, step.format, searchFromUtc).all();
-        const availEmpty = (emptyRows?.results || []).filter(
-          (r) => !isDayBlocked(step.platform, step.format, getKyivParts(new Date(r.scheduled_utc)).ymd)
-        );
-        const emptySlot = availEmpty.find((r) => String(r.target_tier || "").toLowerCase() === tier) || availEmpty[0] || null;
-        if (emptySlot) {
-          actualSchedUtc = emptySlot.scheduled_utc;
-          await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, target_tier = ?, reminder_sent = 0, updated_at = datetime('now')
-             WHERE slot_id = ? AND status = 'empty'`
-          ).bind(jobId, title, step.body, step.extra, slotDriveUrl, tier, emptySlot.slot_id).run();
-        } else {
-          let targetYmd = minYmd;
-          let candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
-          while (candUtc <= nowIsoStr || isDayBlocked(step.platform, step.format, targetYmd)) {
-            targetYmd = addDaysYmd(targetYmd, 1);
-            candUtc = kyivYmdTimeToUtcIso(targetYmd, step.fallbackTime);
-          }
-          actualSchedUtc = candUtc;
-          const slotId = makeSlotId();
-          await env.DB.prepare(
-            `INSERT INTO calendar_slots (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, source, target_tier)
-             VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 'spread', ?)`
-          ).bind(slotId, brandSlug, actualSchedUtc, step.platform, step.format, jobId, title, step.body, step.extra, slotDriveUrl, tier).run();
-        }
-        const placedYmd = getKyivParts(new Date(actualSchedUtc)).ymd;
-        usedManualYmds.add(placedYmd);
-        if (isMainFeedSlot(step.platform, step.format)) {
-          occupiedMainDays.add(`${step.platform}|${placedYmd}`);
-          const dStart = kyivYmdTimeToUtcIso(placedYmd, "00:00");
-          const dEnd = kyivYmdTimeToUtcIso(addDaysYmd(placedYmd, 1), "00:00");
-          await env.DB.prepare(
-            `DELETE FROM calendar_slots
-             WHERE brand_slug = ? AND platform = ? AND status = 'empty' AND source = 'template'
-             AND scheduled_utc >= ? AND scheduled_utc < ?
-             AND format IN ('video', 'carousel', 'photo', 'reels', 'post', 'text', 'image', 'thread')`
-          ).bind(brandSlug, step.platform, dStart, dEnd).run().catch(() => {});
-        }
-        minYmd = addDaysYmd(placedYmd, 1);
+        plan = [
+          { platform: "tiktok", format: "video", fallbackTime: tplTime("tiktok", "video", "19:25"), body: ttCap, extra: firstComment },
+          { platform: "instagram", format: "reels", fallbackTime: tplTime("instagram", "reels", "19:30"), body: igCap, extra: firstComment },
+          { platform: "youtube", format: "shorts", fallbackTime: tplTime("youtube", "shorts", "19:35"), body: ytTitle, extra: ytDesc },
+          { platform: "telegram", format: "video", fallbackTime: "19:30", body: tgCap, extra: "", sameDayAuto: true },
+        ];
       }
 
-      if (actualSchedUtc && (!earliestUtc || actualSchedUtc < earliestUtc)) earliestUtc = actualSchedUtc;
-      const autoTag = step.sameDayAuto ? t(lang, "cal_auto_tag") : "";
-      createdLines.push(`• 🟢 ${formatKyivLabel(actualSchedUtc)} · ${formatSlotTag(step.platform, step.format)}${autoTag}`);
-    }
-
-    
-
-    if (earliestUtc) {
-      meta.scheduled_utc = earliestUtc;
-      meta.manual_reminder_sent = true;
-      await env.DB.prepare(
-        `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
-      ).bind(JSON.stringify(meta), jobId).run().catch(() => {});
+      const now = new Date();
+      const nowIsoStr = now.toISOString();
+      const todayYmd = getKyivParts(now).ymd;
+      const { snapshot } = await env.DB.prepare(REPACK_SNAPSHOT).bind(brandSlug).first();
+      const state = JSON.parse(snapshot);
+      if (JSON.stringify(tpl) !== JSON.stringify(state.template ? JSON.parse(state.template) : DEFAULT_TEMPLATE))
+        throw new Error("Template changed");
+      const startUtc = kyivYmdTimeToUtcIso(todayYmd, "00:00");
+      const slots = state.slots.filter(s => s.at >= startUtc || s.job === jobId);
+      const occupied = new Set(), mediaDays = new Set(), manualDays = new Set();
+      const existing = new Map();
+      const dates = new Map();
+      function dateOf(at) {
+        if (!dates.has(at)) dates.set(at, getKyivParts(new Date(at)).ymd);
+        return dates.get(at);
+      }
+      for (const s of slots) {
+        if (s.status === "empty" && s.clean) continue;
+        occupied.add(s.platform + "|" + s.at);
+        if (s.status === "skipped") continue;
+        if (dailyMedia(s.platform,s.format)) mediaDays.add(s.platform + "|" + dateOf(s.at));
+        if (s.job === jobId) {
+          existing.set(s.platform,s);
+          if (!["telegram","threads"].includes(s.platform)) manualDays.add(dateOf(s.at));
+        }
+      }
+      const writes = [], retire = [];
+      let minYmd = todayYmd, earliest = "";
+      for (const step of plan) {
+        const {platform, format} = step;
+        const tag = formatSlotTag(platform,format);
+        const prior = existing.get(platform);
+        let at = prior?.at;
+        if (prior) {
+          createdLines.push(t(lang,"cal_spread_exists",{tag,dt:formatKyivLabel(at)}));
+        } else {
+          const start = step.sameDayAuto ? todayYmd : minYmd;
+          const matches = tpl.filter(x => x.platform === platform && x.format === format);
+          const free = day => !mediaDays.has(platform + "|" + day) && (step.sameDayAuto || !manualDays.has(day));
+          const empties = slots.filter(s => s.status === "empty" && s.clean && s.platform === platform);
+          const options = empties.filter(s => s.format === format && s.at > nowIsoStr && dateOf(s.at) >= start
+            && free(dateOf(s.at)) && !occupied.has(platform + "|" + s.at)
+            && (!matches.length || matches.some(x => x.enabled && x.dow === getKyivParts(new Date(s.at)).dow
+              && kyivYmdTimeToUtcIso(dateOf(s.at),x.time) === s.at)));
+          const empty = options.find(s => s.tier === tier) || options[0];
+          at = empty?.at;
+          const dow = getKyivParts(new Date(kyivYmdTimeToUtcIso(start,"12:00"))).dow;
+          for (let d = 0; !at && d < 366; d++) {
+            const day = addDaysYmd(start,d);
+            if (!free(day)) continue;
+            const times = matches.length ? matches.filter(x => x.enabled && x.dow === (dow-1+d)%7+1).map(x=>x.time).sort() : [step.fallbackTime];
+            for (const time of times) {
+              const candidate = kyivYmdTimeToUtcIso(day,time);
+              if (candidate > nowIsoStr && !occupied.has(platform + "|" + candidate)
+                && !empties.some(s => s.at === candidate && s.source !== "template")) {
+                at = candidate;
+                break;
+              }
+            }
+          }
+          if (!at) throw new Error("No free occurrence");
+          for (const s of empties) {
+            if (s.id !== empty?.id && s.source === "template" && dateOf(s.at) === dateOf(at)
+                && (s.at === at || dailyMedia(platform,s.format))) retire.push(s.id);
+          }
+          const url = resolveAssetForSlot(meta,platform,format).url || String(meta.drive_url || "");
+          writes.push({...step, id: empty?.id || makeSlotId(), fill: !!empty, at, url});
+          createdLines.push("• 🟢 " + formatKyivLabel(at) + " · " + tag);
+        }
+        if (!step.sameDayAuto) {
+          manualDays.add(dateOf(at));
+          const next = addDaysYmd(dateOf(at),1);
+          if (next > minYmd) minYmd = next;
+        }
+        if (at > nowIsoStr && (!earliest || at < earliest)) earliest = at;
+      }
+      if (writes.length) {
+        meta.scheduled_utc = earliest;
+        meta.manual_reminder_sent = true;
+        // The first statement compares both inputs. Each subsequent write depends
+        // on its predecessor inside the same D1 transaction. Any SQL error rolls back all.
+        const statements = [env.DB.prepare(`
+          UPDATE jobs SET status='scheduled',video_meta_json=?2,updated_at=datetime('now')
+          WHERE brand_slug=?1 AND job_id=?3 AND status=?4 AND script_json IS ?5
+            AND video_meta_json IS ?6 AND topic IS ?7 AND (${REPACK_SNAPSHOT})=?8
+        `).bind(brandSlug,JSON.stringify(meta),jobId,j.status,j.script_json,j.video_meta_json,j.topic,snapshot)];
+        for (const w of writes) {
+          statements.push(w.fill ? env.DB.prepare(`
+            UPDATE calendar_slots SET status='ready',job_id=?,title=?,body_text=?,extra_text=?,drive_url=?,
+              target_tier=?,updated_at=datetime('now')
+            WHERE slot_id=? AND brand_slug=? AND status='empty' AND changes()=1
+          `).bind(jobId,title,w.body,w.extra,w.url,tier,w.id,brandSlug) : env.DB.prepare(`
+            INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,title,body_text,extra_text,drive_url,source,target_tier)
+            SELECT ?,?,?,?,?,'ready',?,?,?,?,?,'spread',? WHERE changes()=1
+          `).bind(w.id,brandSlug,w.at,w.platform,w.format,jobId,title,w.body,w.extra,w.url,tier));
+        }
+        if (retire.length) statements.push(env.DB.prepare(`
+          UPDATE calendar_slots SET status='skipped',updated_at=datetime('now')
+          WHERE changes()=1 AND brand_slug=? AND status='empty' AND source='template'
+            AND slot_id IN (SELECT value FROM json_each(?))
+        `).bind(brandSlug,JSON.stringify(retire)));
+        const results = await env.DB.batch(statements);
+        if (!results[0]?.meta?.changes) throw new Error("Calendar changed");
+      }
+    } catch (error) {
+      console.warn("[calendar] spread failed",error.message);
+      await sendText(token,chatId,t(lang,"cal_repack_review"));
+      return true;
     }
     const headNoun = isCar ? t(lang, "cal_spread_head_car") : isCard ? t(lang, "cal_spread_head_card") : t(lang, "cal_spread_head_vid");
     const headIcon = isCar ? "🎠" : isCard ? "🖼" : "🎬";
