@@ -741,6 +741,106 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
   return { ok: true, slotId, reused: "created" };
 }
 
+async function materializeWindows(env,brandSlug,tpl,todayKyiv,nowMs,expireCutoff,target=null) {
+  const weekStartUtc = kyivYmdTimeToUtcIso(todayKyiv, "00:00");
+  const weekEndUtc = kyivYmdTimeToUtcIso(addDaysYmd(todayKyiv, 6), "23:59");
+  const weekRows = await env.DB.prepare(
+    `SELECT slot_id, scheduled_utc, platform, format, status, source, template_key FROM calendar_slots
+     WHERE brand_slug = ? AND (status != 'skipped' OR source = 'cancelled') AND scheduled_utc >= ? AND scheduled_utc <= ?`
+  ).bind(brandSlug, weekStartUtc, weekEndUtc).all();
+  const byDay = new Map();
+  for (const r of weekRows?.results || []) {
+    const dKey = getKyivParts(new Date(r.scheduled_utc)).ymd;
+    if (!byDay.has(dKey)) byDay.set(dKey, []);
+    byDay.get(dKey).push(r);
+  }
+  const batchStmts = [];
+  for (let offset = 0; offset < 7; offset++) {
+    const ymd = addDaysYmd(todayKyiv, offset);
+    const probeUtc = kyivYmdTimeToUtcIso(ymd, "12:00");
+    const dow = getKyivParts(new Date(probeUtc)).dow;
+    // YouTube announcements are additional posts, outside the weekly template.
+    const daySlots = (byDay.get(ymd) || []).filter(row => row.source !== "yt_l1_crosspost");
+    if (target && target.dow!==dow) continue;
+    const sameDayTplCount = (plat, fmt) =>
+      tpl.filter((x) => x.dow === dow && x.platform === plat && x.format === fmt).length;
+
+    for (const ds of daySlots) {
+      if (target && ds.template_key!==[ymd,target.platform,target.format,target.time].join("|")) continue;
+      if (ds.status === "empty" && ds.source === "template") {
+        // Retire only unassigned, future template windows explicitly switched off.
+        const matching = tpl.filter(x=>x.enabled===false && x.dow===dow && x.platform===ds.platform && x.format===ds.format &&
+          ds.template_key===[ymd,x.platform,x.format,x.time].join("|") && kyivYmdTimeToUtcIso(ymd,x.time)===ds.scheduled_utc);
+        if (matching.length && !tpl.some(x=>x.enabled && x.dow===dow && x.platform===ds.platform && x.format===ds.format && x.time===matching[0].time) && Date.parse(ds.scheduled_utc)>nowMs) {
+          batchStmts.push(env.DB.prepare(
+            `DELETE FROM calendar_slots WHERE brand_slug=? AND slot_id=? AND source='template' AND status='empty'
+             AND scheduled_utc=? AND template_key=? AND job_id='' AND body_text='' AND title='' AND drive_url='' AND extra_text=''
+             AND (SELECT value FROM settings WHERE key=?)=?`
+          ).bind(brandSlug,ds.slot_id,ds.scheduled_utc,ds.template_key,`calendar_template_${brandSlug}`,JSON.stringify(tpl)));
+          continue;
+        }
+        const multiSameDay = sameDayTplCount(ds.platform, ds.format) > 1;
+        const dsMs = Date.parse(ds.scheduled_utc || "") || 0;
+        const hasFilled = daySlots.some((o) => {
+          if (o.slot_id === ds.slot_id || o.status === "empty" || o.status === "skipped") return false;
+          if (o.platform !== ds.platform || o.format !== ds.format) return false;
+          if (!multiSameDay) return true;
+          if (o.template_key && ds.template_key && o.template_key === ds.template_key) return true;
+          const oMs = Date.parse(o.scheduled_utc || "") || 0;
+          return Math.abs(oMs - dsMs) < 2 * 3600_000;
+        });
+        if (hasFilled) {
+          batchStmts.push(env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ? AND status = 'empty' AND source = 'template'`).bind(ds.slot_id));
+        }
+      }
+    }
+
+    for (const item of tpl) {
+      if (target && item.id!==target.id) continue;
+      if (!item.enabled || item.dow !== dow) continue;
+      const schedUtc = kyivYmdTimeToUtcIso(ymd, item.time);
+      if (schedUtc < expireCutoff || (target && Date.parse(schedUtc)<=nowMs)) continue;
+      const tKey = `${ymd}|${item.platform}|${item.format}|${item.time}`;
+      const multiSameDay = sameDayTplCount(item.platform, item.format) > 1;
+      const itemMs = Date.parse(schedUtc) || 0;
+      const alreadyCovered = daySlots.some((o) => {
+        if (o.template_key === tKey) return true;
+        if (o.status === "skipped" || o.platform !== item.platform) return false;
+        if (isMainFeedSlot(item.platform, item.format) && isMainFeedSlot(o.platform, o.format)) return true;
+        return o.format === item.format &&
+          (!multiSameDay || Math.abs((Date.parse(o.scheduled_utc || "") || 0) - itemMs) < 2 * 3600_000);
+      });
+      if (alreadyCovered) continue;
+      const slotId = makeSlotId();
+      const effTier = resolveTemplateTier(item.tier || "t0", ymd);
+      batchStmts.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO calendar_slots
+           (slot_id, brand_slug, scheduled_utc, platform, format, status, source, template_key, target_tier)
+           SELECT ?, ?, ?, ?, ?, 'empty', 'template', ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM calendar_slots WHERE brand_slug = ? AND template_key = ?
+             AND (status != 'skipped' OR source = 'cancelled')
+           ) AND (? IS NULL OR (SELECT value FROM settings WHERE key=?)=?)`
+        ).bind(slotId, brandSlug, schedUtc, item.platform, item.format, tKey, effTier, brandSlug, tKey,
+          target?.id ?? null,`calendar_template_${brandSlug}`,target ? JSON.stringify(tpl) : null)
+      );
+      daySlots.push({
+        slot_id: slotId,
+        scheduled_utc: schedUtc,
+        platform: item.platform,
+        format: item.format,
+        status: "empty",
+        source: "template",
+        template_key: tKey,
+      });
+    }
+  }
+  if (batchStmts.length > 0) {
+    await env.DB.batch(batchStmts);
+  }
+}
+
 export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   await ensureCalendarTables(env);
   const nowMs = Date.now();
@@ -912,88 +1012,7 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   // 3. Materialize next 7 days from weekly template in 1 range SELECT + 1 DB.batch()
   const tpl = await getCalendarTemplate(env, brandSlug);
   const todayKyiv = getKyivParts(now).ymd;
-  const weekStartUtc = kyivYmdTimeToUtcIso(todayKyiv, "00:00");
-  const weekEndUtc = kyivYmdTimeToUtcIso(addDaysYmd(todayKyiv, 6), "23:59");
-  const weekRows = await env.DB.prepare(
-    `SELECT slot_id, scheduled_utc, platform, format, status, source, template_key FROM calendar_slots
-     WHERE brand_slug = ? AND (status != 'skipped' OR source = 'cancelled') AND scheduled_utc >= ? AND scheduled_utc <= ?`
-  ).bind(brandSlug, weekStartUtc, weekEndUtc).all();
-  const byDay = new Map();
-  for (const r of weekRows?.results || []) {
-    const dKey = getKyivParts(new Date(r.scheduled_utc)).ymd;
-    if (!byDay.has(dKey)) byDay.set(dKey, []);
-    byDay.get(dKey).push(r);
-  }
-  const batchStmts = [];
-  for (let offset = 0; offset < 7; offset++) {
-    const ymd = addDaysYmd(todayKyiv, offset);
-    const probeUtc = kyivYmdTimeToUtcIso(ymd, "12:00");
-    const dow = getKyivParts(new Date(probeUtc)).dow;
-    // YouTube announcements are additional posts, outside the weekly template.
-    const daySlots = (byDay.get(ymd) || []).filter(row => row.source !== "yt_l1_crosspost");
-    const sameDayTplCount = (plat, fmt) =>
-      tpl.filter((x) => x.enabled && x.dow === dow && x.platform === plat && x.format === fmt).length;
-
-    for (const ds of daySlots) {
-      if (ds.status === "empty" && ds.source === "template") {
-        const multiSameDay = sameDayTplCount(ds.platform, ds.format) > 1;
-        const dsMs = Date.parse(ds.scheduled_utc || "") || 0;
-        const hasFilled = daySlots.some((o) => {
-          if (o.slot_id === ds.slot_id || o.status === "empty" || o.status === "skipped") return false;
-          if (o.platform !== ds.platform || o.format !== ds.format) return false;
-          if (!multiSameDay) return true;
-          if (o.template_key && ds.template_key && o.template_key === ds.template_key) return true;
-          const oMs = Date.parse(o.scheduled_utc || "") || 0;
-          return Math.abs(oMs - dsMs) < 2 * 3600_000;
-        });
-        if (hasFilled) {
-          batchStmts.push(env.DB.prepare(`DELETE FROM calendar_slots WHERE slot_id = ? AND status = 'empty' AND source = 'template'`).bind(ds.slot_id));
-        }
-      }
-    }
-
-    for (const item of tpl) {
-      if (!item.enabled || item.dow !== dow) continue;
-      const schedUtc = kyivYmdTimeToUtcIso(ymd, item.time);
-      if (schedUtc < expireCutoff) continue;
-      const tKey = `${ymd}|${item.platform}|${item.format}|${item.time}`;
-      const multiSameDay = sameDayTplCount(item.platform, item.format) > 1;
-      const itemMs = Date.parse(schedUtc) || 0;
-      const alreadyCovered = daySlots.some((o) => {
-        if (o.template_key === tKey) return true;
-        if (o.status === "skipped" || o.platform !== item.platform) return false;
-        if (isMainFeedSlot(item.platform, item.format) && isMainFeedSlot(o.platform, o.format)) return true;
-        return o.format === item.format &&
-          (!multiSameDay || Math.abs((Date.parse(o.scheduled_utc || "") || 0) - itemMs) < 2 * 3600_000);
-      });
-      if (alreadyCovered) continue;
-      const slotId = makeSlotId();
-      const effTier = resolveTemplateTier(item.tier || "t0", ymd);
-      batchStmts.push(
-        env.DB.prepare(
-          `INSERT OR IGNORE INTO calendar_slots
-           (slot_id, brand_slug, scheduled_utc, platform, format, status, source, template_key, target_tier)
-           SELECT ?, ?, ?, ?, ?, 'empty', 'template', ?, ?
-           WHERE NOT EXISTS (
-             SELECT 1 FROM calendar_slots WHERE brand_slug = ? AND template_key = ?
-             AND (status != 'skipped' OR source = 'cancelled')
-           )`
-        ).bind(slotId, brandSlug, schedUtc, item.platform, item.format, tKey, effTier, brandSlug, tKey)
-      );
-      daySlots.push({
-        slot_id: slotId,
-        scheduled_utc: schedUtc,
-        platform: item.platform,
-        format: item.format,
-        status: "empty",
-        source: "template",
-        template_key: tKey,
-      });
-    }
-  }
-  if (batchStmts.length > 0) {
-    await env.DB.batch(batchStmts);
-  }
+  await materializeWindows(env,brandSlug,tpl,todayKyiv,nowMs,expireCutoff);
   // 4. Auto-schedule Telegram link announcement for any fresh YouTube L1 (16:9) long-form video not yet crossposted
   try {
     const l1Rows = await env.DB.prepare(
@@ -1968,7 +1987,7 @@ function slotAction(action, id, back) {
 
 function slotLocation(arg) {
   const [id, from] = String(arg).split("|");
-  const back = /^(today|week|gaps|later)~\d{1,6}$/.test(from) ? from : "today";
+  const back = /^(today|week|gaps|later|p_[a-z]+)~\d{1,6}$/.test(from) ? from : "today";
   return { id, back };
 }
 
@@ -1995,7 +2014,11 @@ async function toggleCurrentTemplate(env, brandSlug, id, day, revision) {
        AND (SELECT value FROM settings WHERE key = ?) IS ?
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
   ).bind(key, JSON.stringify(tpl), versionKey, String(TEMPLATE_VERSION), key, row?.value ?? null).run();
-  return result?.meta?.changes === 1 ? target : null;
+  if (result?.meta?.changes!==1) return null;
+  _lastSyncTs.delete(brandSlug);
+  const now=new Date();
+  await materializeWindows(env,brandSlug,tpl,getKyivParts(now).ymd,now.getTime(),now.toISOString(),target);
+  return target;
 }
 
 export async function sendCalendarView(env, chatId, tab = "today", editMsgId = null) {
@@ -2010,7 +2033,34 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   let text = "";
   const kb = [];
 
-  if (tab === "grid" || String(tab).startsWith("grid_")) {
+  const platformKey = /^(?:p_|schedule_)([a-z]+)(?:~[0-9]{1,6})?$/.exec(String(tab))?.[1];
+  const platform = Object.hasOwn(PLATFORMS,platformKey) ? platformKey : null;
+  if (tab === "channels") {
+    const until = kyivYmdTimeToUtcIso(addDaysYmd(todayYmd,7),"00:00");
+    const counts = await env.DB.prepare(
+      `SELECT platform, COUNT(*) AS total, SUM(CASE WHEN scheduled_utc >= ? AND (${GAP_SQL}) THEN 1 ELSE 0 END) AS gaps
+       FROM calendar_slots WHERE brand_slug=? AND scheduled_utc>=? AND scheduled_utc<? AND status!='skipped' GROUP BY platform`
+    ).bind(now.toISOString(),brandSlug,startTodayUtc,until).all();
+    text = t(lang,"cal_channels_hint");
+    for (const [key,p] of Object.entries(PLATFORMS)) {
+      const row = counts.results.find(x=>x.platform===key);
+      kb.push([{text:p.icon+" "+p.name+" · "+(row?.total||0)+(row?.gaps?" · 🔴 "+row.gaps:""),callback_data:"cal_view:p_"+key},
+        {text:"⚙️ "+p.short,callback_data:"cal_view:schedule_"+key}]);
+    }
+  } else if (platform && tab.startsWith("schedule_")) {
+    const tpl = await getCalendarTemplate(env,brandSlug);
+    const revision = await templateRevision(brandSlug,tpl);
+    const items = tpl.filter(x=>x.platform===platform).sort((a,b)=>a.dow-b.dow || a.time.localeCompare(b.time));
+    text = "<b>"+PLATFORMS[platform].name+"</b>\n"+t(lang,"cal_channels_edit");
+    for (const item of items) {
+      const data = `cal_tpl_toggle:${item.id}|${item.dow}|${revision}|p`;
+      if (new TextEncoder().encode(data).length>64) continue;
+      kb.push([{text:(item.enabled?"✅ ":"⬜ ")+DOW_LABELS[item.dow]+" "+item.time+" · "+formatSlotTag(platform,item.format,item.tier),
+        callback_data:data}]);
+    }
+    if (!items.length) text+="\n"+t(lang,"cal_no_slots");
+    kb.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:p_"+platform}]);
+  } else if (tab === "grid" || String(tab).startsWith("grid_")) {
     const tpl = await getCalendarTemplate(env, brandSlug);
     const revision = await templateRevision(brandSlug, tpl);
     const selDow = String(tab).startsWith("grid_") ? Number(String(tab).slice(5)) : 0;
@@ -2067,8 +2117,8 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       kb.push([dayBtn(5), dayBtn(6), dayBtn(7)]);
     }
   } else {
-    const match = /^(today|week|gaps|later)(?:~(\d{1,6}))?$/.exec(String(tab));
-    tab = match?.[1] || "today";
+    const match = /^(today|week|gaps|later|p_[a-z]+)(?:~(\d{1,6}))?$/.exec(String(tab));
+    tab = match && (!match[1].startsWith("p_") || platform) ? match[1] : "today";
     const pageSize = 8;
     const weekEnd = kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 7), "00:00");
     const end = tab === "today" ? kyivYmdTimeToUtcIso(addDaysYmd(todayYmd, 1), "00:00") : weekEnd;
@@ -2076,8 +2126,9 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       ? "scheduled_utc >= ? AND status != 'empty'"
       : "scheduled_utc >= ? AND scheduled_utc < ?";
     const where = `brand_slug = ? AND status != 'skipped' AND ${range}` +
-      (tab === "gaps" ? ` AND ${GAP_SQL}` : "");
+      (tab === "gaps" ? ` AND ${GAP_SQL}` : "") + (platform ? " AND platform=?" : "");
     const args = tab === "later" ? [brandSlug, weekEnd] : [brandSlug, tab === "gaps" ? now.toISOString() : startTodayUtc, end];
+    if (platform) args.push(platform);
     const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM calendar_slots WHERE ${where}`).bind(...args).first();
     const pages = Math.max(1, Math.ceil(count.n / pageSize));
     const page = Math.min(Number(match?.[2] || 0), pages - 1);
@@ -2087,7 +2138,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
        ORDER BY scheduled_utc, slot_id LIMIT ? OFFSET ?`
     ).bind(...args, pageSize, page * pageSize).all();
     const visible = rows.results;
-    const header = tab === "today"
+    const header = platform ? PLATFORMS[platform].name+" · "+t(lang,"cal_week_hdr",{n:count.n}) : tab === "today"
       ? t(lang, "cal_today_hdr", { dow: getKyivParts(now).dowLabel, ddmm: getKyivParts(now).ddmm })
       : t(lang, `cal_${tab}_hdr`, { n: count.n });
     const lines = [header + (pages > 1 ? ` · ${page + 1}/${pages}` : ""), ""];
@@ -2140,7 +2191,10 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     if (gap) kb.push([{ text: t(lang, "cal_btn_fill_next"), callback_data: slotAction("cal_open", gap.slot_id, `${tab}~${page}`) }]);
   }
 
-  kb.push([{text:t(lang,"cal_check"),callback_data:"cal_check:0"}]);
+  const controls=[{text:t(lang,"cal_check"),callback_data:"cal_check:0"}];
+  if (tab!=="channels") controls.unshift({text:t(lang,"cal_channels"),callback_data:"cal_view:channels"});
+  if (platform && tab.startsWith("p_")) kb.push([{text:t(lang,"cal_nav_grid")+" · "+PLATFORMS[platform].name,callback_data:"cal_view:schedule_"+platform}]);
+  kb.push(controls);
   // Navigation bar
   kb.push([
     { text: tab === "today" ? `• ${t(lang, "cal_nav_today")} •` : t(lang, "cal_nav_today"), callback_data: "cal_view:today" },
@@ -3217,6 +3271,98 @@ export async function runCalendarReminders(env) {
   }
 }
 
+async function vaultChoices(env,brandSlug,s,selected="") {
+    // Cross-Post Radar: find ready/published videos NOT yet placed on this platform
+    const usedRows = await env.DB.prepare(
+      `SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug = ? AND platform = ? AND format = ? AND job_id != '' AND status != 'skipped'`
+    ).bind(brandSlug, s.platform, s.format).all();
+    const usedSet = new Set((usedRows?.results || []).map((r) => r.job_id));
+    const normKey = (raw) => String(raw || "").toLowerCase().replace(/\s*#\S+/g, "").replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24);
+    const liveKeys = [];
+    if (["youtube", "tiktok", "instagram"].includes(s.platform)) {
+      const liveRows = await env.DB.prepare(
+        `SELECT title FROM analytics_videos WHERE brand_slug = ? AND LOWER(platform) = ? ORDER BY published_at DESC LIMIT 150`
+      ).bind(brandSlug, s.platform).all().catch(() => ({ results: [] }));
+      for (const lr of liveRows?.results || []) {
+        const lk = normKey(lr.title);
+        if (lk.length >= 12) liveKeys.push(lk);
+      }
+    }
+    const hasExternalReceiptForPlat = (metaObj, plat) => {
+      if (!metaObj || typeof metaObj !== "object") return false;
+      if (plat === "youtube" && metaObj.youtube_video_id) return true;
+      if (plat === "tiktok" && metaObj.tiktok_publish_id) return true;
+      if (plat === "instagram" && metaObj.instagram_media_id) return true;
+      if (plat === "threads" && metaObj.threads_post_id) return true;
+      return false;
+    };
+    const isAlreadyLiveOnPlat = (jobRow) => {
+      let mL = {};
+      try { mL = JSON.parse(jobRow.video_meta_json || "{}"); } catch {}
+      if (hasExternalReceiptForPlat(mL, s.platform)) return true;
+      if (!liveKeys.length) return false;
+      let scL = {};
+      try { scL = JSON.parse(jobRow.script_json || "{}") || {}; } catch {}
+      const cands = [scL.title, scL.youtube_title, jobRow.topic].map(normKey).filter((k) => k.length >= 12);
+      for (const ck of cands) {
+        if (liveKeys.some((lk) => lk === ck || lk.includes(ck.slice(0, 16)) || ck.includes(lk.slice(0, 16)))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Never suggest already-published legacy videos for YouTube Shorts (they were already uploaded to YT)
+    const statusFilter = s.platform === "youtube" ? `('vaulted', 'scheduled')` : `('vaulted', 'scheduled', 'published')`;
+    const slotIsVideo = isVideoFormat(s.platform, s.format);
+    const slotIsCarousel = s.format === "carousel" || (s.platform === "instagram" && s.format === "post");
+    const slotIsStatic = s.format === "photo" || s.format === "image" || isStaticTier(s.target_tier);
+    const slotTargetTier = String(s.target_tier || "").toLowerCase();
+
+    const eligible = j => {
+        let m = {};
+        try { m = JSON.parse(j.video_meta_json || "{}"); } catch { return false; }
+        if (!m || typeof m !== "object") return false;
+        if (m.media_missing || m.broken_link) return false;
+        if (!m.drive_url && !m.tiktok_drive_url && !m.drive_url_9x16 && !m.drive_url_4x5) return false;
+        if (usedSet.has(j.job_id) || isAlreadyLiveOnPlat(j)) return false;
+        const tier = String(m.tier || "t3").toLowerCase();
+        if (tier === "l1" && s.format !== "long") return false;
+        if (s.format === "long") return tier === "l1";
+        if (slotIsCarousel) return isCarouselTier(tier);
+        if (slotIsStatic && !slotIsVideo) return isStaticTier(tier);
+        if (slotIsVideo) {
+          if (s.platform === "youtube" && s.format === "shorts") return !isCarouselTier(tier);
+          if (s.platform === "instagram" && s.format === "reels") return !isCarouselTier(tier);
+          return !isStaticTier(tier) && !isCarouselTier(tier);
+        }
+        return true;
+    };
+    const matches=[];
+    for (let offset=0;offset<250;offset+=25) {
+      const rows=await env.DB.prepare(
+        `SELECT job_id,topic,status,script_json,video_meta_json FROM jobs
+         WHERE status IN ${statusFilter} AND brand_slug=? AND (?='' OR job_id=?)
+         ORDER BY CASE WHEN status='published' THEN 1 ELSE 0 END, updated_at DESC, job_id LIMIT 25 OFFSET ?`
+      ).bind(brandSlug,selected,selected,offset).all();
+      matches.push(...rows.results.filter(eligible));
+      if (rows.results.length<25 || matches.length>=6) break;
+    }
+    const candidates=matches.sort((a, b) => {
+        let ma = {}, mb = {};
+        try { ma = JSON.parse(a.video_meta_json || "{}"); } catch {}
+        try { mb = JSON.parse(b.video_meta_json || "{}"); } catch {}
+        const ta = String(ma.tier || "t3").toLowerCase();
+        const tb = String(mb.tier || "t3").toLowerCase();
+        const aExact = slotTargetTier && ta === slotTargetTier ? 1 : 0;
+        const bExact = slotTargetTier && tb === slotTargetTier ? 1 : 0;
+        return bExact - aExact;
+      })
+      .slice(0, 6);
+
+    return {candidates,slotIsVideo,slotIsStatic,slotIsCarousel};
+}
+
 export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) {
   const lang = await getUiLang(env);
   if (!action.startsWith("cal_")) return false;
@@ -3392,13 +3538,13 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_tpl_toggle") {
-    const [tplId, backDow, revision] = String(arg || "").split("|");
+    const [tplId, backDow, revision, origin] = String(arg || "").split("|");
     const target = await toggleCurrentTemplate(env, brandSlug, tplId, backDow, revision);
     await tgApi(token, "answerCallbackQuery", {
       callback_query_id: cb.id,
       text: !target ? t(lang, "cal_toast_cal") : target.enabled ? t(lang, "cal_toast_enabled") : t(lang, "cal_toast_disabled"),
     });
-    await sendCalendarView(env, chatId, backDow ? `grid_${backDow}` : "grid", msgId);
+    await sendCalendarView(env, chatId, origin==="p" ? (target ? "schedule_"+target.platform : "channels") : backDow ? `grid_${backDow}` : "grid", msgId);
     return true;
   }
 
@@ -3422,92 +3568,12 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   }
 
   if (action === "cal_pick_vid") {
-    const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(arg).first();
+    const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ? AND brand_slug=? AND status='empty'`).bind(arg,brandSlug).first();
     if (!s) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_slot_missing") });
       return true;
     }
-    // Cross-Post Radar: find ready/published videos NOT yet placed on this platform
-    const usedRows = await env.DB.prepare(
-      `SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug = ? AND platform = ? AND format = ? AND job_id != '' AND status != 'skipped'`
-    ).bind(brandSlug, s.platform, s.format).all();
-    const usedSet = new Set((usedRows?.results || []).map((r) => r.job_id));
-    const normKey = (raw) => String(raw || "").toLowerCase().replace(/\s*#\S+/g, "").replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24);
-    const liveKeys = [];
-    if (["youtube", "tiktok", "instagram"].includes(s.platform)) {
-      const liveRows = await env.DB.prepare(
-        `SELECT title FROM analytics_videos WHERE brand_slug = ? AND LOWER(platform) = ? ORDER BY published_at DESC LIMIT 150`
-      ).bind(brandSlug, s.platform).all().catch(() => ({ results: [] }));
-      for (const lr of liveRows?.results || []) {
-        const lk = normKey(lr.title);
-        if (lk.length >= 12) liveKeys.push(lk);
-      }
-    }
-    const hasExternalReceiptForPlat = (metaObj, plat) => {
-      if (!metaObj || typeof metaObj !== "object") return false;
-      if (plat === "youtube" && metaObj.youtube_video_id) return true;
-      if (plat === "tiktok" && metaObj.tiktok_publish_id) return true;
-      if (plat === "instagram" && metaObj.instagram_media_id) return true;
-      if (plat === "threads" && metaObj.threads_post_id) return true;
-      return false;
-    };
-    const isAlreadyLiveOnPlat = (jobRow) => {
-      let mL = {};
-      try { mL = JSON.parse(jobRow.video_meta_json || "{}"); } catch {}
-      if (hasExternalReceiptForPlat(mL, s.platform)) return true;
-      if (!liveKeys.length) return false;
-      let scL = {};
-      try { scL = JSON.parse(jobRow.script_json || "{}"); } catch {}
-      const cands = [scL.title, scL.youtube_title, jobRow.topic].map(normKey).filter((k) => k.length >= 12);
-      for (const ck of cands) {
-        if (liveKeys.some((lk) => lk === ck || lk.includes(ck.slice(0, 16)) || ck.includes(lk.slice(0, 16)))) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    // Never suggest already-published legacy videos for YouTube Shorts (they were already uploaded to YT)
-    const statusFilter = s.platform === "youtube" ? `('vaulted', 'scheduled')` : `('vaulted', 'scheduled', 'published')`;
-    const jobRows = await env.DB.prepare(
-      `SELECT * FROM jobs WHERE status IN ${statusFilter} AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')
-       ORDER BY CASE WHEN status = 'published' THEN 1 ELSE 0 END ASC, updated_at DESC LIMIT 25`
-    ).bind(brandSlug).all();
-
-    const slotIsVideo = isVideoFormat(s.platform, s.format);
-    const slotIsCarousel = s.format === "carousel" || (s.platform === "instagram" && s.format === "post");
-    const slotIsStatic = s.format === "photo" || s.format === "image" || isStaticTier(s.target_tier);
-    const slotTargetTier = String(s.target_tier || "").toLowerCase();
-
-    const candidates = (jobRows?.results || [])
-      .filter((j) => {
-        let m = {};
-        try { m = JSON.parse(j.video_meta_json || "{}"); } catch {}
-        if (m.media_missing || m.broken_link) return false;
-        if (!m.drive_url && !m.tiktok_drive_url && !m.drive_url_9x16 && !m.drive_url_4x5) return false;
-        if (usedSet.has(j.job_id) || isAlreadyLiveOnPlat(j)) return false;
-        const tier = String(m.tier || "t3").toLowerCase();
-        if (slotIsCarousel) return isCarouselTier(tier);
-        if (slotIsStatic && !slotIsVideo) return isStaticTier(tier);
-        if (slotIsVideo) {
-          if (s.platform === "youtube" && s.format === "shorts") return !isCarouselTier(tier);
-          if (s.platform === "instagram" && s.format === "reels") return !isCarouselTier(tier);
-          return !isStaticTier(tier) && !isCarouselTier(tier);
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        let ma = {}, mb = {};
-        try { ma = JSON.parse(a.video_meta_json || "{}"); } catch {}
-        try { mb = JSON.parse(b.video_meta_json || "{}"); } catch {}
-        const ta = String(ma.tier || "t3").toLowerCase();
-        const tb = String(mb.tier || "t3").toLowerCase();
-        const aExact = slotTargetTier && ta === slotTargetTier ? 1 : 0;
-        const bExact = slotTargetTier && tb === slotTargetTier ? 1 : 0;
-        return bExact - aExact;
-      })
-      .slice(0, 6);
-
+    const {candidates,slotIsVideo,slotIsStatic,slotIsCarousel}=await vaultChoices(env,brandSlug,s);
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     if (!candidates.length) {
       const noun = slotIsCarousel ? t(lang, "cal_noun_car") : (slotIsStatic || s.format === "stories") ? t(lang, "cal_noun_card") : t(lang, "cal_noun_vid");
@@ -3534,7 +3600,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const kb = candidates.map((j) => {
       let sc = {};
       let m = {};
-      try { sc = JSON.parse(j.script_json || "{}"); } catch {}
+      try { sc = JSON.parse(j.script_json || "{}") || {}; } catch {}
       try { m = JSON.parse(j.video_meta_json || "{}"); } catch {}
       const tierTag = prettyTier(m.tier || "t3");
       const prefix = j.status === "published" ? "♻️" : "📦";
@@ -3559,9 +3625,9 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_attach") {
     const [slotId, jobId] = String(arg || "").split("|");
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ? AND brand_slug = ? AND status = 'empty'`).bind(slotId, brandSlug).first();
-    const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ? AND brand_slug = ?`).bind(jobId, brandSlug).first();
+    const j = s && jobId && (await vaultChoices(env,brandSlug,s,jobId)).candidates[0];
     if (!s || !j) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_not_found") });
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_changed_pick") });
       return true;
     }
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_adapting") });
@@ -3570,7 +3636,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         let meta = {};
         let sc = {};
         try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-        try { sc = JSON.parse(j.script_json || "{}"); } catch {}
+        try { sc = JSON.parse(j.script_json || "{}") || {}; } catch {}
         const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
         const jobTier = String(meta.tier || s.target_tier || "").trim().toLowerCase();
         const gen = await generateSlotContent(env, brandSlug, s, j);
@@ -3586,10 +3652,14 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const extraText = (gen.ok && gen.extra_text ? gen.extra_text : String(sc.youtube_description || "")).trim();
         const updated = await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, target_tier = COALESCE(NULLIF(?, ''), target_tier), reminder_sent = 0, updated_at = datetime('now')
-           WHERE slot_id = ? AND status = 'empty'`
-        ).bind(jobId, title, bodyText, extraText, driveUrl, jobTier, slotId).run();
+           WHERE slot_id = ? AND status = 'empty' AND brand_slug=? AND platform=? AND format=? AND scheduled_utc=? AND target_tier IS ?
+             AND EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND status=? AND video_meta_json IS ? AND script_json IS ?)
+             AND NOT EXISTS (SELECT 1 FROM calendar_slots other WHERE other.brand_slug=? AND other.platform=? AND other.format=?
+               AND other.job_id=? AND other.status!='skipped')`
+        ).bind(jobId, title, bodyText, extraText, driveUrl, jobTier, slotId,brandSlug,s.platform,s.format,s.scheduled_utc,s.target_tier,
+          jobId,brandSlug,j.status,j.video_meta_json,j.script_json,brandSlug,s.platform,s.format,jobId).run();
         if (!updated.meta?.changes) {
-          await sendText(token, chatId, t(lang, "cal_slot_missing"));
+          await sendText(token, chatId, t(lang, "cal_changed_pick"));
           return;
         }
         await sendSlotCard(env, chatId, slotId, msgId);
@@ -3649,7 +3719,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     let meta = {};
     let sc = {};
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    try { sc = JSON.parse(j.script_json || "{}"); } catch {}
+    try { sc = JSON.parse(j.script_json || "{}") || {}; } catch {}
     const tier = String(meta.tier || "t3").toLowerCase();
     const tierBadge = prettyTier(tier);
     const isCar = isCarouselTier(tier);
