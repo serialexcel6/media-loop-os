@@ -690,6 +690,10 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
   if (action in tierActions) {
     const cfg = tierActions[action];
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
+    if(action.startsWith("tier_") && (!existingJob || existingJob.brand_slug!==activeBrand || ["queued","waiting_flow_assets","pending_approval","scheduled","vaulted","published","archived","deleted"].includes(existingJob.status))){
+      await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id,text:t(uiLang,"cal_changed_pick")});
+      return true;
+    }
     const brand = existingJob?.brand_slug || activeBrand;
     const topic = existingJob?.topic || "render";
     const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";

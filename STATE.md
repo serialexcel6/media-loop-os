@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-- **Version:** v6.8.1 (2026-12-31)
+- **Version:** v6.8.2 (2026-12-31)
 - TikTok carousel Inbox delivery is opt-in at deployment. A confirmed draft receives a reminder only. Public posting remains manual.
 - **Architecture:** `$0` serverless, brand-agnostic content OS controlled from iPhone via Telegram Bot + Cloudflare Worker (`media-loop-os-hub`) + Cloudflare D1 (`media-loop-os-db`) + GitHub Actions + private Google Drive (`MediaLoop-OS/`).
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
@@ -8,6 +8,7 @@
 - **Calendar 2.3** default windows in Kyiv — 11:30 Threads · 19:00 Telegram · 19:25 TikTok · 19:30 Instagram · 19:35 YouTube Shorts · 19:40 X · 20:30 Threads. Timing suggestions do not rewrite the grid. A YouTube announcement is independent of the editorial Telegram slot.
 
 ## Recent Releases
+- **v6.8.2** — Rolling production queue groups matching platform gaps, considers work in progress and ranks ideas by format and recent analytics. Morning scout targets up to two unmet needs. Individual approval starts Stage 1 only.
 - **v6.8.1** — Seven Kyiv calendar days of media proposals for Shorts, Instagram and TikTok. Read-only preview, individual approval and stale selection checks. Historical timing comparisons remain advisory.
 - **v6.8.0** — Platform calendars and weekly template controls, deeper vault search, atomic attachment guards and L1 separation. Existing slots are not rescheduled.
 - **v6.7.9** — Calendar readiness by platform, reserve and timing summaries, owner checks on overdue delivery, TikTok conversion per 1k views. No automatic shifts, purchases or historical replays.

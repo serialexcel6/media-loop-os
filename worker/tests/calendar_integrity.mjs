@@ -1731,3 +1731,88 @@ test('photo variants cannot silently fill pure typography slots for T1 and T2',a
   env.sql.exec("UPDATE calendar_slots SET target_tier='t2_1' WHERE slot_id='tt'");
   assert.equal((await weeklyPlan(env,brand)).find(x=>x.s.slot_id==='tt').j.job_id,'car');
 });
+
+import {productionQueue} from '../src/calendar.js';
+function productionSetup(t){
+  const env=planSetup(t);
+  env.sql.exec(`DELETE FROM jobs;
+    INSERT INTO jobs(job_id,brand_slug,topic,status,script_json) VALUES
+    ('x','default','Family secrets','idea','{"production_tier":"t1_1"}'),
+    ('y','default','Communication boundaries','idea','{"production_tier":"t1_1"}'),
+    ('z','default','Silence at home','idea','{"production_tier":"t1"}'),
+    ('other','different','Outside','idea','{}');
+    INSERT INTO analytics_videos(brand_slug,platform,video_id,title,views,tier,published_at)
+    VALUES('default','instagram','a','Respecting boundaries',1000,'t1_1',datetime('now','-3 days'))`);
+  return env;
+}
+test('production groups cross-platform gaps, keeps exact styles, ranks related topics and opens read-only preview',async t=>{
+  const env=productionSetup(t);
+  env.sql.exec('PRAGMA query_only=ON');
+  const units=await productionQueue(env,brand);
+  assert.deepEqual(units.map(u=>[u.tier,u.slots.length,u.idea.job_id]),[['t1_1',2,'y'],['t1',1,'z'],['t1_1',1,'x']]);
+  const menu=await screen(env,'cal_queue','0');
+  assert.equal(menu.actions.filter(k=>k.startsWith('cal_review:')).length,3);
+  const card=await screen(env,'cal_review',units[0].key);
+  assert.ok(card.actions.includes('cal_produce:'+units[0].key));
+  assert.match(card.text,/Respecting boundaries/);
+  assert.ok(fetch.mock.calls.every(c=>!String(c.arguments[0]).includes('github.com')));
+});
+test('production skips covered demand, duplicate topics, changed and past slots',async t=>{
+  const env=productionSetup(t);
+  const [first]=await productionQueue(env,brand);
+  env.sql.exec("UPDATE jobs SET status='pending_approval',video_meta_json='{\"tier\":\"t1_1\"}' WHERE job_id='y'; UPDATE jobs SET topic='Communication boundaries!' WHERE job_id='x'");
+  const units=await productionQueue(env,brand);
+  assert.equal(units[0].active.job_id,'y');
+  assert.ok(!units[2].idea);
+  await action(env,'cal_produce',first.key);
+  env.sql.exec("UPDATE calendar_slots SET status='skipped' WHERE slot_id='general'");
+  await action(env,'cal_produce',units[1].key);
+  assert.equal(env.sql.prepare("SELECT count(*) n FROM jobs WHERE status='queued'").get().n,0);
+});
+test('production approval claims once, preserves photo style and never schedules',async t=>{
+  const env=productionSetup(t);
+  env.GH_DISPATCH_TOKEN='mock';
+  const [first]=await productionQueue(env,brand);
+  await Promise.all([action(env,'cal_produce',first.key),action(env,'cal_produce',first.key)]);
+  const calls=fetch.mock.calls.filter(c=>String(c.arguments[0]).includes('github.com'));
+  assert.equal(calls.length,1);
+  const {inputs}=JSON.parse(calls[0].arguments[1].body);
+  assert.equal(inputs.mode,'render');
+  assert.equal(inputs.tier,'t1');
+  const job=env.sql.prepare("SELECT * FROM jobs WHERE job_id='y'").get();
+  assert.equal(job.status,'queued');
+  assert.equal(JSON.parse(job.video_meta_json).visual_style,'photo');
+  assert.equal(slot(env,'ig').status,'empty');
+});
+test('definite dispatch failure restores the original idea, uncertain delivery is held for review',async t=>{
+  const env=productionSetup(t);
+  const [first]=await productionQueue(env,brand);
+  await action(env,'cal_produce',first.key);
+  const status=()=>env.sql.prepare("SELECT status FROM jobs WHERE job_id='y'").get().status;
+  assert.equal(status(),'idea');
+  env.GH_DISPATCH_TOKEN='mock';
+  fetch.mock.mockImplementation(async url=>{
+    if(String(url).includes('github.com'))throw Error('timeout');
+    return Response.json({ok:true});
+  });
+  await action(env,'cal_produce',first.key);
+  assert.equal(status(),'queued');
+  assert.equal(env.sql.prepare("SELECT COUNT(*) n FROM interruptions WHERE job_id='y'").get().n,1);
+});
+for (const [tier,mode] of [['t2_1','render'],['t3','render'],['t4','t4_kit'],['t5','t5_kit']]) {
+  test('approved queue uses existing workflow variant '+tier, async t=>{
+    const env=productionSetup(t);
+    env.GH_DISPATCH_TOKEN='mock';
+    env.sql.exec("DELETE FROM jobs; DELETE FROM calendar_slots WHERE slot_id!='ig'");
+    env.sql.prepare("UPDATE calendar_slots SET target_tier=?,format=?").run(tier,tier==='t2_1'?'carousel':'reels');
+    env.sql.exec("INSERT INTO jobs(job_id,brand_slug,topic,status) VALUES ('proposal','default','Fresh angle','idea')");
+    const [unit]=await productionQueue(env,brand);
+    await action(env,'cal_produce',unit.key);
+    const calls=fetch.mock.calls.filter(c=>String(c.arguments[0]).includes('github.com'));
+    assert.equal(calls.length,1);
+    const {inputs}=JSON.parse(calls[0].arguments[1].body);
+    assert.equal(inputs.mode,mode);
+    assert.equal(inputs.tier,tier.split('_')[0]);
+    assert.equal(slot(env,'ig').job_id,'');
+  });
+}
