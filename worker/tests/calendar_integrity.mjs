@@ -2080,3 +2080,80 @@ test('manual X confirmation counted once alongside historical unknown receipts',
   await action(env,'cal_done',key);
   assert.match(await buildMorningPage(env,{}),/API 0 · manual 1 · unspecified 1/);
 });
+
+function stock(env,n,tier='t3') {
+  const insert=env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES (?,'default',?,'vaulted',?)");
+  for(let i=0;i<n;i++) insert.run('stock'+i,'Topic '+i,JSON.stringify({tier,drive_url:'https://example.org/'+i}));
+}
+test('50 materials across New Year keep unique times, captions and assignments after repeated sync and repack',async t=>{
+  const env=setup(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-31T07:00:00Z')});
+  stock(env,50);
+  for(let i=0;i<50;i++) await action(env,'cal_spread','stock'+i);
+  const rows=()=>snapshot(env).filter(r=>r.job_id.startsWith('stock') && r.status!=='skipped');
+  const check=()=>{
+    const all=rows();
+    assert.equal(all.length,200);
+    assert.equal(new Set(all.map(r=>r.platform+'|'+r.scheduled_utc)).size,200);
+    assert.equal(new Set(all.map(r=>r.platform+'|'+r.job_id)).size,200);
+    assert.ok(all.every(r=>r.status==='ready' && r.title==='Topic '+r.job_id.slice(5) && r.body_text));
+    assert.ok(all.some(r=>r.scheduled_utc.startsWith('2027-')));
+    assert.ok(all.some(r=>r.scheduled_utc.startsWith('2026-12-31')));
+  };
+  check();
+  await sync(env); await sync(env); check();
+  await repack(env); check();
+  assert.equal((await repack(env)).moved,0);
+  assert.ok(fetch.mock.calls.every(c=>c.arguments[0].startsWith('https://api.telegram.org/')));
+});
+test('parallel spreads of the same job and a competing job never double-book',async t=>{
+  const env=setup(t);stock(env,2);await sync(env);
+  await Promise.all([0,0,1].map(i=>action(env,'cal_spread','stock'+i)));
+  for(const i of [0,1]) await action(env,'cal_spread','stock'+i);
+  const rows=snapshot(env).filter(r=>r.job_id.startsWith('stock'));
+  assert.equal(rows.length,8);
+  assert.equal(new Set(rows.map(r=>r.platform+r.scheduled_utc)).size,8);
+});
+test('failed spread leaves no partial platform assignments',async t=>{
+  const env=setup(t);stock(env,1);await sync(env);
+  for(const op of ['INSERT','UPDATE']) env.sql.exec(`CREATE TRIGGER stop_${op} AFTER ${op} ON calendar_slots
+    WHEN NEW.job_id='stock0' AND NEW.platform='instagram' BEGIN SELECT RAISE(ABORT,'interrupt'); END`);
+  await action(env,'cal_spread','stock0').catch(()=>{});
+  assert.equal(snapshot(env).filter(r=>r.job_id==='stock0').length,0);
+  assert.equal(env.sql.prepare("SELECT status FROM jobs WHERE job_id='stock0'").get().status,'vaulted');
+});
+test('stale repack preview cannot move new arrivals',async t=>{
+  const env=setup(t); await sync(env); textPosts(env);
+  const preview=await screen(env,'cal_repack','preview');
+  const confirm=preview.actions.find(x=>x.startsWith('cal_repack:apply!'));
+  assert.ok(confirm);
+  add(env,'arrival','ready');
+  const before=snapshot(env);
+  await action(env,'cal_repack',confirm.split(':')[1]);
+  assert.deepEqual(snapshot(env),before);
+  const fresh=await screen(env,'cal_repack','preview');
+  await action(env,'cal_repack',fresh.actions.find(x=>x.startsWith('cal_repack:apply!')).split(':')[1]);
+  assert.notEqual(slot(env,'one').scheduled_utc,'2020-01-01T10:00:00.000Z');
+});
+test('mixed cards, carousels and videos keep separate media days', async t=>{
+  const env=setup(t);stock(env,12);
+  for(let i=0;i<12;i++){
+    env.sql.prepare("UPDATE jobs SET video_meta_json=json_set(video_meta_json,'$.tier',?) WHERE job_id=?")
+      .run(['t1_1','t2_1','t3'][i%3],'stock'+i);
+    await action(env,'cal_spread','stock'+i);
+  }
+  const check=()=>{
+    const rows=snapshot(env).filter(r=>r.job_id.startsWith('stock') && r.status!=='skipped');
+    assert.equal(rows.length,44);
+    assert.equal(new Set(rows.map(r=>r.platform+r.scheduled_utc.slice(0,10))).size,44);
+  };
+  check();await repack(env);check();assert.equal((await repack(env)).moved,0);
+});
+test('brand mismatch and snapshot outage cannot schedule a job', async t=>{
+  const env=setup(t);stock(env,2);await sync(env);
+  env.sql.exec("UPDATE jobs SET brand_slug='other' WHERE job_id='stock0'");
+  await action(env,'cal_spread','stock0');
+  env.failRead=true;
+  await action(env,'cal_spread','stock1');
+  assert.equal(snapshot(env).filter(r=>r.job_id.startsWith('stock')).length,0);
+});
