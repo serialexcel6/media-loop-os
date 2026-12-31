@@ -611,8 +611,12 @@ export async function handleScheduleCommand(env, chatId, trimmed) {
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
   meta.scheduled_utc = utcIso;
   const bound = await bindScheduledJobToCalendar(env, job.brand_slug || (await getActiveBrand(env)), targetJobId, utcIso).catch(() => ({ ok: false }));
-  if (bound?.ok) meta.manual_reminder_sent = true;
-  else delete meta.manual_reminder_sent;
+  if (!bound?.ok) {
+    const reason = t(lang, bound?.reason || "cal_changed_pick");
+    await sendText(token, chatId, reason);
+    return;
+  }
+  meta.manual_reminder_sent = true;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
   ).bind(JSON.stringify(meta), targetJobId).run();
@@ -667,8 +671,12 @@ export async function tryHandlePendingManualSchedule(env, chatId, trimmed) {
   try { meta = JSON.parse(job.video_meta_json || "{}"); } catch {}
   meta.scheduled_utc = utcIso;
   const bound = await bindScheduledJobToCalendar(env, job.brand_slug || (await getActiveBrand(env)), targetJobId, utcIso).catch(() => ({ ok: false }));
-  if (bound?.ok) meta.manual_reminder_sent = true;
-  else delete meta.manual_reminder_sent;
+  if (!bound?.ok) {
+    const reason = t(lang, bound?.reason || "cal_changed_pick");
+    await sendText(env.TELEGRAM_BOT_TOKEN, chatId, reason);
+    return true;
+  }
+  meta.manual_reminder_sent = true;
   await env.DB.prepare(
     `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
   ).bind(JSON.stringify(meta), targetJobId).run();
@@ -1249,8 +1257,12 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     }
     meta.scheduled_utc = utcIso;
     const bound = await bindScheduledJobToCalendar(env, schedCfg.brandSlug, targetJobId, utcIso).catch(() => ({ ok: false }));
-    if (bound?.ok) meta.manual_reminder_sent = true;
-    else delete meta.manual_reminder_sent;
+    if (!bound?.ok) {
+      const reason = t(lang, bound?.reason || "cal_changed_pick");
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: reason, show_alert: true });
+      return true;
+    }
+    meta.manual_reminder_sent = true;
     await env.DB.prepare(
       `UPDATE jobs SET status = 'scheduled', video_meta_json = ?, updated_at = datetime('now') WHERE job_id = ?`
     ).bind(JSON.stringify(meta), targetJobId).run();

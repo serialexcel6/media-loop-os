@@ -116,6 +116,29 @@ export function ensureSlotHashtags(platform, format, bodyText, script = {}) {
   return tags ? `${base}\n\n${tags}` : base;
 }
 
+const hasExternalReceiptForPlat = (metaObj, plat) => {
+  if (!metaObj || typeof metaObj !== "object") return false;
+  if (plat === "youtube" && metaObj.youtube_video_id) return true;
+  if (plat === "tiktok" && (metaObj.tiktok_publish_id || metaObj.tiktok_photo_inbox_confirmed)) return true;
+  if (plat === "instagram" && metaObj.instagram_media_id) return true;
+  if (plat === "threads" && metaObj.threads_post_id) return true;
+  if (plat === "telegram" && metaObj.telegram_message_id) return true;
+  return false;
+};
+
+// Old exports only have a generic link. Once variants exist, never substitute
+// the other aspect ratio or a parent folder for the requested render.
+function variantUrl(meta, vertical, carousel) {
+  const key = vertical ? "9x16" : "4x5";
+  const direct = String(meta["drive_url_"+key] || "").trim();
+  if (direct) return direct;
+  const id = carousel ? (!vertical && meta.carousel_folder_id) : meta["file_id_"+key];
+  if (id && /^[A-Za-z0-9_-]+$/.test(id))
+    return "https://drive.google.com/" + (carousel ? "drive/folders/"+id : "file/d/"+id+"/view");
+  if (meta.drive_url_9x16 || meta.drive_url_4x5 || meta.file_id_9x16 || meta.file_id_4x5 || meta.carousel_folder_id) return "";
+  return String((carousel && meta.carousel_drive_url) || meta.drive_url || "").trim();
+}
+
 export function resolveAssetForSlot(meta = {}, platform = "", format = "", lang = "en") {
   const tier = String(meta.tier || "t3").toLowerCase();
   const p = String(platform || "").toLowerCase();
@@ -125,19 +148,19 @@ export function resolveAssetForSlot(meta = {}, platform = "", format = "", lang 
       return {url:meta.tiktok_drive_url || "https://drive.google.com/file/d/"+meta.tiktok_file_id+"/view",label:t(lang,"cal_asset_clean_mp4"),legacyVideo:true};
     }
     if (p === "tiktok" || p === "youtube" || (p === "instagram" && (f === "reels" || f === "stories"))) {
-      return { url: String(meta.drive_url_9x16 || meta.drive_url || ""), label: t(lang, "cal_asset_9x16_png") };
+      return { url: variantUrl(meta, true, false), label: t(lang, "cal_asset_9x16_png") };
     }
-    return { url: String(meta.drive_url_4x5 || meta.drive_url || ""), label: t(lang, "cal_asset_4x5_png"), publicUrl: String(meta.public_url_4x5 || "") };
+    return { url: variantUrl(meta, false, false), label: t(lang, "cal_asset_4x5_png"), publicUrl: String(meta.public_url_4x5 || "") };
   }
   if (isCarouselTier(tier)) {
     if (p === "tiktok") {
-      return { url: String(meta.drive_url_9x16 || meta.carousel_drive_url || meta.drive_url || ""), label: t(lang, "cal_asset_tt_slides") };
+      return { url: variantUrl(meta, true, true), label: t(lang, "cal_asset_tt_slides") };
     }
     if (p === "x") {
       return { url: String(meta.cover_4x5_url || meta.drive_url_4x5 || meta.drive_url || ""), label: t(lang, "cal_asset_x_cover") };
     }
     return {
-      url: String(meta.drive_url_4x5 || meta.carousel_drive_url || meta.drive_url || ""),
+      url: variantUrl(meta, false, true),
       label: p === "youtube" ? t(lang, "cal_asset_yt_slides") : t(lang, "cal_asset_4x5_slides"),
       publicUrls: Array.isArray(meta.public_urls_4x5) ? meta.public_urls_4x5 : [],
     };
@@ -146,7 +169,9 @@ export function resolveAssetForSlot(meta = {}, platform = "", format = "", lang 
     const cleanUrl = String(meta.tiktok_drive_url || "");
     if (cleanUrl) return { url: cleanUrl, label: t(lang, "cal_asset_clean_mp4") };
   }
-  return { url: String(meta.drive_url || meta.tiktok_drive_url || ""), label: t(lang, "cal_asset_master_mp4") };
+  const master = String(meta.drive_url || "").trim() ||
+    (meta.drive_file_id && /^[A-Za-z0-9_-]+$/.test(meta.drive_file_id) ? "https://drive.google.com/file/d/"+meta.drive_file_id+"/view" : "");
+  return { url: master || String(meta.tiktok_drive_url || "").trim(), label: t(lang, "cal_asset_master_mp4") };
 }
 
 const DEFAULT_TEMPLATE = [
@@ -745,12 +770,13 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
     await syncCalendarWindow(env, brandSlug, { force: true });
   }
   const j = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-  if (!j || !utcIso) return { ok: false };
+  if (!j || !utcIso || (j.brand_slug && j.brand_slug !== brandSlug) || j.broken_link) return { ok: false };
   let meta = {};
   let script = {};
   try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
   try { script = JSON.parse(j.script_json || "{}"); } catch {}
 
+  if (!meta || meta.broken_link || meta.media_missing) return { ok:false, reason:"cal_missing" };
   const tier = String(meta.tier || "t3").toLowerCase();
   const title = String(script.title || j.topic || j.job_id).trim();
   let mPlat = "youtube";
@@ -774,18 +800,22 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
     mBody = clampYtTitle(ytTitleRaw, 100, true);
     mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
   }
-  const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+  const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url.trim();
+  if (!driveUrl) return { ok:false, reason:"cal_missing" };
+  if (hasExternalReceiptForPlat(meta,mPlat)) return { ok:false, reason:mPlat==="tiktok" ? "cal_st_processing" : "cal_st_published" };
 
   // 1. If this job already has a non-published slot on this platform, update it cleanly (reschedule without duplicates)
   const existingForJob = await env.DB.prepare(
-    `SELECT slot_id FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND platform = ? AND status IN ('ready', 'draft') LIMIT 1`
-  ).bind(brandSlug, jobId, mPlat).first();
+    `SELECT slot_id,status,scheduled_utc FROM calendar_slots WHERE brand_slug = ? AND job_id = ? AND platform = ? AND format = ? AND status!='skipped'
+     ORDER BY status IN ('ready','draft') LIMIT 1`
+  ).bind(brandSlug, jobId, mPlat, mFmt).first();
+  if (existingForJob && !["ready","draft"].includes(existingForJob.status)) return {ok:false,reason:"cal_st_match"};
   if (existingForJob) {
-    await env.DB.prepare(
+    const written = await env.DB.prepare(
       `UPDATE calendar_slots SET scheduled_utc = ?, status = 'ready', title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
-       WHERE slot_id = ? AND status IN ('draft','ready')`
-    ).bind(utcIso, title, mBody, mExtra, driveUrl, existingForJob.slot_id).run();
-    return { ok: true, slotId: existingForJob.slot_id, reused: "job_slot" };
+       WHERE slot_id = ? AND status=? AND job_id=? AND scheduled_utc=? AND brand_slug=? AND platform=? AND format=?`
+    ).bind(utcIso, title, mBody, mExtra, driveUrl, existingForJob.slot_id,existingForJob.status,jobId,existingForJob.scheduled_utc,brandSlug,mPlat,mFmt).run();
+    return { ok: written.meta?.changes === 1, slotId: existingForJob.slot_id, reused: "job_slot" };
   }
 
   // 2. Otherwise, fill the REAL empty template slot of the same platform & format on that Kyiv day (no duplicate migrated slot!)
@@ -795,26 +825,26 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
   const emptySameDay = await env.DB.prepare(
     `SELECT slot_id FROM calendar_slots
      WHERE brand_slug = ? AND platform = ? AND format = ? AND status = 'empty'
-       AND scheduled_utc >= ? AND scheduled_utc < ?
+       AND job_id='' AND title='' AND body_text='' AND extra_text='' AND drive_url='' AND scheduled_utc >= ? AND scheduled_utc < ?
      ORDER BY scheduled_utc ASC LIMIT 1`
   ).bind(brandSlug, mPlat, mFmt, dayStartUtc, dayEndUtc).first();
 
   if (emptySameDay) {
-    await env.DB.prepare(
+    const written = await env.DB.prepare(
       `UPDATE calendar_slots SET scheduled_utc = ?, status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, reminder_sent = 0, updated_at = datetime('now')
-       WHERE slot_id = ? AND status = 'empty'`
+       WHERE slot_id = ? AND status = 'empty' AND job_id='' AND title='' AND body_text='' AND extra_text='' AND drive_url=''`
     ).bind(utcIso, jobId, title, mBody, mExtra, driveUrl, emptySameDay.slot_id).run();
-    return { ok: true, slotId: emptySameDay.slot_id, reused: "template_slot" };
+    return { ok: written.meta?.changes === 1, slotId: emptySameDay.slot_id, reused: "template_slot" };
   }
 
   // 3. Fallback: create one clean slot
   const slotId = makeSlotId();
-  await env.DB.prepare(
+  const written = await env.DB.prepare(
     `INSERT OR IGNORE INTO calendar_slots
       (slot_id, brand_slug, scheduled_utc, platform, format, status, job_id, title, body_text, extra_text, drive_url, reminder_sent, source, template_key)
      VALUES (?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, 0, 'scheduled', ?)`
   ).bind(slotId, brandSlug, utcIso, mPlat, mFmt, jobId, title, mBody, mExtra, driveUrl, `sched|${jobId}|${mPlat}`).run();
-  return { ok: true, slotId, reused: "created" };
+  return { ok: written.meta?.changes === 1, slotId, reused: "created" };
 }
 
 async function materializeWindows(env,brandSlug,tpl,todayKyiv,nowMs,expireCutoff,target=null) {
@@ -951,38 +981,14 @@ export async function syncCalendarWindow(env, brandSlug, opts = {}) {
   ).bind(brandSlug).all();
   for (const j of legacy?.results || []) {
     let meta = {};
-    let script = {};
     try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
-    try { script = JSON.parse(j.script_json || "{}"); } catch {}
-    if (!meta.scheduled_utc) continue;
+    if (!meta?.scheduled_utc) continue;
     const exists = await env.DB.prepare(
       `SELECT slot_id FROM calendar_slots WHERE brand_slug = ? AND job_id = ? LIMIT 1`
     ).bind(brandSlug, j.job_id).first();
     if (exists) continue;
-    const tier = String(meta.tier || "t4").toLowerCase();
-    const title = String(script.title || j.topic || j.job_id).trim();
-    const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
-    let mPlat = "youtube";
-    let mFmt = "shorts";
-    let mBody = "";
-    let mExtra = "";
-    if (tier === "t2") {
-      mPlat = "tiktok";
-      mFmt = "carousel";
-      const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";
-      mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n");
-      mExtra = "";
-    } else if (tier === "t1") {
-      mPlat = "telegram";
-      mFmt = "post";
-      mBody = String(script.telegram_caption || script.youtube_description || title).trim();
-      mExtra = "";
-    } else {
-      const ytTitleRaw = String(script.youtube_title || title).trim();
-      mBody = clampYtTitle(ytTitleRaw, 100, true);
-      mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
-    }
-    await bindScheduledJobToCalendar(env, brandSlug, j.job_id, meta.scheduled_utc, { skipSync: true });
+    const bound = await bindScheduledJobToCalendar(env, brandSlug, j.job_id, meta.scheduled_utc, { skipSync: true });
+    if (!bound.ok) continue;
     if (!meta.manual_reminder_sent) {
       meta.manual_reminder_sent = true;
       await env.DB.prepare(
@@ -3491,14 +3497,6 @@ async function vaultChoices(env,brandSlug,s,selected="",pool=null) {
         if (lk.length >= 12) liveKeys.push(lk);
       }
     }
-    const hasExternalReceiptForPlat = (metaObj, plat) => {
-      if (!metaObj || typeof metaObj !== "object") return false;
-      if (plat === "youtube" && metaObj.youtube_video_id) return true;
-      if (plat === "tiktok" && metaObj.tiktok_publish_id) return true;
-      if (plat === "instagram" && metaObj.instagram_media_id) return true;
-      if (plat === "threads" && metaObj.threads_post_id) return true;
-      return false;
-    };
     const isAlreadyLiveOnPlat = (jobRow) => {
       let mL = {};
       try { mL = JSON.parse(jobRow.video_meta_json || "{}"); } catch {}
@@ -3527,7 +3525,7 @@ async function vaultChoices(env,brandSlug,s,selected="",pool=null) {
         try { m = JSON.parse(j.video_meta_json || "{}"); } catch { return false; }
         if (!m || typeof m !== "object") return false;
         if (m.media_missing || m.broken_link) return false;
-        if (!m.drive_url && !m.tiktok_drive_url && !m.drive_url_9x16 && !m.drive_url_4x5) return false;
+        if (!resolveAssetForSlot(m,s.platform,s.format).url.trim()) return false;
         if (usedSet.has(j.job_id) || isAlreadyLiveOnPlat(j)) return false;
         const tier = String(m.tier || "t3").toLowerCase();
         if (tier === "l1" && s.format !== "long") return false;
@@ -4182,7 +4180,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         let sc = {};
         try { meta = JSON.parse(j.video_meta_json || "{}"); } catch {}
         try { sc = JSON.parse(j.script_json || "{}") || {}; } catch {}
-        const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url || String(meta.drive_url || meta.tiktok_drive_url || "").trim();
+        const driveUrl = resolveAssetForSlot(meta, s.platform, s.format).url.trim();
         const jobTier = String(meta.tier || s.target_tier || "").trim().toLowerCase();
         const gen = await generateSlotContent(env, brandSlug, s, j);
         if (s.platform === "threads" && s.format === "text" && !gen.ok) {
@@ -4360,6 +4358,15 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         if (prior) {
           createdLines.push(t(lang,"cal_spread_exists",{tag,dt:formatKyivLabel(at)}));
         } else {
+          if (hasExternalReceiptForPlat(meta, platform) || (platform === "youtube" && j.status === "published")) {
+            createdLines.push(tag + " · " + t(lang,platform==="tiktok" ? "cal_st_processing" : hasExternalReceiptForPlat(meta,platform) ? "cal_st_published" : "cal_st_match"));
+            continue;
+          }
+          const url = resolveAssetForSlot(meta,platform,format).url.trim();
+          if (!url) {
+            await sendText(token,chatId,tag+" · "+t(lang,"cal_missing"));
+            return true;
+          }
           const start = step.sameDayAuto ? todayYmd : minYmd;
           const matches = tpl.filter(x => x.platform === platform && x.format === format);
           const free = day => !mediaDays.has(platform + "|" + day) && (step.sameDayAuto || !manualDays.has(day));
@@ -4389,7 +4396,6 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
             if (s.id !== empty?.id && s.source === "template" && dateOf(s.at) === dateOf(at)
                 && (s.at === at || dailyMedia(platform,s.format))) retire.push(s.id);
           }
-          const url = resolveAssetForSlot(meta,platform,format).url || String(meta.drive_url || "");
           writes.push({...step, id: empty?.id || makeSlotId(), fill: !!empty, at, url});
           createdLines.push("• 🟢 " + formatKyivLabel(at) + " · " + tag);
         }
