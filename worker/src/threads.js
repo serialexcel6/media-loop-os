@@ -420,6 +420,7 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
     if (pRes.ok && pData?.id) {
       return { ok: true, post_id: String(pData.id), media_type: mediaType };
     }
+    if(pRes.ok || pRes.status===408 || pRes.status>=500) return {ok:false,uncertain:true,error:"Threads publication unconfirmed"};
     lastPubErr = String(pData?.error?.message || `HTTP ${pRes.status}`);
     if (!/does not exist|not ready|processing|temporarily/i.test(lastPubErr)) {
       break;
