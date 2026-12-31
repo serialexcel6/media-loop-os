@@ -1129,6 +1129,8 @@ def make_file_public_video(access_token: str, file_id: str) -> tuple[str, str]:
         perm_id = str(res.get("id") or "")
     except Exception as exc:
         print(f"[gdrive] Temporary public video permission warning ({fid}): {exc}", flush=True)
+    if not perm_id:
+        raise RuntimeError("Missing temporary Drive permission")
     return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t", perm_id
 
 
@@ -1151,6 +1153,7 @@ def revoke_file_permission(access_token: str, file_id: str, permission_id: str) 
         print(f"[gdrive] Revoked temporary public permission {pid} on {fid}", flush=True)
     except Exception as exc:
         print(f"[gdrive] Permission revoke warning ({fid}/{pid}): {exc}", flush=True)
+        raise
 
 
 def revoke_anyone_permissions(access_token: str, file_id: str) -> int:
@@ -1167,7 +1170,10 @@ def revoke_anyone_permissions(access_token: str, file_id: str) -> int:
         perms = res.get("permissions") or []
         for p in perms:
             if str(p.get("type") or "").lower() == "anyone" and p.get("id"):
-                revoke_file_permission(access_token, fid, str(p["id"]))
+                try:
+                    revoke_file_permission(access_token, fid, str(p["id"]))
+                except Exception:
+                    continue
                 revoked += 1
     except Exception as exc:
         print(f"[gdrive] List/revoke anyone permission warning ({fid}): {exc}", flush=True)
