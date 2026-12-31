@@ -499,7 +499,10 @@ def download_file(access_token: str, file_id: str, dest_path: Path) -> Path:
         },
     )
     try:
-        dest_path.write_bytes(_urlopen_read_with_retry(req, timeout=180))
+        data = _urlopen_read_with_retry(req, timeout=180)
+        if not data:
+            raise RuntimeError("Empty Google Drive download")
+        dest_path.write_bytes(data)
         print(f"[gdrive] Downloaded {file_id} -> {dest_path.name} ({dest_path.stat().st_size} bytes)", flush=True)
         return dest_path
     except urllib.error.HTTPError as exc:
@@ -1119,6 +1122,13 @@ def make_file_public_video(access_token: str, file_id: str) -> tuple[str, str]:
     fid = str(file_id or "").strip()
     if not fid:
         return "", ""
+    info = _drive_json(access_token,
+        f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(fid, safe='')}?fields=trashed,size,mimeType,capabilities(canDownload)")
+    mime = str(info.get("mimeType") or "")
+    if (info.get("trashed") or int(info.get("size") or 0) <= 0
+            or info.get("capabilities", {}).get("canDownload") is False
+            or not (mime.startswith("video/") or mime == "application/octet-stream")):
+        raise RuntimeError("Drive video unavailable, empty or invalid")
     perm_id = ""
     try:
         res = _drive_json(

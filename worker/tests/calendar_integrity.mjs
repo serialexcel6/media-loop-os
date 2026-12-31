@@ -242,6 +242,7 @@ function mockPublisher(env, onDispatch) {
 }
 test('two manual publish actions dispatch once, even before the receipt arrives', async t => {
   const env = setup(t);
+  addJob(env);
   add(env, 'yt', 'ready');
   const count = mockPublisher(env);
   await Promise.all([action(env, 'cal_pub_now', 'yt'), action(env, 'cal_pub_now', 'yt')]);
@@ -251,6 +252,7 @@ test('two manual publish actions dispatch once, even before the receipt arrives'
 });
 test('a receipt arriving inside dispatch wins over the delayed acknowledgment', async t => {
   const env = setup(t);
+  addJob(env);
   add(env, 'yt', 'ready');
   const count = mockPublisher(env, () => finalizeCalendarSlotResult(env, {
     slotId: 'yt', status: 'published', externalId: 'receipt',
@@ -262,6 +264,7 @@ test('a receipt arriving inside dispatch wins over the delayed acknowledgment', 
 });
 test('manual handoff cannot be dispatched again but confirmed failure is retryable', async t => {
   const env = setup(t);
+  addJob(env);
   add(env, 'tt', 'publishing', 'tiktok');
   add(env, 'yt', 'publishing');
   const count = mockPublisher(env);
@@ -2156,4 +2159,96 @@ test('brand mismatch and snapshot outage cannot schedule a job', async t=>{
   env.failRead=true;
   await action(env,'cal_spread','stock1');
   assert.equal(snapshot(env).filter(r=>r.job_id.startsWith('stock')).length,0);
+});
+async function runner(env,patch={},secret='test'){
+  const app=(await import('../src/index.js')).default;
+  env.WORKER_API_SECRET='test';
+  const job=env.sql.prepare("SELECT * FROM jobs WHERE job_id='j'").get();
+  return app.fetch(new Request('https://example.test/api/calendar/slots/claim-run',{
+    method:'POST',headers:{'X-Worker-Secret':secret},
+    body:JSON.stringify({brand,slot_id:'yt',job_id:'j',platform:'youtube',
+      expected_script:job.script_json,expected_meta:job.video_meta_json,...patch})
+  }),env,{});
+}
+test('exactly one Stage 2 run wins even before GitHub acknowledgment',async t=>{
+  const env=setup(t);addJob(env);add(env,'yt','publishing');
+  assert.equal((await runner(env,{},'no')).status,403);
+  for(const patch of [{platform:'instagram'},{brand:'other'},{slot_id:'no'}])
+    assert.equal((await (await runner(env,patch)).json()).ok,false);
+  const wins=await Promise.all(Array.from({length:10},async()=> (await (await runner(env)).json()).ok));
+  assert.equal(wins.filter(Boolean).length,1);
+  assert.equal(slot(env,'yt').status,'dispatched');
+  const res=await finalize(env,'failed');
+  assert.equal(res.button_id,await slotButtonId(slot(env,'yt')));
+  assert.equal((await (await runner(env)).json()).ok,false);
+  const calls=mockPublisher(env);
+  await action(env,'cal_pub_now',res.button_id);
+  assert.equal(calls(),1);
+  assert.equal((await (await runner(env)).json()).ok,true);
+  await finalize(env,'published');
+  assert.equal((await (await runner(env)).json()).ok,false);
+});
+test('runner holds a changed job and respects a saved platform id',async t=>{
+  const env=setup(t);addJob(env);add(env,'yt','dispatched');
+  for(const duplicate of [false,true]){
+    env.sql.exec(`UPDATE calendar_slots SET publish_receipt_json='{"stage":"dispatched"}'`);
+    if(duplicate) env.sql.exec(`UPDATE jobs SET video_meta_json='{"youtube_video_id":"abc"}'`);
+    assert.equal((await (await runner(env,duplicate?{}:{expected_script:'changed'})).json()).ok,false);
+    assert.equal(JSON.parse(slot(env,'yt').publish_receipt_json).mode,duplicate?'possible_duplicate':'retry_changed');
+  }
+});
+test('lost late notice retries only Telegram and never republishes',async t=>{
+  const {flagLateDeliveries,runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);addJob(env);add(env,'yt','publishing');
+  env.sql.exec("UPDATE calendar_slots SET updated_at=datetime('now','-1 hour'), scheduled_utc='2026-01-01T00:00:00.000Z'");
+  let calls=0;
+  fetch.mock.mockImplementation(async url=>{
+    assert.ok(url.endsWith('/sendMessage'));
+    if(++calls===1) throw Error('offline');
+    return Response.json({ok:true,result:{message_id:1}});
+  });
+  assert.equal(await flagLateDeliveries(env,'en'),0);
+  assert.equal(slot(env,'yt').reminder_sent,0);
+  await runCalendarReminders(env);await runCalendarReminders(env);
+  assert.equal(calls,2);
+  assert.equal(slot(env,'yt').status,'dispatched');
+  assert.equal(slot(env,'yt').reminder_sent,1);
+});
+test('missing job, missing media and existing IDs block both scheduling and publish now',async t=>{
+  const {runCalendarReminders}=await import('../src/calendar.js');
+  const env=setup(t);add(env,'yt','ready');const calls=mockPublisher(env);
+  env.sql.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('youtube_privacy','public')");
+  env.sql.prepare("UPDATE calendar_slots SET scheduled_utc=?").run(new Date().toISOString());
+  for(const change of [()=>{},()=>{addJob(env);env.sql.exec(`UPDATE jobs SET video_meta_json='{"media_missing":true}'`)},
+    ()=>env.sql.exec("UPDATE jobs SET video_meta_json='{}';UPDATE calendar_slots SET external_id='existing'")]){
+    change();env.sql.exec("UPDATE calendar_slots SET reminder_sent=0");
+    await runCalendarReminders(env);await action(env,'cal_pub_now','yt');
+    assert.equal(calls(),0);assert.equal(slot(env,'yt').reminder_sent,1);
+  }
+});
+test('check compares exact analytics links while excluding X and fresh uploads',async t=>{
+  const env=setup(t);
+  for(const p of ['youtube','instagram','x','threads']) add(env,p,'published',p);
+  env.sql.exec(`UPDATE calendar_slots SET external_id='42',scheduled_utc=datetime('now','-2 days');
+    UPDATE calendar_slots SET scheduled_utc=datetime('now') WHERE platform='threads';
+    INSERT INTO analytics_videos(brand_slug,platform,video_id) VALUES ('default','instagram','ig_42'),('other','youtube','42')`);
+  assert.match((await screen(env,'cal_check','0')).text,/1\/2 .*X/);
+});
+for(const manual of [true,false]) test('Telegram album keeps ordered slides and first message ID, manual='+manual,async t=>{
+  const env=setup(t);addJob(env);add(env,'album','ready','telegram');
+  env.sql.exec(`INSERT OR REPLACE INTO settings(key,value) VALUES('tg_channel_default','{"chat_id":"-100001"}'),('tg_publish_mode','auto');
+    UPDATE jobs SET video_meta_json='{"tier":"t2","public_urls_4x5":["https://example.org/a","https://example.org/b"]}'`);
+  env.sql.prepare("UPDATE calendar_slots SET format='carousel',body_text='Hello',scheduled_utc=?").run(new Date().toISOString());
+  const sent=[];
+  fetch.mock.mockImplementation(async(url,init)=>{
+    const body=JSON.parse(init.body);
+    if(body.chat_id==='-100001') sent.push([url,body.media?.map(x=>x.media)]);
+    return Response.json({ok:true,result:url.endsWith('/sendMediaGroup')?[{message_id:42},{message_id:43}]:{message_id:1}});
+  });
+  if(manual) await action(env,'cal_pub_now','album');
+  else await (await import('../src/calendar.js')).runCalendarReminders(env);
+  assert.equal(sent.length,1);
+  assert.ok(sent[0][0].endsWith('/sendMediaGroup'));
+  assert.deepEqual(sent[0][1],['https://example.org/a','https://example.org/b']);
+  assert.equal(slot(env,'album').external_id,'42');
 });
