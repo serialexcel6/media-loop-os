@@ -2303,3 +2303,41 @@ test('single scheduling does not recreate an already published slot without a jo
   assert.deepEqual(snapshot(env).filter(r=>r.job_id==='stock0').map(r=>r.status),['published']);
   assert.equal(env.sql.prepare("SELECT status FROM jobs WHERE job_id='stock0'").get().status,'published');
 });
+
+import {checkProduction} from '../src/calendar.js';
+test('production checkpoints fence stale writers and duplicate recoveries', async t=>{
+  const env=setup(t);
+  Object.assign(env,{WORKER_API_SECRET:'test',TELEGRAM_CHAT_ID:'1',TELEGRAM_BOT_TOKEN:'test',GH_DISPATCH_TOKEN:'x'});
+  env.sql.exec("INSERT INTO jobs(job_id,brand_slug,topic,status) VALUES('recover','default','Sample','queued')");
+  const app=(await import('../src/index.js')).default;
+  const row=()=>env.sql.prepare("SELECT * FROM jobs WHERE job_id='recover'").get();
+  const post=async data=>(await app.fetch(new Request('https://worker.test/api/jobs/recover/production',{
+    method:"POST",headers:{"X-Worker-Secret":"test","Content-Type":"application/json"},
+    body:JSON.stringify({run:"a".repeat(32),brand:"default",...data})}),env,{})).status;
+  const start=()=>({step:'start',tier:'t3',mode:'render',updated:row().updated_at,
+    expected_meta:row().video_meta_json,expected_script:row().script_json});
+  const claim=start();
+  assert.equal(await post(claim),200);
+  assert.equal(await post(claim),409);
+  assert.equal(await post({step:'script',script:{title:'Test'}}),200);
+  assert.equal(await post({step:'render',audio:{id:'wav'}}),200);
+  assert.equal(await post({step:'preview',media:{drive_file_id:'movie',preview_thumb_b64:'strip'}}),200);
+  assert.equal(await post({step:'failed'}),200);
+  await checkProduction(env);
+  await checkProduction(env);
+  assert.equal(fetch.mock.calls.length,1);
+  const ref=(await screen(env,'cal_work','0')).actions.find(k=>k.startsWith('cal_resume:')).split(':')[1];
+  await Promise.all([action(env,'cal_resume',ref),action(env,'cal_resume',ref)]);
+  assert.equal(fetch.mock.calls.filter(c=>String(c.arguments[0]).includes('github.com')).length,1);
+  const cp=JSON.parse(row().video_meta_json)._stage1;
+  assert.ok(cp.ticket);
+  assert.equal(cp.audio.id,'wav');
+  assert.equal(await post({step:'finish',mid:3}),409);
+  const run='b'.repeat(32);
+  assert.equal(await post({...start(),run,ticket:cp.ticket}),200);
+  assert.equal(await post({step:'failed'}),409);
+  assert.equal(await post({step:'finish',mid:4,run}),200);
+  assert.equal(row().status,'pending_approval');
+  assert.deepEqual(JSON.parse(row().video_meta_json),{drive_file_id:'movie'});
+  assert.equal(await post(start()),409);
+});
