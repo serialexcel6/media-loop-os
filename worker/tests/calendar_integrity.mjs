@@ -1816,3 +1816,58 @@ for (const [tier,mode] of [['t2_1','render'],['t3','render'],['t4','t4_kit'],['t
     assert.equal(slot(env,'ig').job_id,'');
   });
 }
+
+test('active work survives a full calendar and links only to the original review',async t=>{
+  const env=productionSetup(t);
+  env.sql.exec(`DELETE FROM calendar_slots;
+    UPDATE jobs SET status='pending_approval',telegram_message_id=85 WHERE job_id IN ('other','x');
+    UPDATE jobs SET status='waiting_flow_assets',telegram_message_id=86 WHERE job_id='y';
+    UPDATE jobs SET status='queued',telegram_message_id=87,video_meta_json='broken',
+      updated_at=datetime('now','-2 hours') WHERE job_id='z'; PRAGMA query_only=ON`);
+  assert.ok((await screen(env,'cal_queue','0')).actions.includes('cal_work:0'));
+  const menu=await screen(env,'cal_work','0');
+  assert.match(menu.text,/Family secrets/);
+  assert.match(menu.text,/Flow/);
+  assert.match(menu.text,/GitHub Actions/);
+  assert.doesNotMatch(menu.text,/Outside/);
+  const refs=menu.actions.filter(k=>k.startsWith('cal_origin:'));
+  assert.equal(refs.length,2);
+  for(const [i,ref] of refs.entries()){
+    await action(env,'cal_origin',ref.split(':')[1]);
+    const body=JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+    assert.deepEqual(body.reply_parameters,{message_id:85+i,allow_sending_without_reply:false});
+    assert.equal(body.reply_markup,undefined);
+  }
+  assert.ok(fetch.mock.calls.every(c=>!String(c.arguments[0]).includes('github.com')));
+});
+test('changed or forged review reference cannot target another message',async t=>{
+  const env=productionSetup(t);
+  env.sql.exec("UPDATE jobs SET status='pending_approval',telegram_message_id=45 WHERE job_id='y'");
+  const ref=(await screen(env,'cal_work','0')).actions[0].split(':')[1];
+  await action(env,'cal_origin',ref.replace('45.','46.'));
+  env.sql.exec("UPDATE jobs SET status='published' WHERE job_id='y'");
+  await action(env,'cal_origin',ref);
+  assert.ok(fetch.mock.calls.every(c=>!JSON.parse(c.arguments[1].body).reply_parameters));
+});
+test('work list pages and shrinks without losing navigation',async t=>{
+  const env=productionSetup(t);
+  for(let i=0;i<6;i++) env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,topic,status) VALUES(?,'default',?,'queued')").run('w'+i,'Active '+i);
+  assert.ok((await screen(env,'cal_work','0')).actions.includes('cal_work:1'));
+  assert.match((await screen(env,'cal_work','1')).text,/Active 5/);
+  env.sql.exec("UPDATE jobs SET status='vaulted'");
+  assert.deepEqual((await screen(env,'cal_work','1')).actions,['cal_queue:0']);
+});
+test('manual content arriving during production claim prevents dispatch',async t=>{
+  const env=productionSetup(t);
+  env.GH_DISPATCH_TOKEN='mock';
+  const [unit]=await productionQueue(env,brand);
+  const prepare=env.DB.prepare;
+  env.DB.prepare=query=>{
+    if(query.includes("UPDATE jobs SET status='queued'")) env.sql.exec("UPDATE calendar_slots SET body_text='manual' WHERE slot_id='ig'");
+    return prepare(query);
+  };
+  await action(env,'cal_produce',unit.key);
+  assert.equal(slot(env,'ig').body_text,'manual');
+  assert.equal(env.sql.prepare("SELECT status FROM jobs WHERE job_id='y'").get().status,'idea');
+  assert.ok(fetch.mock.calls.every(c=>!String(c.arguments[0]).includes('github.com')));
+});
