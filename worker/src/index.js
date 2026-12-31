@@ -1,6 +1,7 @@
 import { recentSpike, statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
+  claimCalendarRun,
   finalizeCalendarSlotResult,
   getCalendarDigestSummary,
   handleCalendarCallback,
@@ -107,7 +108,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.8.7";
+const OS_VERSION = "6.8.8";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -1367,6 +1368,11 @@ export default {
         reason,
       });
       return Response.json({ ok: recorded }, { status: recorded ? 200 : 500 });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/calendar/slots/claim-run") {
+      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", {status:403});
+      return Response.json(await claimCalendarRun(env, await request.json()));
     }
 
     if (request.method === "POST" && url.pathname === "/api/calendar/slots/finalize-by-job") {
