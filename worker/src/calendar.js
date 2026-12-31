@@ -3889,13 +3889,23 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const check = await readiness(env,brandSlug,lang);
     // Exact, one-to-one matches only. Allow a full day for analytics ingestion.
     const coverage = await env.DB.prepare(`
-      SELECT count(*) AS total,count(l.analytics_id) AS linked FROM calendar_slots c
+      SELECT count(*) AS total,count(l.analytics_id) AS linked,
+        count(*) FILTER (WHERE c.platform='tiktok' AND l.analytics_id IS NULL
+          AND c.external_id GLOB '*[^0-9]*' AND CASE WHEN json_valid(c.publish_receipt_json)
+            THEN json_extract(c.publish_receipt_json,'$.mode') IN ('inbox','processing','photo_inbox')
+            ELSE 0 END) AS inbox
+      FROM calendar_slots c
       LEFT JOIN analytics_slot_links l ON l.slot_id=c.slot_id
       WHERE c.brand_slug=? AND c.status='published' AND trim(c.external_id)!=''
         AND c.platform IN ('instagram','threads','tiktok','youtube','telegram')
         AND datetime(c.scheduled_utc) BETWEEN datetime('now','-8 days') AND datetime('now','-1 day')
     `).bind(brandSlug).first().catch(()=>null);
-    if (coverage?.total) check.lines.push("",t(lang,"cal_links",{n:coverage.linked,total:coverage.total}));
+    if (coverage?.total) {
+      const comparable = coverage.total - coverage.inbox;
+      check.lines.push("");
+      if (comparable) check.lines.push(t(lang,"cal_links",{n:coverage.linked,total:comparable}));
+      if (coverage.inbox) check.lines.push(t(lang,"cal_inbox_refs",{n:coverage.inbox}));
+    }
     const buttons = check.alerts.slice(0,6).map(a=>[{text:a.label,callback_data:"cal_open:"+a.id}]);
     buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
       {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);

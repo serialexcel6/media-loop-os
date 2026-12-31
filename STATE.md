@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-- **Version:** v6.8.8 (2026-12-31)
+- **Version:** v6.8.9 (2026-12-31)
 - TikTok carousel Inbox delivery is opt-in at deployment. A confirmed draft receives a reminder only. Public posting remains manual.
 - **Architecture:** `$0` serverless, brand-agnostic content OS controlled from iPhone via Telegram Bot + Cloudflare Worker (`media-loop-os-hub`) + Cloudflare D1 (`media-loop-os-db`) + GitHub Actions + private Google Drive (`MediaLoop-OS/`).
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
@@ -8,6 +8,7 @@
 - **Calendar 2.3** default windows in Kyiv — 11:30 Threads · 19:00 Telegram · 19:25 TikTok · 19:30 Instagram · 19:35 YouTube Shorts · 19:40 X · 20:30 Threads. Timing suggestions do not rewrite the grid. A YouTube announcement is independent of the editorial Telegram slot.
 
 ## Recent Releases
+- **v6.8.9** — Report TikTok Inbox transport IDs separately from public post ID matches. No historical slots changed.
 - **v6.8.8** — Calendar Stage 2 runner claim, owner reminder recovery without replay, media eligibility checks, revision-bound report buttons and exact analytics coverage. Deploy Worker with TikTok Inbox enabled before running new Stage 2 code.
 - **v6.8.7** — Atomic calendar distribution, conflict checks for Telegram media and Shorts, extended repack horizon and revision-bound confirmation. Drive cleanup errors are reported separately.
 - **v6.8.6** — Calendar buttons validate slot content, schedule and delivery state at write time. Older and Stage 2 buttons open the current card for review. Derived texts reuse stored copies.

@@ -2252,3 +2252,14 @@ for(const manual of [true,false]) test('Telegram album keeps ordered slides and 
   assert.deepEqual(sent[0][1],['https://example.org/a','https://example.org/b']);
   assert.equal(slot(env,'album').external_id,'42');
 });
+test('TikTok transport receipts do not depress public ID coverage',async t=>{
+  const env=setup(t);
+  for(const id of ['inbox','public','unlinked']) add(env,id,'published','tiktok');
+  env.sql.exec(`UPDATE calendar_slots SET external_id=CASE slot_id WHEN 'inbox' THEN 'inbox:123' WHEN 'public' THEN '123' ELSE '456' END,
+    scheduled_utc=datetime('now','-3 days'),publish_receipt_json='{"mode":"inbox"}';
+    INSERT INTO analytics_videos(brand_slug,platform,video_id) VALUES ('default','tiktok','123')`);
+  const check=await screen(env,'cal_check','0');
+  assert.match(check.text,/1\/2 .*X/);
+  assert.match(check.text,/TikTok Inbox · 1/);
+  assert.equal(slot(env,'inbox').external_id,'inbox:123');
+});
