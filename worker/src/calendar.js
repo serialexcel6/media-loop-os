@@ -334,6 +334,44 @@ async function fetchBrandPostPhotos(env, rawQuery = "") {
   return [];
 }
 
+async function sendTelegramSlot(env,tgCfg,s,linkedJobMeta,lang) {
+  const tgSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
+  const tgNeedsCarousel = s.format === "carousel" || isCarouselTier(tgSlotTier);
+  const tgNeedsPhoto = s.format === "photo" || isStaticTier(tgSlotTier);
+  let postRes = null;
+  if (tgNeedsCarousel) {
+    if (completePublicSlides(linkedJobMeta)) {
+      const mediaArr = linkedJobMeta.public_urls_4x5.slice(0, 10).map((u, idx) => ({
+        type: "photo",
+        media: u,
+        ...(idx === 0 ? { caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000), parse_mode: "HTML" } : {}),
+      }));
+      postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
+    } else {
+      postRes = { ok: false, description: t(lang, "cal_fail_tg_car_url") };
+    }
+  } else if (tgNeedsPhoto) {
+    if (/^https:\/\/[^\s]+$/.test(linkedJobMeta.public_url_4x5 || "")) {
+      postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendPhoto", {
+        chat_id: String(tgCfg.chat_id),
+        photo: String(linkedJobMeta.public_url_4x5),
+        caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000),
+        parse_mode: "HTML",
+      });
+    } else {
+      postRes = { ok: false, description: t(lang, "cal_fail_tg_t1_url") };
+    }
+  } else {
+    postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
+  }
+  if (postRes?.ok) {
+    const messages = Array.isArray(postRes.result) ? postRes.result : [postRes.result];
+    const expected = tgNeedsCarousel ? linkedJobMeta.public_urls_4x5.length : 1;
+    if (messages.length !== expected || messages.some(m => !m?.message_id)) return {ok:false,uncertain:true};
+  }
+  return postRes;
+}
+
 async function publishTelegramChannelPost(env, tgChatId, slot) {
   const { body_text: rawText, extra_text: photoQuery = "" } = slot;
   // Telegram only builds a web player for a message, not a photo caption.
@@ -546,6 +584,41 @@ export function clampYtTitle(raw, maxLen = 100, withShortsTag = true) {
   return `${clean.replace(/[,:;\-–—]+$/u, "").trim()}${suffix}`;
 }
 
+// GitHub concurrency serializes runs but a queued replay must not send again.
+// Move a fast runner out of publishing so the later dispatch ACK cannot erase its claim.
+export async function claimCalendarRun(env, { slot_id, job_id, platform, brand, expected_meta, expected_script } = {}) {
+  const keys = {youtube:"youtube_video_id",instagram:"instagram_media_id",
+    tiktok:"tiktok_publish_id",telegram:"telegram_message_id"};
+  if (!slot_id || !job_id || !brand || !Object.hasOwn(keys,platform)) return {ok:false};
+  const row = await env.DB.prepare(`
+    SELECT c.*, j.video_meta_json AS metadata, j.script_json AS script FROM calendar_slots c
+    JOIN jobs j ON j.job_id=c.job_id AND j.brand_slug=c.brand_slug
+    WHERE c.slot_id=? AND c.job_id=? AND c.platform=? AND c.brand_slug=?
+      AND j.status NOT IN ('deleted','archived','rejected')
+      AND c.status IN ('publishing','dispatched') AND c.external_id='' AND c.external_url=''
+  `).bind(slot_id,job_id,platform,brand).first();
+  if (!row) return {ok:false};
+  const old = JSON.parse(row.publish_receipt_json || "{}");
+  if (old.runner_claimed_at || (row.status === "dispatched" &&
+      (old.stage !== "dispatched" || old.confirmed_status))) return {ok:false};
+  const meta = JSON.parse(row.metadata || "{}");
+  const existing = meta[keys[platform]] || (platform === "tiktok" && meta.tiktok_photo_inbox_confirmed);
+  const blocked = existing || meta.broken_link || meta.media_missing ||
+    row.metadata !== expected_meta || row.script !== expected_script;
+  const now = new Date().toISOString();
+  const receipt = blocked ? {mode:existing ? "possible_duplicate" : "retry_changed",confirmed_status:"manual_required"} : {
+    ...(row.status === "dispatched" ? old : {platform,stage:"dispatched",dispatched_at:now}),
+    runner_claimed_at:now
+  };
+  const result = await env.DB.prepare(`
+    UPDATE calendar_slots SET status='dispatched', reminder_sent=?, publish_receipt_json=?,updated_at=datetime('now')
+    WHERE slot_id=? AND ${sameSlot} AND external_url=''
+      AND EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND video_meta_json IS ? AND script_json IS ?
+        AND status NOT IN ('deleted','archived','rejected'))
+  `).bind(blocked ? 0 : 1,JSON.stringify(receipt),slot_id,...actionValues(row),job_id,brand,row.metadata,row.script).run();
+  return {ok:!blocked && result.meta?.changes === 1};
+}
+
 export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "", platform = "", status = "", externalId = "", externalUrl = "", receipt = null, error = "" } = {}) {
   await ensureCalendarTables(env);
   let targetSlot = null;
@@ -610,7 +683,10 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
   if (dbStatus === "published" && targetSlot.job_id) {
     await maybeArchiveJobIfComplete(env, targetSlot.job_id).catch(() => {});
   }
-  return { ok: true, slot_id: targetSlot.slot_id, status: dbStatus, external_id: String(externalId || "") };
+  const button_id = dbStatus === "dispatched" ? await slotButtonId({...targetSlot,
+    status:dbStatus,external_id:String(externalId || targetSlot.external_id || ""),
+    publish_receipt_json:JSON.stringify(receiptObj)}) : undefined;
+  return { ok: true, slot_id: targetSlot.slot_id, status: dbStatus, external_id: String(externalId || ""), button_id };
 }
 
 export async function getCalendarTemplate(env, brandSlug) {
@@ -2252,6 +2328,7 @@ export function slotReceipt(slot) {
 }
 
 function canDispatchSlot(slot) {
+  if (slot?.external_id || slot?.external_url) return false;
   return slot?.status === "ready" ||
     (slot?.status === "dispatched" && slotReceipt(slot).confirmed_status === "failed");
 }
@@ -2528,7 +2605,7 @@ export async function flagLateDeliveries(env, lang) {
            AND json_extract(publish_receipt_json,'$.confirmed_status') IS NULL ELSE 0 END))
      ORDER BY updated_at LIMIT 5`
   ).bind(brand).all();
-  const buttons = [];
+  const buttons = [], notices = [];
   for (const row of pending.results || []) {
     const receipt = { ...slotReceipt(row), confirmed_status: "manual_required",
       mode: "unconfirmed", review_at: new Date().toISOString() };
@@ -2538,14 +2615,23 @@ export async function flagLateDeliveries(env, lang) {
     ).bind(JSON.stringify(receipt), row.slot_id, brand, row.job_id, row.status, row.updated_at, row.publish_receipt_json).run();
     if (!result.meta?.changes) continue;
     await recordInterruption(env, { brandSlug: brand, jobId: row.job_id,
-      reason: lateReason(row.slot_id) });
+      reason: lateReason(row.slot_id) }).catch(()=>console.warn("[calendar] interruption record unavailable"));
+    notices.push([brand,row.slot_id,JSON.stringify(receipt)]);
     buttons.push([{ text: PLATFORMS[row.platform]?.name || row.platform, callback_data: `cal_open:${row.slot_id}` }]);
   }
   if (buttons.length) {
-    await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    const notice = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
       chat_id: env.TELEGRAM_CHAT_ID, text: t(lang, "cal_late_receipts"),
       reply_markup: { inline_keyboard: buttons },
-    });
+    }).catch(()=>null);
+    // Only rearm the owner reminder. A late platform receipt always wins.
+    if (!notice?.ok) {
+      await env.DB.batch(notices.map(args => env.DB.prepare(`
+        UPDATE calendar_slots SET reminder_sent=0 WHERE brand_slug=? AND slot_id=?
+          AND status='dispatched' AND publish_receipt_json=?
+      `).bind(...args)));
+      return 0;
+    }
   }
   return buttons.length;
 }
@@ -2568,6 +2654,7 @@ export async function readiness(env,brand,lang) {
     let m={};
     try {m=JSON.parse(row.metadata || "{}") || {};} catch {issue="cal_missing";}
     if (row.status==="dispatched") issue=deliveryLabel(slotReceipt(row));
+    else if (row.external_id || row.external_url) issue="cal_st_match";
     else if(!future) issue="cal_overdue";
     else if (row.job_id && (!row.job_state || ["deleted","archived"].includes(row.job_state))) issue="cal_missing_job";
     else if (m.media_missing || m.broken_link) issue="cal_missing";
@@ -2609,7 +2696,8 @@ async function reviewDue(env,brand,lang,now) {
   ).bind(brand,overdue,new Date(now).toISOString()).all();
   for (const r of due.results) {
     const args=[brand,r.slot_id,r.status,r.scheduled_utc,r.job_id];
-    const where="brand_slug=? AND slot_id=? AND status=? AND scheduled_utc=? AND job_id=?";
+    args.push(r.publish_receipt_json);
+    const where="brand_slug=? AND slot_id=? AND status=? AND scheduled_utc=? AND job_id=? AND publish_receipt_json=?";
     const claim=await env.DB.prepare("UPDATE calendar_slots SET reminder_sent=1 WHERE "+where+" AND reminder_sent=0").bind(...args).run();
     if(!claim.meta?.changes) continue;
     const label=formatSlotTag(r.platform,r.format)+" · "+formatKyivLabel(r.scheduled_utc);
@@ -2731,7 +2819,27 @@ export async function runCalendarReminders(env) {
         s.dispatchSnapshot=jr;
         if (jr?.video_meta_json) linkedJobMeta = JSON.parse(jr.video_meta_json);
         if (jr?.script_json) linkedJobScript = JSON.parse(jr.script_json);
-      } catch {}
+      } catch {
+        // A failed lookup must not silently turn a media post into a text post.
+        console.warn("[calendar] linked job unavailable",s.slot_id);
+        continue;
+      }
+    }
+    const issue = s.external_id || s.external_url ? "cal_st_match" :
+      s.job_id && (!s.dispatchSnapshot || ["deleted","archived","rejected"].includes(s.dispatchSnapshot.status))
+        ? "cal_missing_job" : (linkedJobMeta.media_missing || linkedJobMeta.broken_link) ? "cal_missing" : "";
+    if (issue) {
+      const claim = await env.DB.prepare(`UPDATE calendar_slots SET reminder_sent=1
+        WHERE slot_id=? AND reminder_sent=0 AND ${sameSlot}`).bind(s.slot_id,...actionValues(s)).run();
+      if (claim.meta?.changes) {
+        const sent = await tgApi(env.TELEGRAM_BOT_TOKEN,"sendMessage",{
+          chat_id:env.TELEGRAM_CHAT_ID,text:formatSlotTag(s.platform,s.format)+" · "+formatKyivLabel(s.scheduled_utc)+"\n"+t(lang,issue),
+          reply_markup:{inline_keyboard:[[{text:t(lang,"cal_toast_cal"),callback_data:"cal_open:"+s.slot_id}]]}
+        }).catch(()=>null);
+        if (!sent?.ok) await env.DB.prepare(`UPDATE calendar_slots SET reminder_sent=0
+          WHERE slot_id=? AND ${sameSlot}`).bind(s.slot_id,...actionValues(s)).run();
+      }
+      continue;
     }
 
     // 100% AUTO: Telegram (T0 text post, T1/T1.1 4:5 photo, T2/T2.1 4:5 carousel album)
@@ -2748,35 +2856,7 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
         ).bind(s.slot_id, ...actionValues(s)).run();
         if (!(claim?.meta?.changes > 0)) continue;
-        const tgSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
-        const tgNeedsCarousel = s.format === "carousel" || isCarouselTier(tgSlotTier);
-        const tgNeedsPhoto = s.format === "photo" || isStaticTier(tgSlotTier);
-        let postRes = null;
-        if (tgNeedsCarousel) {
-          if (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
-            const mediaArr = linkedJobMeta.public_urls_4x5.slice(0, 10).map((u, idx) => ({
-              type: "photo",
-              media: u,
-              ...(idx === 0 ? { caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000), parse_mode: "HTML" } : {}),
-            }));
-            postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMediaGroup", { chat_id: String(tgCfg.chat_id), media: mediaArr });
-          } else {
-            postRes = { ok: false, description: t(lang, "cal_fail_tg_car_url") };
-          }
-        } else if (tgNeedsPhoto) {
-          if (linkedJobMeta.public_url_4x5) {
-            postRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendPhoto", {
-              chat_id: String(tgCfg.chat_id),
-              photo: String(linkedJobMeta.public_url_4x5),
-              caption: sanitizeTelegramHtml(s.body_text).slice(0, 1000),
-              parse_mode: "HTML",
-            });
-          } else {
-            postRes = { ok: false, description: t(lang, "cal_fail_tg_t1_url") };
-          }
-        } else {
-          postRes = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
-        }
+        const postRes = await sendTelegramSlot(env,tgCfg,s,linkedJobMeta,lang);
         if(postRes?.uncertain){await holdUnknown(env,s);continue;}
         if (postRes?.ok) {
           const tgExtId = Array.isArray(postRes?.result)
@@ -3807,6 +3887,15 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_check") {
     await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
     const check = await readiness(env,brandSlug,lang);
+    // Exact, one-to-one matches only. Allow a full day for analytics ingestion.
+    const coverage = await env.DB.prepare(`
+      SELECT count(*) AS total,count(l.analytics_id) AS linked FROM calendar_slots c
+      LEFT JOIN analytics_slot_links l ON l.slot_id=c.slot_id
+      WHERE c.brand_slug=? AND c.status='published' AND trim(c.external_id)!=''
+        AND c.platform IN ('instagram','threads','tiktok','youtube','telegram')
+        AND datetime(c.scheduled_utc) BETWEEN datetime('now','-8 days') AND datetime('now','-1 day')
+    `).bind(brandSlug).first().catch(()=>null);
+    if (coverage?.total) check.lines.push("",t(lang,"cal_links",{n:coverage.linked,total:coverage.total}));
     const buttons = check.alerts.slice(0,6).map(a=>[{text:a.label,callback_data:"cal_open:"+a.id}]);
     buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
       {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
@@ -4453,6 +4542,17 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
       return true;
     }
+    let material = {};
+    if (s.job_id) {
+      const job = await env.DB.prepare("SELECT status, video_meta_json FROM jobs WHERE job_id=? AND brand_slug=?")
+        .bind(s.job_id,brandSlug).first();
+      const meta = queueJson(job?.video_meta_json);
+      material = meta;
+      if (!job || ["deleted","archived","rejected"].includes(job.status) || meta.media_missing || meta.broken_link) {
+        await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id,text:t(lang,job ? "cal_missing":"cal_missing_job"),show_alert:true});
+        return true;
+      }
+    }
     const isJobVideoDispatch = Boolean(s?.job_id) && (
       (s?.platform === "tiktok" && s?.format === "video") ||
       (s?.platform === "youtube" && (s?.format === "shorts" || s?.format === "long")) ||
@@ -4608,10 +4708,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         await sendText(token, chatId, t(lang, "cal_err_tg_nolink"));
         return true;
       }
-      const res = await publishTelegramChannelPost(env, tgCfg.chat_id, s);
+      const res = await sendTelegramSlot(env,tgCfg,s,material,lang).catch(()=>({uncertain:true}));
       if(res?.uncertain){await holdUnknown(env,s);await sendText(token,chatId,t(lang,"cal_st_check"));return true;}
       if (res?.ok) {
-        const tgExtId = String(res?.result?.message_id || "");
+        const tgExtId = String((Array.isArray(res.result) ? res.result[0] : res.result).message_id);
         const tgRec = JSON.stringify({ platform: "telegram", format: s.format, message_id: tgExtId, published_at: new Date().toISOString() });
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, external_id = ?, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ?`
