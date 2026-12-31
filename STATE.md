@@ -1,6 +1,6 @@
 # MediaLoop OS — Current State
 
-- **Version:** v6.8.4 (2026-12-31)
+- **Version:** v6.8.5 (2026-12-31)
 - TikTok carousel Inbox delivery is opt-in at deployment. A confirmed draft receives a reminder only. Public posting remains manual.
 - **Architecture:** `$0` serverless, brand-agnostic content OS controlled from iPhone via Telegram Bot + Cloudflare Worker (`media-loop-os-hub`) + Cloudflare D1 (`media-loop-os-db`) + GitHub Actions + private Google Drive (`MediaLoop-OS/`).
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
@@ -8,6 +8,7 @@
 - **Calendar 2.3** default windows in Kyiv — 11:30 Threads · 19:00 Telegram · 19:25 TikTok · 19:30 Instagram · 19:35 YouTube Shorts · 19:40 X · 20:30 Threads. Timing suggestions do not rewrite the grid. A YouTube announcement is independent of the editorial Telegram slot.
 
 ## Recent Releases
+- **v6.8.5** — Full analytics coverage, quality by platform, normalized Meta dates and unique published calendar links. Missing tiers filled on analytics sync.
 - **v6.8.4** — One bounded retry after a scheduled Stage 2 dispatch receives HTTP 429. Check the active mode, job and slot before dispatch. Hold ambiguous direct sends for verification.
 - **v6.8.3** — Active production list independent of open windows. Return to original review or Flow messages. Warn after 60 minutes without a queued update. Recheck manual slot content before dispatch.
 - **v6.8.2** — Rolling production queue groups matching platform gaps, considers work in progress and ranks ideas by format and recent analytics. Morning scout targets up to two unmet needs. Individual approval starts Stage 1 only.
