@@ -711,7 +711,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
 class CalendarDeliveryTests(unittest.TestCase):
     def run_publish(self, platform="youtube", *, fail_notice=False, fail_receipt=False,
                     duplicate=None, upload_error=False, tt_status="SEND_TO_USER_INBOX", no_file=False,
-                    no_id=False, replay=False, photos=False):
+                    no_id=False, replay=False, photos=False, claimed=True):
         import json
         import os
         import tempfile
@@ -729,6 +729,8 @@ class CalendarDeliveryTests(unittest.TestCase):
                 return {name: "inbox" if name == "tiktok_mode" else "auto"}
             if method == "POST":
                 events.append((path, payload))
+                if path == "/api/calendar/slots/claim-run":
+                    return {"ok": claimed}
                 if path == "/api/instagram/publish":
                     return {"ok":True, "media_id":"ig1"}
                 if path == "/api/threads/publish":
@@ -783,6 +785,11 @@ class CalendarDeliveryTests(unittest.TestCase):
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]["slot_id"], "slot1")
         return rows[0]
+
+    def test_duplicate_runner_exits_before_upload_or_finalization(self):
+        rc, events = self.run_publish(claimed=False)
+        self.assertEqual(rc, 0)
+        self.assertEqual([name for name, _ in events], ["/api/calendar/slots/claim-run"])
 
     def test_single_image_inbox(self):
         rc, events = self.run_publish("tiktok", photos={"tier":"t1","file_id_9x16":"master"})
@@ -1065,9 +1072,21 @@ class TemporaryDriveAccessTests(unittest.TestCase):
     def test_missing_grant_blocks_handoff(self):
         from unittest.mock import patch
         from core import gdrive
-        with patch.object(gdrive, "_drive_json", return_value={}):
+        with patch.object(gdrive, "_drive_json", side_effect=[{"size":"42","mimeType":"video/mp4"},{}]):
             with self.assertRaises(RuntimeError):
                 gdrive.make_file_public_video("test", "fid")
+
+    def test_drive_checks_before_permission_grant(self):
+        from unittest.mock import patch
+        from core import gdrive
+        video = {"size":"42", "mimeType":"video/mp4"}
+        for change in [{"trashed":True}, {"size":"0"}, {"mimeType":"image/png"}, {"capabilities":{"canDownload":False}}]:
+            with patch.object(gdrive, "_drive_json", return_value={**video, **change}) as request:
+                with self.assertRaises(RuntimeError):
+                    gdrive.make_file_public_video("test", "fid")
+                self.assertEqual(request.call_count, 1)
+        with patch.object(gdrive, "_drive_json", side_effect=[video, {"id":"permission"}]):
+            self.assertEqual(gdrive.make_file_public_video("test", "fid")[1], "permission")
 
     def test_count_only_confirmed_revocations(self):
         from unittest.mock import patch
