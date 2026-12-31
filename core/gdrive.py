@@ -324,29 +324,27 @@ def upload_job_bundle(
             for idx, sp in enumerate(valid_scenes, start=1):
                 ext = sp.suffix.lower() or ".jpg"
                 mime = "video/mp4" if ext in (".mp4", ".mov", ".webm", ".mkv", ".m4v") else ("image/png" if ext == ".png" else "image/jpeg")
-                upload_file_to_folder(access_token, sp, sc_folder_id, f"scene_{idx:02d}{ext}", mime)
+                upsert_file_in_folder(access_token, sp, sc_folder_id, f"scene_{idx:02d}{ext}", mime)
             master_info["scenes_folder_id"] = sc_folder_id
             master_info["scenes_folder_url"] = f"https://drive.google.com/drive/folders/{sc_folder_id}"
         except Exception as exc:
             print(f"[gdrive] Scenes folder upload warning: {exc}", flush=True)
 
-    if tiktok_clean_mp4 and tiktok_clean_mp4.is_file():
-        try:
-            # v6.5.5: Save voice-only [NoMusic].mp4 directly alongside master in 02-MASTERS (upsert in place)
-            tt_info = upsert_file_in_folder(
-                access_token,
-                tiktok_clean_mp4,
-                folder_id=masters_proj_id,
-                remote_name=f"{base} [NoMusic].mp4",
-                mime_type="video/mp4",
-            )
-            master_info["tiktok_id"] = tt_info["id"]
-            master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
-            master_info["nomusic_file_id"] = tt_info["id"]
-            master_info["nomusic_url"] = tt_info["webViewLink"]
-        except Exception as exc:
-            print(f"[gdrive] Clean NoMusic master upload warning: {exc}", flush=True)
-
+    if tiktok_clean_mp4 is not None:
+        if not tiktok_clean_mp4.is_file():
+            raise RuntimeError("Missing clean video")
+        # v6.5.5: Save voice-only [NoMusic].mp4 directly alongside master in 02-MASTERS (upsert in place)
+        tt_info = upsert_file_in_folder(
+            access_token,
+            tiktok_clean_mp4,
+            folder_id=masters_proj_id,
+            remote_name=f"{base} [NoMusic].mp4",
+            mime_type="video/mp4",
+        )
+        master_info["tiktok_id"] = tt_info["id"]
+        master_info["tiktok_webViewLink"] = tt_info["webViewLink"]
+        master_info["nomusic_file_id"] = tt_info["id"]
+        master_info["nomusic_url"] = tt_info["webViewLink"]
     return master_info
 
 
@@ -425,6 +423,11 @@ def upload_carousel_folder(
     bg_images: list[Path | None] | None = None,
 ) -> dict[str, Any]:
     """Uploads dual-aspect Carousel folders (4x5/ + 9x16/ + cover_4x5.png) into 02-MASTERS and sources into 03-SOURCES."""
+    if len(slide_paths) < 2 or len(slide_paths) != len(slides_9x16 or []):
+        raise RuntimeError("Carousel requires matching 4:5 and 9:16 slide sets")
+    for group in (slide_paths, slides_9x16):
+        if len({p.name for p in group}) != len(group) or any(not p.is_file() or not p.stat().st_size for p in group):
+            raise RuntimeError("Carousel contains missing, empty or duplicate slides")
     tree = ensure_project_tree(access_token, brand_slug)
     proj_folder = make_project_folder_name(title, job_id)
     folder_id = ensure_folder(access_token, f"{proj_folder} [Carousel]", parent_id=tree["masters_month"])
