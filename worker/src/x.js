@@ -94,6 +94,9 @@ export async function syncXAnalytics(env, brandSlug) {
     { headers }
   );
   const tJson = await tRes.json().catch(() => ({}));
+  if (!tRes.ok || tJson?.error || (!Array.isArray(tJson?.data) && tJson?.meta?.result_count !== 0)) {
+    return { ok: false, reason: "posts_unavailable_" + tRes.status };
+  }
   const tweets = Array.isArray(tJson?.data) ? tJson.data : [];
 
   const videos = tweets.map((tw) => {
@@ -109,7 +112,7 @@ export async function syncXAnalytics(env, brandSlug) {
       comments: Number(pm.reply_count || 0),
       shares: Number(pm.retweet_count || 0) + Number(pm.quote_count || 0),
       saves: Number(pm.bookmark_count || 0),
-      published_at: tw.created_at || new Date().toISOString(),
+      published_at: tw.created_at || null,
       source: "x_api_v2",
     };
   });
