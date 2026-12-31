@@ -140,6 +140,10 @@ export async function tgApi(token, method, body) {
   if (!res.ok || data.ok === false) {
     console.error(`[tg:${method}] error:`, JSON.stringify(data));
   }
+  if(["sendMessage","sendMediaGroup","sendPhoto"].includes(method) &&
+      (res.status>=500 || res.status===408 || typeof data?.ok!=="boolean" || (!res.ok && data.ok))){
+    return {ok:false,uncertain:true};
+  }
   return data;
 }
 
@@ -164,6 +168,12 @@ export async function dispatchWorkflow(env, workflowFile, inputs) {
   });
   if (res.status === 204 || res.status === 200 || res.status === 201) {
     return { ok: true, status: res.status };
+  }
+  if(res.status===429){
+    const header=res.headers.get("retry-after")?.trim();
+    const delay=!header?60000:/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now();
+    const reset=Number(res.headers.get("x-ratelimit-reset"))*1000-Date.now();
+    return {ok:false,status:429,error:"GitHub HTTP 429",retryMs:Number.isFinite(delay)?Math.max(delay,reset||0):Infinity};
   }
   const text = await res.text().catch(() => "");
   return { ok: false, status: res.status, error: `GitHub HTTP ${res.status}: ${text.slice(0, 200)}` };
