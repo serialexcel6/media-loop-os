@@ -130,25 +130,17 @@ export async function upsertAnalytics(env, payload) {
         const info = { voice: String(jr.voice || jm.voice || "").trim(), tier: String(jm.tier || "").trim().toLowerCase() };
         if (!info.voice && !info.tier) continue;
         for (const extK of ["youtube_video_id", "tiktok_publish_id", "instagram_media_id", "threads_post_id", "telegram_message_id"]) {
-          if (jm[extK]) jobMetaByVid.set(String(jm[extK]).trim(), info);
+          const platform = extK.split("_")[0];
+          const prefix = { instagram: "ig_", threads: "th_" }[platform] || "";
+          if (jm[extK] && platform !== "telegram" && platform !== "tiktok") {
+            jobMetaByVid.set(platform + ":" + prefix + String(jm[extK]).trim(), info);
+          }
         }
         const titles = [jr.topic, jm.title, js.title, js.youtube_title];
         for (const rawT of titles) {
           const normT = String(rawT || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 48);
           if (normT && !jobMetaByTitle.has(normT)) jobMetaByTitle.set(normT, info);
         }
-      }
-      const slotRows = await env.DB.prepare(
-        `SELECT external_id, title, target_tier FROM calendar_slots WHERE brand_slug = ? AND target_tier != '' ORDER BY updated_at DESC LIMIT 200`
-      ).bind(brandSlug).all().catch(() => ({ results: [] }));
-      for (const sr of slotRows?.results || []) {
-        const stTier = String(sr.target_tier || "").trim().toLowerCase();
-        if (!stTier) continue;
-        if (sr.external_id && !jobMetaByVid.has(String(sr.external_id).trim())) {
-          jobMetaByVid.set(String(sr.external_id).trim(), { voice: "", tier: stTier });
-        }
-        const normS = String(sr.title || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 48);
-        if (normS && !jobMetaByTitle.has(normS)) jobMetaByTitle.set(normS, { voice: "", tier: stTier });
       }
     } catch {}
   }
@@ -206,7 +198,7 @@ export async function upsertAnalytics(env, payload) {
     const mergedSource =
       existing?.source && existing.source !== incomingSource ? "hybrid" : incomingSource;
     const normTitle = String(v.title || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 48);
-    const matchedJob = jobMetaByVid.get(videoId) || (normTitle ? jobMetaByTitle.get(normTitle) : null);
+    const matchedJob = jobMetaByVid.get(platform + ":" + videoId) || (platform === "youtube" && normTitle ? jobMetaByTitle.get(normTitle) : null);
     const resolvedVoice = String(v.voice || existing?.voice || matchedJob?.voice || "").trim();
     const autoL1Tier = (platform === "youtube" && (Number(v.duration_sec || 0) > 180 || String(v.url || "").toLowerCase().includes("/watch?v="))) ? "l1" : "";
     const resolvedTier = String(v.tier || existing?.tier || matchedJob?.tier || autoL1Tier || "").trim().toLowerCase();
@@ -253,7 +245,7 @@ export async function upsertAnalytics(env, payload) {
         videoId,
         String(v.title || "").slice(0, 240),
         String(v.url || "").slice(0, 300),
-        v.published_at ? String(v.published_at) : null,
+        v.published_at ? String(v.published_at).replace(/\+0000$/, "Z").replace(/([+-]\d\d)(\d\d)$/, "$1:$2") : null,
         Math.max(0, Number(v.duration_sec) || 0),
         newViews,
         Math.max(0, Number(v.likes) || 0),
@@ -305,6 +297,13 @@ export async function upsertAnalytics(env, payload) {
 
   for (let i = 0; i < batchStmts.length; i += 40) {
     await env.DB.batch(batchStmts.slice(i, i + 40));
+  }
+
+  // Run after the legacy schema upgrades and after inserting new posts.
+  if (upsertedVideos) {
+    await env.DB.prepare(`UPDATE analytics_videos AS a SET tier=lower(trim(c.target_tier))
+      FROM analytics_slot_links c WHERE a.brand_slug=? AND a.id=c.analytics_id
+      AND a.tier='' AND trim(c.target_tier)!='' AND c.source!='yt_l1_crosspost'`).bind(brandSlug).run();
   }
 
   const ch = payload?.channel;
@@ -883,8 +882,7 @@ function fmtShortDate(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  const dd = String(d.getUTCDate()).padStart(2, "0");
-  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const [, mm, dd] = getKyivDateParts(d).ymd.split("-");
   return `${dd}.${mm}`;
 }
 
@@ -960,7 +958,8 @@ function buildAnalyticsKeyboard(activeTab = "overview", lang = "en") {
         tabBtn("youtube", "📺 YT"),
         tabBtn("tiktok", "🎵 TT"),
       ],
-      ...(activeTab === "tiktok" ? [[{ text:t(lang,"tts_title"), callback_data:"tts:list0" }]] : []),
+      [tabBtn("quality", t(lang,"an_quality"))],
+      ...(["quality","tiktok"].includes(activeTab) ? [[{ text:t(lang,"tts_title"), callback_data:"tts:list0" }]] : []),
       [
         tabBtn("instagram", "📸 IG"),
         tabBtn("telegram", "💬 TG"),
@@ -979,11 +978,41 @@ function buildAnalyticsKeyboard(activeTab = "overview", lang = "en") {
   };
 }
 
+async function analyticsQuality(env, brand, lang) {
+  const { results } = await env.DB.prepare(`SELECT a.platform,count(*) AS n,
+    count(datetime(a.published_at)) AS dated,count(nullif(a.tier,'')) AS tiered,
+    count(c.analytics_id) AS linked,max(datetime(a.updated_at)) AS latest,
+    sum(CASE WHEN a.platform='tiktok' AND EXISTS(SELECT 1 FROM tt_screen_history h
+      WHERE h.brand=a.brand_slug AND h.post=a.video_id) THEN 1 ELSE 0 END) AS screens
+    FROM analytics_videos a LEFT JOIN analytics_slot_links c ON a.id=c.analytics_id
+    WHERE a.brand_slug=? GROUP BY a.platform`).bind(brand).all();
+  const lines = [t(lang,"an_quality"), t(lang,"an_quality_keys")];
+  for (const name of ["YouTube","TikTok","Instagram","Telegram","Threads","X"]) {
+    const row = results.find(r => r.platform === name.toLowerCase());
+    if (!row) {
+      lines.push(name + " · " + t(lang,"an_ov_no_posts"));
+      continue;
+    }
+    lines.push(name + " · " + [row.n,row.dated,row.tiered,row.linked].join(" / ") +
+      " · " + (row.latest || "—").slice(0,16));
+    if (name === "TikTok") lines.push(t(lang,"an_quality_tt",{n:row.screens,total:row.n}));
+  }
+  if (!(await getXConfig(env,brand))) lines.push(t(lang,"an_quality_x"));
+  return lines.join("\n");
+}
+
 export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") {
   const lang = await getUiLang(env);
   const profile = await getBrandProfile(env, brandSlug);
+  if (tab === "quality") return analyticsQuality(env, profile.slug, lang);
   const [rows, aud, ytStats, ttAcc, tgCfg, tgStats, igCfg, igStats, xCfg, xStats, thCfg, thStats] = await Promise.all([
-    getTopAnalyticsVideos(env, profile.slug, 250),
+    env.DB.prepare(`SELECT platform,title,url,views,likes,comments,saves,full_watch_rate,
+      avg_watch_sec,tier,duration_sec,published_at,
+      CASE WHEN json_valid(retention_json) THEN
+        json_object('average_view_pct',json_extract(retention_json,'$.average_view_pct'))
+      ELSE '{}' END AS retention_json FROM analytics_videos
+      WHERE brand_slug=? AND (?='overview' OR platform=?) ORDER BY views DESC,likes DESC,id DESC`)
+      .bind(profile.slug,tab,tab).all().then(r => r.results),
     getAudienceProfile(env, profile.slug),
     getYoutubeChannelStats(env, profile.slug),
     getTikTokAccount(env, profile.slug),
@@ -1001,7 +1030,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
   for (const r of rows) {
     const p = String(r.platform || "youtube").toLowerCase();
     if (byPlat[p]) byPlat[p].push(r);
-    else byPlat.youtube.push(r);
+
   }
 
   const platMeta = {
@@ -1087,7 +1116,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
     }
     blocks.push(sumLines.join("\n"));
 
-    if (tab === "youtube" && ytL1List.length) {
+    if (tab === "youtube" && ytL1List.length && list.length) {
       const stL1 = summarizePlatform(ytL1List);
       const l1Lines = [
         t(lang, "an_yt_l1_hdr", { n: stL1.count }),
@@ -1173,7 +1202,7 @@ export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") 
   const cutoff7d = Date.now() - 7 * 24 * 3600 * 1000;
   const recent7 = rows.filter((r) => {
     const ts = Date.parse(r.published_at || "");
-    return !Number.isNaN(ts) && ts >= cutoff7d;
+    return !Number.isNaN(ts) && ts >= cutoff7d && ts <= Date.now();
   });
   if (recent7.length) {
     const views7 = recent7.reduce((s, r) => s + Number(r.views || 0), 0);
@@ -1328,7 +1357,7 @@ export async function handleAnalyticsCallback(env, ctx, chatId, cb, action, arg)
     return true;
   }
   if (action === "analytics_tab") {
-    const tab = ["overview", "youtube", "tiktok", "instagram", "telegram", "x", "threads"].includes(arg) ? arg : "overview";
+    const tab = ["overview", "quality", "youtube", "tiktok", "instagram", "telegram", "x", "threads"].includes(arg) ? arg : "overview";
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     await handleAnalyticsCommand(env, chatId, tab, cb?.message?.message_id || null);
     return true;
