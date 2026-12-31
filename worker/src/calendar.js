@@ -3688,7 +3688,7 @@ export async function productionQueue(env,brand,now=new Date()){
 
 // Work survives calendar changes. Read only the fields needed for the phone view.
 const workFilter = "brand_slug=? AND status IN ('queued','pending_approval','waiting_flow_assets')";
-const workFields = `job_id,topic,status,telegram_message_id,updated_at,
+const workFields = `job_id,topic,status,telegram_message_id,updated_at,video_meta_json,
   CASE WHEN json_valid(video_meta_json) THEN json_extract(video_meta_json,'$.tier') END AS tier,
   CASE WHEN json_valid(video_meta_json) THEN json_extract(video_meta_json,'$.dispatch_uncertain') END AS uncertain,
   CAST((strftime('%s','now')-strftime('%s',updated_at))/60 AS INTEGER) AS age`;
@@ -3696,11 +3696,67 @@ const workFields = `job_id,topic,status,telegram_message_id,updated_at,
 function workLabel(lang,job){
   if(job.status==="pending_approval") return t(lang,"work_review");
   if(job.status==="waiting_flow_assets") return t(lang,"work_flow");
+  const cp=queueJson(job.video_meta_json)._stage1;
+  if(cp && (cp.failed || job.age>=60)) return t(lang,"work_"+(cp.ticket?"dispatch":cp.step));
   if(job.uncertain) return t(lang,"prod_check");
   return t(lang,job.age>=60?"work_slow":"work_queued");
 }
 
-const workRef=(brand,j)=>templateRevision(brand,[j.job_id,j.status,j.telegram_message_id,j.updated_at]);
+const workRef=(brand,j)=>templateRevision(brand,[j.job_id,j.status,j.telegram_message_id,j.updated_at,j.video_meta_json]);
+
+function canResume(j) {
+  const cp=queueJson(j.video_meta_json)._stage1;
+  return j.status==="queued" && cp && (cp.failed || j.age>=60) && /^[\w-]{1,32}$/.test(j.job_id);
+}
+async function recoveryButton(brand,lang,j){
+  return {text:t(lang,"work_resume")+" · "+j.job_id,callback_data:"cal_resume:"+j.job_id+"."+await workRef(brand,j)};
+}
+
+export async function checkProduction(env) {
+  if(!env.TELEGRAM_CHAT_ID || !env.TELEGRAM_BOT_TOKEN) return;
+  const brand=await getActiveBrand(env),lang=await getUiLang(env);
+  const rows=await env.DB.prepare(`SELECT ${workFields} FROM jobs
+    WHERE brand_slug=? AND status='queued' AND (datetime(updated_at)<=datetime('now','-60 minutes')
+      OR CASE WHEN json_valid(video_meta_json) THEN json_extract(video_meta_json,'$._stage1.failed') END=1)
+    AND NOT EXISTS (SELECT 1 FROM settings WHERE key='stage1_notice_'||jobs.job_id AND value=jobs.updated_at||':'||
+      COALESCE(CASE WHEN json_valid(jobs.video_meta_json) THEN json_extract(jobs.video_meta_json,'$._stage1.run') END,''))
+    ORDER BY updated_at LIMIT 3`).bind(brand).all();
+  for(const j of rows.results){
+    const key="stage1_notice_"+j.job_id,value=j.updated_at+":"+(queueJson(j.video_meta_json)._stage1?.run||"");
+    const lock=await env.DB.prepare(`INSERT INTO settings(key,value)
+      SELECT ?,? WHERE EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND status='queued' AND updated_at=? AND video_meta_json IS ?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now') WHERE settings.value<>excluded.value`)
+      .bind(key,value,j.job_id,brand,j.updated_at,j.video_meta_json).run();
+    if(!lock.meta?.changes) continue;
+    const kb=[[{text:t(lang,"work_title"),callback_data:"cal_work:0"}]];
+    if(canResume(j)) kb.unshift([await recoveryButton(brand,lang,j)]);
+    const sent=await tgApi(env.TELEGRAM_BOT_TOKEN,"sendMessage",{chat_id:env.TELEGRAM_CHAT_ID,
+      text:"⚠️ "+trimShort(j.topic,110)+"\n"+workLabel(lang,j)+"\n#"+j.job_id,reply_markup:{inline_keyboard:kb}}).catch(()=>null);
+    if(!sent?.ok) await env.DB.prepare("DELETE FROM settings WHERE key=? AND value=?").bind(key,value).run();
+  }
+}
+
+async function resumeProduction(env,chatId,brand,lang,arg) {
+  const note=k=>sendText(env.TELEGRAM_BOT_TOKEN,chatId,t(lang,k));
+  const [id,ref]=arg.split(".");
+  const j=await env.DB.prepare(`SELECT ${workFields},voice FROM jobs WHERE brand_slug=? AND job_id=?`).bind(brand,id).first();
+  if(!j || !canResume(j) || await workRef(brand,j)!==ref) return note("cal_changed_pick");
+  const meta=queueJson(j.video_meta_json), cp=meta._stage1;
+  cp.ticket=crypto.randomUUID();
+  cp.failed=false;
+  const locked=JSON.stringify(meta);
+  const lock=await env.DB.prepare(`UPDATE jobs SET video_meta_json=?,updated_at=datetime('now')
+    WHERE brand_slug=? AND job_id=? AND status='queued' AND updated_at=? AND video_meta_json=?`)
+    .bind(locked,brand,id,j.updated_at,j.video_meta_json).run();
+  if(!lock.meta?.changes) return note("cal_changed_pick");
+  const result=await dispatchWorkflow(env,RENDER_WORKFLOW,{brand,job_id:id,mode:cp.mode,tier:cp.tier,
+    voice:j.voice||"Algenib",topic:"resume:"+cp.ticket}).catch(()=>({uncertain:true}));
+  if(result.ok) return note("prod_started");
+  if(result.uncertain || result.status>=500 || result.status===408) return note("prod_check");
+  await env.DB.prepare("UPDATE jobs SET video_meta_json=?,updated_at=? WHERE job_id=? AND brand_slug=? AND status='queued' AND video_meta_json=?")
+    .bind(j.video_meta_json,j.updated_at,id,brand,locked).run();
+  return note("work_rejected");
+}
 
 async function workScreen(env,chatId,msgId,brand,lang,arg){
   const {n}=await env.DB.prepare("SELECT count(*) n FROM jobs WHERE "+workFilter).bind(brand).first();
@@ -3714,6 +3770,7 @@ async function workScreen(env,chatId,msgId,brand,lang,arg){
     const pos=page*5+i+1;
     lines.push("",pos+". "+(j.tier?trimShort(prettyTier(j.tier),12)+" · ":"")+trimShort(j.topic,110),
       workLabel(lang,j),"#"+trimShort(j.job_id,40)+(j.age>=0&&j.age!=null?" · "+t(lang,"work_age",{n:j.age}):""));
+    if(canResume(j)) kb.push([await recoveryButton(brand,lang,j)]);
     if(j.status!=="queued" && Number.isSafeInteger(j.telegram_message_id) && j.telegram_message_id>0){
       kb.push([{text:"↩ "+pos+" · "+t(lang,"work_find"),callback_data:"cal_origin:"+j.telegram_message_id+"."+await workRef(brand,j)}]);
     }
@@ -3856,9 +3913,10 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     }
     arg = action === "cal_del" ? key + "|" + back : key;
   }
-  if(["cal_work","cal_origin","cal_queue","cal_review","cal_produce"].includes(action)){
+  if(["cal_work","cal_resume","cal_origin","cal_queue","cal_review","cal_produce"].includes(action)){
     await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
     if(action==="cal_work") await workScreen(env,chatId,msgId,brandSlug,lang,arg);
+    else if(action==="cal_resume") await resumeProduction(env,chatId,brandSlug,lang,arg);
     else if(action==="cal_origin") await showOrigin(env,chatId,brandSlug,lang,arg);
     else if(action==="cal_produce") await startProduction(env,chatId,brandSlug,lang,arg);
     else await queueScreen(env,chatId,msgId,brandSlug,lang,action,arg);

@@ -1198,5 +1198,37 @@ class ProductionIntegrity(unittest.TestCase):
                 self.invoke("render","t1")
         self.p.send_photo_for_approval.assert_not_called()
 
+    def resume(self, **fields):
+        from unittest.mock import patch
+        import json
+        job = dict(brand_slug="default", status="queued", production_protocol=1, topic="actual",
+                   script_json=json.dumps({"title":"Saved"}),
+                   video_meta_json=json.dumps({"_stage1":dict(script=True, ticket="key", **fields)}))
+        self.p._worker_request.side_effect = lambda method,*args: job if method=="GET" else {"ok":True}
+        with patch.object(sys,"argv",["pipeline","--mode","render","--tier","t3","--job-id","sample",
+                                      "--topic","resume:key","--voice","Algenib","--output-dir",self.root]):
+            return self.p.main()
+
+    def test_resume_preview_without_generation(self):
+        from unittest.mock import patch
+        self.p.send_video_for_approval.return_value={"result":{"message_id":91}}
+        with patch.object(self.p,"download_file") as download:
+            self.assertEqual(self.resume(media={"drive_file_id":"movie"}),0)
+            self.assertEqual(download.call_args.args[1],"movie")
+        self.p._ensure_full_script.assert_not_called()
+        self.p.synthesize_voiceover.assert_not_called()
+        steps=[c.args[2]["step"] for c in self.p._worker_request.call_args_list[1:]]
+        self.assertEqual(steps,["start","preview","finish"])
+
+    def test_resume_voice_without_tts_and_save_failure(self):
+        from unittest.mock import patch
+        with patch.object(self.p,"download_file") as download, patch.object(self.p,"pick_and_download_drive_music"), patch.object(self.p,"generate_scene_images",side_effect=RuntimeError):
+            with self.assertRaisesRegex(RuntimeError,"Visual generation"):
+                self.resume(audio=dict(id="wav",duration=12,turns=None,label="test",voice="Algenib"))
+            self.assertEqual(download.call_args.args[1],"wav")
+        self.p.synthesize_voiceover.assert_not_called()
+        self.assertEqual(self.p._worker_request.call_args.args[2]["step"],"failed")
+
+
 if __name__ == "__main__":
     unittest.main()

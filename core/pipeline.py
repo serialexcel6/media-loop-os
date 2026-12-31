@@ -1354,9 +1354,16 @@ def main() -> int:
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     script_json_path = out_dir / "script.json"
 
+    enabled = (existing or {}).get("production_protocol") == 1
+    saved = (json.loads(existing.get("video_meta_json") or "{}") or {}).get("_stage1") or {} if enabled else {}
+    ticket = topic.removeprefix("resume:") if topic.startswith("resume:") else None
+    if saved or ticket is not None:
+        if not saved or not ticket or saved.get("ticket") != ticket:
+            raise RuntimeError("Expired production retry")
+        topic = existing.get("topic") or ""
     scene_media: list[Path] = []
     if not args.dry_run:
-        if mode in ("t4_assemble", "t5_assemble"):
+        if mode in ("t4_assemble", "t5_assemble") and not saved.get("media"):
             if not g_token:
                 raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
             scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
@@ -1376,8 +1383,57 @@ def main() -> int:
         pattern = out_dir / "test-pattern.png"
         Image.linear_gradient("L").resize((540, 960)).convert("RGB").save(pattern)
         scene_media = [pattern] * 3
-    script, topic, audio_wav, duration = _ensure_full_script(
-        job_id, brand, topic, mode, tier, args.dry_run, out_dir, existing, g_token)
+    import uuid
+    run = uuid.uuid4().hex
+
+    def checkpoint(step, **data):
+        if not enabled:
+            return
+        result = _worker_request("POST", f"/api/jobs/{job_id}/production",
+                                 dict(run=run, brand=brand.slug, step=step, **data))
+        if not result or not result.get("ok"):
+            if step == "finish":
+                row = _worker_request("GET", f"/api/jobs/{job_id}") or {}
+                status = "waiting_flow_assets" if mode.endswith("_kit") else "pending_approval"
+                if (data["mid"] and row.get("telegram_message_id") == data["mid"]
+                        and row.get("brand_slug") == brand.slug and row.get("status") == status):
+                    return
+            raise RuntimeError(f"Production checkpoint rejected at {step}")
+
+    if enabled:
+        checkpoint("start", tier=tier, mode=mode, ticket=ticket, updated=existing.get("updated_at"),
+                   expected_meta=existing.get("video_meta_json"), expected_script=existing.get("script_json"))
+    try:
+        result = _produce(args, job_id, brand, topic, mode, tier, voice_name, repo_root, out_dir,
+                          existing, g_token, tg_token, tg_chat, script_json_path, scene_media,
+                          saved, checkpoint, enabled)
+    except Exception:
+        try:
+            checkpoint("failed")
+        except Exception:
+            print("[pipeline] Failure checkpoint unavailable or superseded.", flush=True)
+        raise
+    if result:
+        checkpoint("failed")
+    return result
+
+
+def _produce(args, job_id, brand, topic, mode, tier, voice_name, repo_root, out_dir,
+             existing, g_token, tg_token, tg_chat, script_json_path, scene_media,
+             saved, checkpoint, enabled):
+    def register(job_id, brand_slug, topic, voice, script, video_meta, telegram_message_id, status):
+        if enabled:
+            checkpoint("finish", mid=telegram_message_id)
+        else:
+            _register_job_in_worker(job_id, brand_slug, topic, voice, script, video_meta,
+                                    telegram_message_id, status)
+
+    if saved.get("script"):
+        script = json.loads(existing["script_json"])
+        audio_wav, duration = None, 0.0
+    else:
+        script, topic, audio_wav, duration = _ensure_full_script(
+            job_id, brand, topic, mode, tier, args.dry_run, out_dir, existing, g_token)
     script_json_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if not script.get("qa_passed", True):
@@ -1400,12 +1456,36 @@ def main() -> int:
             send_alert(tg_token, tg_chat, f"⚠️ Loop Interrupted [{brand.slug}]: {reason}")
         return 2
 
+    if not saved.get("script"):
+        checkpoint("script", script=script)
+    media = saved.get("media")
+    if media:
+        if mode.endswith("_kit"):
+            send = send_t4_dialogue_kit if tier == "t4" else send_t5_flow_kit
+            params = (job_id, brand.slug, script, media["flow_folder_url"])
+        else:
+            if tier.startswith("t1"):
+                send = send_photo_for_approval
+                asset = download_file(g_token, media["file_id_9x16"], out_dir / "preview.png")
+            elif tier.startswith("t2"):
+                send = send_carousel_for_approval
+                asset = [download_file(g_token, fid, out_dir / f"slide-{i}.png")
+                         for i, fid in enumerate(media["carousel_file_ids"])]
+            else:
+                send = send_video_for_approval
+                asset = download_file(g_token, media["drive_file_id"], out_dir / "preview.mp4")
+            params = (asset, job_id, brand.slug, script, media)
+        checkpoint("preview", media=media)
+        response = send(tg_token, tg_chat, *params)
+        checkpoint("finish", mid=response["result"]["message_id"])
+        return 0
+
     # MODE: pitch (fallback if Worker didn't run pitch directly)
     if mode == "pitch":
         if not args.dry_run:
             resp = send_pitch_for_approval(tg_token, tg_chat, job_id, brand.slug, script)
             msg_id = resp.get("result", {}).get("message_id")
-            _register_job_in_worker(
+            register(
                 job_id=job_id,
                 brand_slug=brand.slug,
                 topic=topic,
@@ -1430,9 +1510,10 @@ def main() -> int:
             sheet_path.write_text(format_t4_director_sheet_text(script, job_id), encoding="utf-8")
             upsert_file_in_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
         if not args.dry_run:
+            checkpoint("preview", media={"tier": tier, "flow_folder_id": flow_id, "flow_folder_url": flow_url})
             resp = send_t4_dialogue_kit(tg_token, tg_chat, job_id, brand.slug, script, flow_url)
             msg_id = resp.get("result", {}).get("message_id")
-            _register_job_in_worker(
+            register(
                 job_id=job_id,
                 brand_slug=brand.slug,
                 topic=topic,
@@ -1457,9 +1538,10 @@ def main() -> int:
             sheet_path.write_text(format_t5_director_sheet_text(script, job_id), encoding="utf-8")
             upsert_file_in_folder(g_token, sheet_path, flow_id, "DIRECTOR_SHOT_LIST.txt", "text/plain")
         if not args.dry_run:
+            checkpoint("preview", media={"tier": tier, "flow_folder_id": flow_id, "flow_folder_url": flow_url})
             resp = send_t5_flow_kit(tg_token, tg_chat, job_id, brand.slug, script, flow_url)
             msg_id = resp.get("result", {}).get("message_id")
-            _register_job_in_worker(
+            register(
                 job_id=job_id,
                 brand_slug=brand.slug,
                 topic=topic,
@@ -1502,6 +1584,7 @@ def main() -> int:
 
         if not args.dry_run:
             if g_token:
+                checkpoint("upload")
                 up = upload_t1_static_bundle(
                     access_token=g_token,
                     brand_slug=brand.slug,
@@ -1524,9 +1607,10 @@ def main() -> int:
             thumb_b64 = _extract_preview_thumb_b64(png_9x16, out_dir)
             if thumb_b64:
                 qa_info["preview_thumb_b64"] = thumb_b64
+            checkpoint("preview", media=qa_info)
             resp = send_photo_for_approval(tg_token, tg_chat, png_9x16, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
-            _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
+            register(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
         return 0
 
     # TIER T2 / T2.1: 5-slide golden standard Carousel (dual 4:5 + 9:16 + cover_4x5.png)
@@ -1555,6 +1639,7 @@ def main() -> int:
 
         if not args.dry_run:
             if g_token:
+                checkpoint("upload")
                 up = upload_carousel_folder(
                     g_token,
                     brand.slug,
@@ -1583,9 +1668,10 @@ def main() -> int:
                 thumb_b64 = _extract_preview_thumb_b64(slides_4x5[0], out_dir)
                 if thumb_b64:
                     qa_info["preview_thumb_b64"] = thumb_b64
+            checkpoint("preview", media=qa_info)
             resp = send_carousel_for_approval(tg_token, tg_chat, slides_4x5, job_id, brand.slug, script, qa_info)
             msg_id = resp.get("result", {}).get("message_id")
-            _register_job_in_worker(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
+            register(job_id, brand.slug, topic, voice_name, script, qa_info, msg_id, "pending_approval")
         return 0
 
     # TIER T3 (2-pass cinema), T4 (2-voice dialogue Flow/FLUX), T5 (Google Flow flagship)
@@ -1595,27 +1681,44 @@ def main() -> int:
     if not args.dry_run:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         audio_wav = out_dir / f"{job_id}_voice.wav"
-        if is_t4_dialogue:
-            _, duration, turn_segments, resolved_voice_label = synthesize_dialogue_voiceover(
-                gemini_key,
-                script,
-                audio_wav,
-                out_dir / "dialogue_turns",
-                fallback_voice_a=voice_name or "Algenib",
-                fallback_voice_b="Kore",
-            )
+        audio = saved.get("audio")
+        if audio:
+            download_file(g_token, audio["id"], audio_wav)
+            duration, turn_segments = audio["duration"], audio["turns"]
+            resolved_voice_label, voice_name = audio["label"], audio["voice"]
         else:
-            narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
-            voice_name, voice_style = resolve_voice_and_style(
-                script,
-                fallback_voice=voice_name,
-                voice_override=args.voice.strip(),
-            )
-            resolved_voice_label = voice_display_label(voice_name)
-            print(f"[pipeline] Adaptive voice cast -> {resolved_voice_label} | style={voice_style[:70]}...", flush=True)
-            _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=voice_style)
-            if tier == "t3" and duration > 24.5:
-                duration = pace_wav_for_shorts(audio_wav, max_duration=24.5)
+            checkpoint("voice")
+            if is_t4_dialogue:
+                _, duration, turn_segments, resolved_voice_label = synthesize_dialogue_voiceover(
+                    gemini_key,
+                    script,
+                    audio_wav,
+                    out_dir / "dialogue_turns",
+                    fallback_voice_a=voice_name or "Algenib",
+                    fallback_voice_b="Kore",
+                )
+            else:
+                narration_text = " ".join(str(b.get("narration", "")).strip() for b in script["beats"]).strip()
+                voice_name, voice_style = resolve_voice_and_style(
+                    script,
+                    fallback_voice=voice_name,
+                    voice_override=args.voice.strip(),
+                )
+                resolved_voice_label = voice_display_label(voice_name)
+                print(f"[pipeline] Adaptive voice cast -> {resolved_voice_label} | style={voice_style[:70]}...", flush=True)
+                _, duration = synthesize_voiceover(gemini_key, narration_text, voice_name, audio_wav, voice_style=voice_style)
+                if tier == "t3" and duration > 24.5:
+                    duration = pace_wav_for_shorts(audio_wav, max_duration=24.5)
+
+            if enabled:
+                from core.gdrive import ensure_project_tree, ensure_folder, make_project_folder_name
+                root = ensure_project_tree(g_token, brand.slug)["sources_month"]
+                folder = ensure_folder(g_token, make_project_folder_name(str(script.get("title", "")), job_id),
+                                       parent_id=root)
+                wav = upsert_file_in_folder(g_token, audio_wav, folder, "voice.wav", "audio/wav")
+                audio = dict(id=wav["id"], duration=duration, turns=turn_segments,
+                             label=resolved_voice_label, voice=voice_name)
+        checkpoint("render", audio=audio)
 
     drive_music_path: Path | None = None
     if not args.dry_run:
@@ -1691,6 +1794,7 @@ def main() -> int:
     print(f"[pipeline] {tier.upper()} Render QA passed: {json.dumps(qa_info, ensure_ascii=False)}", flush=True)
 
     if not args.dry_run:
+        checkpoint("upload")
         drive_info = upload_job_bundle(
             access_token=g_token,
             brand_slug=brand.slug,
@@ -1698,7 +1802,7 @@ def main() -> int:
             job_id=job_id,
             master_mp4=output_mp4,
             tiktok_clean_mp4=output_clean_mp4,
-            audio_wav=audio_wav,
+            audio_wav=None if enabled else audio_wav,
             subtitles_ass=output_clean_mp4.with_suffix(".ass"),
             script_json=script_json_path,
             scene_files=scene_media,
@@ -1711,7 +1815,9 @@ def main() -> int:
             qa_info["tiktok_drive_url"] = drive_info["tiktok_webViewLink"]
         if drive_info.get("project_folder_id"):
             qa_info["masters_folder_id"] = drive_info["project_folder_id"]
-        if drive_info.get("audio_file_id"):
+        if enabled:
+            qa_info["audio_file_id"] = audio["id"]
+        elif drive_info.get("audio_file_id"):
             qa_info["audio_file_id"] = drive_info["audio_file_id"]
         if drive_info.get("subtitles_file_id"):
             qa_info["subtitles_file_id"] = drive_info["subtitles_file_id"]
@@ -1722,6 +1828,7 @@ def main() -> int:
             qa_info["preview_thumb_b64"] = thumb_b64
         if not tg_token or not tg_chat:
             raise RuntimeError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
+        checkpoint("preview", media=qa_info)
         resp = send_video_for_approval(
             bot_token=tg_token,
             chat_id=tg_chat,
@@ -1734,7 +1841,7 @@ def main() -> int:
         msg_id = resp.get("result", {}).get("message_id")
         print(f"[pipeline] Telegram preview ok={resp.get('ok')} message_id={msg_id}", flush=True)
 
-        _register_job_in_worker(
+        register(
             job_id=job_id,
             brand_slug=brand.slug,
             topic=topic,
