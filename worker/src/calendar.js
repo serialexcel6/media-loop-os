@@ -1083,14 +1083,15 @@ export async function computeOptimalPublishTimes(env, brandSlug) {
     if (!hours.has(hour)) hours.set(hour, []);
     hours.get(hour).push(Number(views));
   }
-  const comparisons = [];
+  const comparisons = [], progress = [];
   for (const [key, { label, hours }] of groups) {
     const eligible = [...hours].filter(([, values]) => values.length >= 5)
       .map(([hour, values]) => ({ hour, n: values.length, median: medianOf(values) }))
       .sort((a, b) => b.median - a.median || a.hour.localeCompare(b.hour));
+    if (eligible.length < 2) progress.push({label, samples:[...hours].sort((a,b)=>b[1].length-a[1].length || a[0].localeCompare(b[0])).slice(0,2).map(([h,v])=>h+":00 × "+v.length)});
     if (eligible.length >= 2) comparisons.push({ key, label, hours: eligible.slice(0, 2) });
   }
-  return { comparisons: comparisons.sort((a, b) => a.label.localeCompare(b.label)) };
+  return { progress, comparisons: comparisons.sort((a, b) => a.label.localeCompare(b.label)) };
 }
 
 export async function runWeeklyAdaptiveTiming(env, brandSlug) {
@@ -2195,6 +2196,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   if (tab!=="channels") controls.unshift({text:t(lang,"cal_channels"),callback_data:"cal_view:channels"});
   if (platform && tab.startsWith("p_")) kb.push([{text:t(lang,"cal_nav_grid")+" · "+PLATFORMS[platform].name,callback_data:"cal_view:schedule_"+platform}]);
   kb.push(controls);
+  if (["today","week","gaps","channels"].includes(tab)) kb.push([{text:t(lang,"cal_plan"),callback_data:"cal_plan:0"}]);
   // Navigation bar
   kb.push([
     { text: tab === "today" ? `• ${t(lang, "cal_nav_today")} •` : t(lang, "cal_nav_today"), callback_data: "cal_view:today" },
@@ -3271,16 +3273,16 @@ export async function runCalendarReminders(env) {
   }
 }
 
-async function vaultChoices(env,brandSlug,s,selected="") {
+async function vaultChoices(env,brandSlug,s,selected="",pool=null) {
     // Cross-Post Radar: find ready/published videos NOT yet placed on this platform
-    const usedRows = await env.DB.prepare(
+    const usedRows = pool ? null : await env.DB.prepare(
       `SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug = ? AND platform = ? AND format = ? AND job_id != '' AND status != 'skipped'`
     ).bind(brandSlug, s.platform, s.format).all();
-    const usedSet = new Set((usedRows?.results || []).map((r) => r.job_id));
+    const usedSet = pool ? pool.used : new Set((usedRows?.results || []).map((r) => r.job_id));
     const normKey = (raw) => String(raw || "").toLowerCase().replace(/\s*#\S+/g, "").replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24);
     const liveKeys = [];
     if (["youtube", "tiktok", "instagram"].includes(s.platform)) {
-      const liveRows = await env.DB.prepare(
+      const liveRows = pool ? pool.live : await env.DB.prepare(
         `SELECT title FROM analytics_videos WHERE brand_slug = ? AND LOWER(platform) = ? ORDER BY published_at DESC LIMIT 150`
       ).bind(brandSlug, s.platform).all().catch(() => ({ results: [] }));
       for (const lr of liveRows?.results || []) {
@@ -3339,7 +3341,8 @@ async function vaultChoices(env,brandSlug,s,selected="") {
         return true;
     };
     const matches=[];
-    for (let offset=0;offset<250;offset+=25) {
+    if (pool) matches.push(...pool.jobs.filter(eligible));
+    else for (let offset=0;offset<250;offset+=25) {
       const rows=await env.DB.prepare(
         `SELECT job_id,topic,status,script_json,video_meta_json FROM jobs
          WHERE status IN ${statusFilter} AND brand_slug=? AND (?='' OR job_id=?)
@@ -3358,9 +3361,84 @@ async function vaultChoices(env,brandSlug,s,selected="") {
         const bExact = slotTargetTier && tb === slotTargetTier ? 1 : 0;
         return bExact - aExact;
       })
-      .slice(0, 6);
+      .slice(0, pool ? 250 : 6);
 
     return {candidates,slotIsVideo,slotIsStatic,slotIsCarousel};
+}
+
+// One read-only pool per platform. Preview never runs generation or schedules posts.
+export async function weeklyPlan(env,brand,now=new Date()) {
+  const end=kyivYmdTimeToUtcIso(addDaysYmd(getKyivParts(now).ymd,7),"00:00");
+  const rows=await env.DB.prepare(
+    `SELECT slot_id,scheduled_utc,platform,format,target_tier FROM calendar_slots WHERE brand_slug=?
+     AND scheduled_utc>=? AND scheduled_utc<? AND status='empty' AND job_id='' AND body_text='' AND title='' AND drive_url='' AND extra_text=''
+     AND ((platform='youtube' AND format='shorts') OR (platform='instagram' AND format IN ('reels','carousel'))
+       OR (platform='tiktok' AND format IN ('photo','video','carousel')))
+     ORDER BY scheduled_utc,slot_id LIMIT 70`
+  ).bind(brand,now.toISOString(),end).all();
+  const pools=new Map(), plan=[];
+  // Internal t1 / t2 are pure typography. Only untyped slots are flexible.
+  const priority=s=>s.target_tier ? 0 : 1;
+  for(const s of rows.results.sort((a,b)=>priority(a)-priority(b))) {
+    const p=s.platform;
+    if(!pools.has(p)){
+      const used=await env.DB.prepare("SELECT DISTINCT job_id FROM calendar_slots WHERE brand_slug=? AND platform=? AND job_id!='' AND status!='skipped'").bind(brand,p).all();
+      const live=await env.DB.prepare("SELECT title FROM analytics_videos WHERE brand_slug=? AND lower(platform)=? ORDER BY published_at DESC LIMIT 150").bind(brand,p).all();
+      const jobs=await env.DB.prepare(
+        `SELECT job_id,status,topic,script_json,video_meta_json FROM jobs WHERE brand_slug=?
+          AND (status IN ('vaulted','scheduled') OR (status='published' AND ?!='youtube'))
+          ORDER BY CASE WHEN status='published' THEN 1 ELSE 0 END,updated_at DESC,job_id LIMIT 250`
+      ).bind(brand,p).all();
+      pools.set(p,{used:new Set(used.results.map(x=>x.job_id)),live,jobs:jobs.results,byFormat:new Map()});
+    }
+    const pool=pools.get(p);
+    const group=s.format+"|"+s.target_tier;
+    if(!pool.byFormat.has(group)) pool.byFormat.set(group,(await vaultChoices(env,brand,s,"",pool)).candidates);
+    const candidates=pool.byFormat.get(group);
+    const tier=String(s.target_tier||"").toLowerCase();
+    const j=candidates.find(row=>{
+      if(pool.used.has(row.job_id)) return false;
+      const m=JSON.parse(row.video_meta_json);
+      const actual=String(m.tier||"").toLowerCase();
+      if(!/^(t1(_[12])?|t2(_[12])?|t[345])$/.test(actual)) return false;
+      if(tier && prettyTier(actual)!==prettyTier(tier)) return false;
+      if(p==="tiktok" && m.tiktok_photo_inbox_confirmed) return false;
+      if(s.format==="carousel" && (p==="instagram" ? !m.drive_url_4x5 : !m.drive_url_9x16)) return false;
+      const asset=resolveAssetForSlot(m,p,s.format);
+      return !asset.legacyVideo && /^https:\/\//i.test(asset.url);
+    });
+    if(j) pool.used.add(j.job_id);
+    const key=j ? await templateRevision(brand,[s.slot_id,s.scheduled_utc,s.platform,s.format,s.target_tier,j.job_id,j.status,j.topic,j.video_meta_json,j.script_json]) : "";
+    plan.push({s,j,key});
+  }
+  return plan.sort((a,b)=>a.s.scheduled_utc.localeCompare(b.s.scheduled_utc));
+}
+
+async function showPlan(env,brand,lang,chatId,msgId,arg) {
+  const plan=await weeklyPlan(env,brand);
+  const page=Math.min(Math.max(0,Math.ceil(plan.length/6)-1),Number(arg)>>>0);
+  const found=plan.filter(x=>x.j).length;
+  const lines=[t(lang,"cal_plan"),t(lang,"cal_plan_summary",{total:plan.length,found,missing:plan.length-found}),t(lang,"cal_plan_hint")];
+  const missing=new Map();
+  for(const {s,j} of plan) if(!j){
+    const group=PLATFORMS[s.platform].short+" "+(prettyTier(s.target_tier)||s.format);
+    missing.set(group,(missing.get(group)||0)+1);
+  }
+  if(missing.size) lines.push("🔴 "+[...missing].map(([group,n])=>group+" × "+n).join(" · "));
+  const kb=[];
+  for(const {s,j,key} of plan.slice(page*6,page*6+6)){
+    const label=formatKyivLabel(s.scheduled_utc);
+    const tag=formatSlotTag(s.platform,s.format,s.target_tier);
+    lines.push("",label+" · "+tag, j ? "📦 "+trimShort(String(j.topic||j.job_id).replace(/\s+/g," "),68) : "🔴 "+t(lang,"cal_need"));
+    kb.push([{text:(j?t(lang,"cal_plan_assign"):"🔴")+" "+PLATFORMS[s.platform].short+" · "+label,callback_data:j?"cal_match:"+key:slotAction("cal_open",s.slot_id,"gaps~0")}]);
+  }
+  const nav=[];
+  if(page) nav.push({text:"‹",callback_data:"cal_plan:"+(page-1)});
+  if(plan.length>6*(page+1)) nav.push({text:"›",callback_data:"cal_plan:"+(page+1)});
+  if(nav.length) kb.push(nav);
+  kb.push([{text:t(lang,"cal_check"),callback_data:"cal_check:0"},{text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
+  kb.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:week"}]);
+  await tgApi(env.TELEGRAM_BOT_TOKEN,msgId?"editMessageText":"sendMessage",{chat_id:chatId,...(msgId?{message_id:msgId}:{}),text:lines.join("\n"),reply_markup:{inline_keyboard:kb}});
 }
 
 export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) {
@@ -3369,6 +3447,22 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   const token = env.TELEGRAM_BOT_TOKEN;
   const msgId = cb?.message?.message_id || null;
   const brandSlug = await getActiveBrand(env);
+  const fromPlan=action==="cal_match";
+  let selection=null;
+  if(action==="cal_plan" || fromPlan){
+    await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
+    if(!fromPlan) {
+      await showPlan(env,brandSlug,lang,chatId,msgId,arg);
+      return true;
+    }
+    selection=(await weeklyPlan(env,brandSlug)).find(x=>x.j && x.key===arg);
+    if(!selection){
+      await sendText(token,chatId,t(lang,"cal_changed_pick"));
+      return true;
+    }
+    action="cal_attach";
+    arg=selection.s.slot_id+"|"+selection.j.job_id;
+  }
   if (!["cal_autotime", "cal_view", "cal_open", "cal_fill_next", "cal_tpl_toggle"].includes(action)) await ensureCalendarTables(env);
 
   if (action === "cal_check") {
@@ -3377,7 +3471,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const buttons = check.alerts.slice(0,6).map(a=>[{text:a.label,callback_data:"cal_open:"+a.id}]);
     buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
       {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
-    buttons.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:week"}]);
+    buttons.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:week"},{text:t(lang,"cal_plan"),callback_data:"cal_plan:0"}]);
     await tgApi(token,msgId?"editMessageText":"sendMessage",{chat_id:chatId,...(msgId?{message_id:msgId}:{}),
       text:check.lines.join("\n"),reply_markup:{inline_keyboard:buttons}});
     return true;
@@ -3509,14 +3603,17 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   if (action === "cal_autotime") {
     // Legacy apply buttons are intentionally read-only too.
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_at_safe") });
-    const { comparisons } = await computeOptimalPublishTimes(env, brandSlug);
+    const { comparisons, progress } = await computeOptimalPublishTimes(env, brandSlug);
     const report = [
       t(lang, "cal_at_hdr"),
       t(lang, "cal_at_safe"),
       t(lang, "cal_at_hint"),
       ...comparisons.map(({ label, hours }) => "\n<b>" + escapeHtml(label) + "</b>\n" +
         hours.map(h => h.hour + ":00 · " + fmtNum(lang, h.median) + " (n=" + h.n + ")").join("\n")),
-      comparisons.length ? "" : t(lang, "cal_at_nodata"),
+      ...comparisons.filter(x=>x.hours[0].median>x.hours[1].median).slice(0,5).map(({label,hours})=>
+        t(lang,"cal_at_test")+" · "+escapeHtml(label)+" · "+hours[0].hour+":00"),
+      progress.length || !comparisons.length ? t(lang, "cal_at_nodata") : "",
+      ...progress.slice(0,8).map(x=>escapeHtml(x.label)+" · "+x.samples.join(" / ")) ,
     ].join("\n");
 
     const payload = {
@@ -3626,11 +3723,17 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     const [slotId, jobId] = String(arg || "").split("|");
     const s = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ? AND brand_slug = ? AND status = 'empty'`).bind(slotId, brandSlug).first();
     const j = s && jobId && (await vaultChoices(env,brandSlug,s,jobId)).candidates[0];
+    if (fromPlan && (!s || !j || selection.s.scheduled_utc!==s.scheduled_utc || selection.s.platform!==s.platform ||
+        selection.s.format!==s.format || selection.s.target_tier!==s.target_tier || selection.j.video_meta_json!==j.video_meta_json ||
+        selection.j.script_json!==j.script_json || selection.j.topic!==j.topic || selection.j.status!==j.status)){
+      await sendText(token,chatId,t(lang,"cal_changed_pick"));
+      return true;
+    }
     if (!s || !j) {
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_changed_pick") });
       return true;
     }
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_adapting") });
+    if(!fromPlan) await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_adapting") });
     const work = async () => {
       try {
         let meta = {};
@@ -3653,16 +3756,20 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const updated = await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, target_tier = COALESCE(NULLIF(?, ''), target_tier), reminder_sent = 0, updated_at = datetime('now')
            WHERE slot_id = ? AND status = 'empty' AND brand_slug=? AND platform=? AND format=? AND scheduled_utc=? AND target_tier IS ?
-             AND EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND status=? AND video_meta_json IS ? AND script_json IS ?)
-             AND NOT EXISTS (SELECT 1 FROM calendar_slots other WHERE other.brand_slug=? AND other.platform=? AND other.format=?
+             AND (?=0 OR (scheduled_utc>? AND job_id='' AND title='' AND body_text='' AND extra_text='' AND drive_url=''))
+             AND EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND status=? AND video_meta_json IS ? AND script_json IS ? AND topic IS ?)
+             AND NOT EXISTS (SELECT 1 FROM calendar_slots other WHERE other.brand_slug=? AND other.platform=? AND (?=1 OR other.format=?)
                AND other.job_id=? AND other.status!='skipped')`
         ).bind(jobId, title, bodyText, extraText, driveUrl, jobTier, slotId,brandSlug,s.platform,s.format,s.scheduled_utc,s.target_tier,
-          jobId,brandSlug,j.status,j.video_meta_json,j.script_json,brandSlug,s.platform,s.format,jobId).run();
+          Number(fromPlan),new Date().toISOString(),jobId,brandSlug,j.status,j.video_meta_json,j.script_json,j.topic,brandSlug,s.platform,Number(fromPlan),s.format,jobId).run();
         if (!updated.meta?.changes) {
           await sendText(token, chatId, t(lang, "cal_changed_pick"));
           return;
         }
-        await sendSlotCard(env, chatId, slotId, msgId);
+        if(fromPlan) {
+          await sendText(token,chatId,"✅ "+formatKyivLabel(s.scheduled_utc)+" · "+formatSlotTag(s.platform,s.format,jobTier)+" · "+trimShort(title,70));
+          await showPlan(env,brandSlug,lang,chatId,msgId,0);
+        } else await sendSlotCard(env, chatId, slotId, msgId);
       } catch (err) {
         await sendText(token, chatId, t(lang, "cal_err_attach", { err: String(err).slice(0, 160) }));
       }
