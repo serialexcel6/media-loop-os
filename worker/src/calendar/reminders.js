@@ -67,9 +67,10 @@ export async function runCalendarReminders(env) {
       }
     }
     const claimGen = await env.DB.prepare(
-      `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty' AND scheduled_utc=? AND brand_slug=?`
-    ).bind(es.slot_id,es.scheduled_utc,activeBrand).run().catch(() => null);
+      `UPDATE calendar_slots SET status = 'draft', updated_at = datetime('now') WHERE slot_id = ? AND status = 'empty' AND ${sameSlot}`
+    ).bind(es.slot_id, ...actionValues(es)).run().catch(() => null);
     if (!(claimGen?.meta?.changes > 0)) continue;
+    const draft = actionValues({ ...es, status: "draft" });
     try {
       const gen = await generateSlotContent(env, es.brand_slug, es, null);
       const normOp = (txt) => String(txt || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24);
@@ -91,18 +92,18 @@ export async function runCalendarReminders(env) {
           `UPDATE calendar_slots
            SET status = 'ready', title = ?, body_text = ?, extra_text = ?, reminder_sent = 0,
                publish_receipt_json = COALESCE(?, publish_receipt_json), updated_at = datetime('now')
-           WHERE slot_id = ? AND status = 'draft' AND body_text=? AND job_id=?`
+           WHERE slot_id = ? AND ${sameSlot}`
         ).bind(gen.title || es.platform.toUpperCase(), gen.body_text, gen.extra_text || "",
-          gen.threadsSource ? JSON.stringify({ ...slotReceipt(es), threads_source: gen.threadsSource }) : null, es.slot_id,es.body_text,es.job_id).run();
+          gen.threadsSource ? JSON.stringify({ ...slotReceipt(es), threads_source: gen.threadsSource }) : null, es.slot_id, ...draft).run();
       } else {
         await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft' AND body_text=? AND job_id=?`
-        ).bind(es.slot_id,es.body_text,es.job_id).run().catch(() => {});
+          `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND ${sameSlot}`
+        ).bind(es.slot_id, ...draft).run().catch(() => {});
       }
     } catch {
       await env.DB.prepare(
-        `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND status = 'draft' AND body_text=? AND job_id=?`
-      ).bind(es.slot_id,es.body_text,es.job_id).run().catch(() => {});
+        `UPDATE calendar_slots SET status = 'empty', updated_at = datetime('now') WHERE slot_id = ? AND ${sameSlot}`
+      ).bind(es.slot_id, ...draft).run().catch(() => {});
     }
   }
 
@@ -437,6 +438,7 @@ export async function runCalendarReminders(env) {
          WHERE slot_id=? AND status='dispatched' AND publish_receipt_json=?`
       ).bind(s.slot_id,receipt).run();
       if (reset.meta?.changes !== 1) continue;
+      s.publish_receipt_json = "{}";
     }
 
     // 100% AUTO: TikTok Drafts (Inbox) for video slots when tiktok_publish_mode is inbox / inbox_draft

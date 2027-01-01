@@ -49,3 +49,14 @@ class PlatformCopyTests(unittest.TestCase):
         self.assertEqual(caption("threads","Example #1 https://x.org/#test #fyp #topic"),"Example #1 https://x.org/#test")
 
 
+    def test_platform_specific_legacy_tags(self):
+        from core.captions import caption, youtube_keywords
+        script = dict(hashtags=["#niche"], tiktok_hashtags=["#niche"])
+        for platform in ("youtube", "instagram", "telegram", "threads", "x"):
+            self.assertEqual(caption(platform, "Text #viralreels", script), "Text")
+        self.assertEqual(caption("tiktok", "Text", script), "Text\n\n#niche")
+        self.assertEqual(youtube_keywords({}, "#shorts #123 #\u043c\u0435\u0436\u0456 #\u041c\u0435\u0436\u0456 #fyp"), ["\u043c\u0435\u0436\u0456"])
+    def test_embedded_legacy_tag_cannot_displace_native_tags(self):
+        from core.publish import _build_ig_caption
+        script = dict(tiktok_seo_caption="A pause #old", instagram_hashtags=["#focus"])
+        self.assertEqual(_build_ig_caption(script), "A pause\n\n#focus")

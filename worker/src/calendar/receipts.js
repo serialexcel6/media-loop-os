@@ -17,10 +17,19 @@ export async function claimCalendarRun(env, { slot_id, job_id, platform, brand, 
       AND c.status IN ('publishing','dispatched') AND c.external_id='' AND c.external_url=''
   `).bind(slot_id,job_id,platform,brand).first();
   if (!row) return {ok:false};
-  const old = JSON.parse(row.publish_receipt_json || "{}");
+  let old, meta;
+  try {
+    old = JSON.parse(row.publish_receipt_json || "{}");
+    meta = JSON.parse(row.metadata || "{}");
+    const script = JSON.parse(row.script || "{}");
+    if (![old, meta, script].every(value => value && typeof value === "object" && !Array.isArray(value))) {
+      return { ok: false };
+    }
+  } catch {
+    return { ok: false };
+  }
   if (old.runner_claimed_at || (row.status === "dispatched" &&
       (old.stage !== "dispatched" || old.confirmed_status))) return {ok:false};
-  const meta = JSON.parse(row.metadata || "{}");
   const existing = meta[keys[platform]] || (platform === "tiktok" && meta.tiktok_photo_inbox_confirmed);
   const blocked = existing || meta.broken_link || meta.media_missing ||
     row.metadata !== expected_meta || row.script !== expected_script;
@@ -62,6 +71,15 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
   if (!["published", "ready", "manual_required", "failed"].includes(cleanStatus)) {
     return { ok: false, error: "invalid_status" };
   }
+  // A delivery acknowledgment can arrive after an Inbox confirmation.
+  // Only a public result may advance a confirmed draft, never a retry or failure.
+  const previous = slotReceipt(targetSlot);
+  if (targetSlot.platform === "tiktok" && targetSlot.status === "dispatched" &&
+      ["inbox", "photo_inbox"].includes(previous.mode) && previous.confirmed_status === "manual_required" &&
+      cleanStatus !== "published") {
+    return { ok: true, ignored: true, status: "dispatched", slot_id: targetSlot.slot_id,
+      external_id: targetSlot.external_id, button_id: await slotButtonId(targetSlot) };
+  }
   const dbStatus = cleanStatus === "published"
     ? "published"
     : (cleanStatus === "failed" || cleanStatus === "manual_required" ? "dispatched" : "ready");
@@ -76,14 +94,16 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
   const write = await env.DB.prepare(
     `UPDATE calendar_slots
      SET status = ?, reminder_sent = ?, external_id = ?, external_url = ?, publish_receipt_json = ?, updated_at = datetime('now')
-     WHERE slot_id = ? AND job_id IS ? AND platform = ? AND status IN ('publishing', 'dispatched')`
+     WHERE slot_id = ? AND job_id IS ? AND platform = ? AND status IN ('publishing', 'dispatched')
+       AND brand_slug=? AND (publish_receipt_json IS ? OR ?='published')`
   ).bind(
     dbStatus,
     dbStatus === "published" || dbStatus === "dispatched" ? 1 : 0,
     String(externalId || targetSlot.external_id || ""),
     String(externalUrl || targetSlot.external_url || ""),
     JSON.stringify(receiptObj),
-    targetSlot.slot_id, targetSlot.job_id ?? null, targetSlot.platform
+    targetSlot.slot_id, targetSlot.job_id ?? null, targetSlot.platform,
+    targetSlot.brand_slug, targetSlot.publish_receipt_json, cleanStatus
   ).run();
   if (!write.meta?.changes) {
     const current = await env.DB.prepare(

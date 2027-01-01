@@ -1,8 +1,8 @@
 import { caption as nativeCopy } from "../captions.js";
-import { escapeHtml, tgApi } from "../telegram.js";
+import { escapeHtml, recordInterruption, tgApi } from "../telegram.js";
 import { t } from "../i18n.js";
-import { isStaticTier, isCarouselTier, ensureSlotHashtags, resolveAssetForSlot, formatSlotTag, getKyivParts, clampYtTitle } from "./base.js";
-import { slotButtonId } from "./buttons.js";
+import { queueJson, isStaticTier, isCarouselTier, ensureSlotHashtags, resolveAssetForSlot, formatSlotTag, getKyivParts, clampYtTitle } from "./base.js";
+import { actionValues, sameSlot, slotButtonId } from "./buttons.js";
 
 export async function sendManualReminder(env, lang, s, linkedJobMeta, linkedJobScript, autoFailReason) {
   const kp = getKyivParts(new Date(s.scheduled_utc));
@@ -84,10 +84,64 @@ export async function sendManualReminder(env, lang, s, linkedJobMeta, linkedJobS
     }
   }
 
+  const steps = checklist(lang, s, linkedJobMeta, linkedJobScript, assetInfo, effDriveUrl);
+  if (steps && s.format === "carousel") {
+    const ids = s.platform === "tiktok" ? linkedJobMeta.carousel_file_ids_9x16 : linkedJobMeta.carousel_file_ids;
+    const n = ids?.length || linkedJobMeta.slide_count || (s.platform !== "tiktok" && linkedJobMeta.public_urls_4x5?.length);
+    if (Number.isInteger(n) && n > 0) lines.push("", t(lang, "cal_slide_total", { n }));
+  }
+  const revision = await slotButtonId(s);
+  const help = "cal_help:" + revision;
+  const collapsed = steps?.length > 2 && new TextEncoder().encode(help).length <= 64;
+  if (steps?.length && !collapsed) lines.push("", ...steps.map(line => `<i>${escapeHtml(line)}</i>`));
+  if (collapsed) {
+    const disclosure = steps.find(line => line.includes(t(lang, "cal_ai_on")) || line.includes(t(lang, "cal_ai_off")));
+    if (disclosure) lines.push("", escapeHtml(disclosure));
+  }
+
+  // Reserve the exact revision before contacting Telegram. A stale reminder
+  // must never suppress a newer edit, even if the slot and job IDs match.
+  const claim = await env.DB.prepare(`UPDATE calendar_slots SET reminder_sent=1, updated_at=datetime('now')
+    WHERE slot_id=? AND status='ready' AND reminder_sent=0 AND ${sameSlot}`)
+    .bind(s.slot_id, ...actionValues(s)).run();
+  if (!claim.meta?.changes) return;
+  const sendRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: String(env.TELEGRAM_CHAT_ID),
+    text: lines.join("\n"),
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${revision}` },
+          { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${revision}` },
+        ],
+        [
+          ...(collapsed ? [{ text: t(lang, "cal_steps"), callback_data: help }] : []),
+          { text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" },
+        ],
+      ],
+    },
+  }).catch(() => ({ uncertain: true }));
+
+  if (sendRes?.uncertain) {
+    await recordInterruption(env, {
+      brandSlug: s.brand_slug, jobId: s.job_id,
+      reason: "Manual notification unconfirmed. Check Telegram before resending. Slot " + s.slot_id,
+    });
+  } else if (!sendRes?.ok) {
+    await env.DB.prepare(`UPDATE calendar_slots SET reminder_sent=0
+      WHERE slot_id=? AND reminder_sent=1 AND ${sameSlot}`)
+      .bind(s.slot_id, ...actionValues(s)).run();
+  }
+}
+
+function checklist(lang, s, linkedJobMeta, linkedJobScript, assetInfo, effDriveUrl) {
   const isAiVisual = String(linkedJobMeta.tier || "").toLowerCase() !== "t1" && String(linkedJobMeta.tier || "").toLowerCase() !== "t2";
   const aiLabel = isAiVisual ? t(lang, "cal_ai_on") : t(lang, "cal_ai_off");
   const tgPostIsT1 = isStaticTier(linkedJobMeta.tier || s.target_tier);
-  const hasFirstCmt = Boolean(firstCommentFallback || String(s.extra_text || "").trim());
+  const hasFirstCmt = Boolean(nativeCopy("reply", "text", linkedJobScript.first_comment) ||
+    (s.platform !== "youtube" && String(s.extra_text || "").trim()));
   const checklistMap = {
     "youtube/shorts": isStaticTier(linkedJobMeta.tier || s.target_tier)
       ? [
@@ -215,37 +269,21 @@ export async function sendManualReminder(env, lang, s, linkedJobMeta, linkedJobS
       t(lang, "cal_chk_th_ca1"),
     ],
   };
-  const steps = checklistMap[`${s.platform}/${s.format}`];
-  if (steps && s.format === "carousel") {
-    const ids = s.platform === "tiktok" ? linkedJobMeta.carousel_file_ids_9x16 : linkedJobMeta.carousel_file_ids;
-    const n = ids?.length || linkedJobMeta.slide_count || (s.platform !== "tiktok" && linkedJobMeta.public_urls_4x5?.length);
-    if (Number.isInteger(n) && n > 0) steps.unshift(t(lang,"cal_slide_total",{n}));
-  }
-  if (steps && steps.length) {
-    lines.push("", t(lang, "cal_chk_hdr"), ...steps.map((x) => `<i>${escapeHtml(x)}</i>`));
-  }
+  return checklistMap[`${s.platform}/${s.format}`];
+}
 
-  const sendRes = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
-    chat_id: String(env.TELEGRAM_CHAT_ID),
-    text: lines.join("\n"),
+export async function showChecklist(env, lang, chatId, slot) {
+  const job = slot.job_id && await env.DB.prepare(
+    "SELECT video_meta_json,script_json FROM jobs WHERE job_id=? AND brand_slug=?"
+  ).bind(slot.job_id, slot.brand_slug).first();
+  const media = queueJson(job?.video_meta_json);
+  const script = queueJson(job?.script_json);
+  const asset = resolveAssetForSlot(media, slot.platform, slot.format, lang);
+  const steps = checklist(lang, slot, media, script, asset, asset.url || slot.drive_url);
+  if (!steps?.length) return;
+  return tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
     parse_mode: "HTML",
-    disable_web_page_preview: true,
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: t(lang, "cal_btn_done"), callback_data: `cal_done:${await slotButtonId(s)}` },
-          { text: t(lang, "cal_btn_snooze"), callback_data: `cal_snooze:${await slotButtonId(s)}` },
-        ],
-        [
-          { text: t(lang, "cal_toast_cal"), callback_data: "cal_view:today" },
-        ],
-      ],
-    },
+    text: [t(lang, "cal_chk_hdr"), escapeHtml(slot.title || slot.platform), ...steps.map(line => escapeHtml(line))].join("\n"),
   });
-
-  if (sendRes?.ok && sendRes?.result?.message_id) {
-    await env.DB.prepare(
-      `UPDATE calendar_slots SET reminder_sent = 1, updated_at = datetime('now') WHERE slot_id = ? AND status='ready' AND scheduled_utc=? AND job_id=?`
-    ).bind(s.slot_id,s.scheduled_utc,s.job_id).run();
-  }
 }

@@ -5,6 +5,7 @@ import { computeOptimalPublishTimes, computeTierPerformance, applyTierRecommenda
 import { REPACK_SNAPSHOT, planRepack, repackUnpublishedCalendar } from "./repack.js";
 import { slotLocation, templateRevision } from "./buttons.js";
 import { toggleCurrentTemplate, sendCalendarView, sendSlotCard } from "./cards.js";
+import { workFilter } from "./production.js";
 import { readiness } from "./delivery.js";
 
 export async function planActions({ env, chatId, cb, action, arg, lang, token, msgId, brandSlug }) {
@@ -24,6 +25,7 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
         AND c.platform IN ('instagram','threads','tiktok','youtube','telegram')
         AND datetime(c.scheduled_utc) BETWEEN datetime('now','-8 days') AND datetime('now','-1 day')
     `).bind(brandSlug).first().catch(()=>null);
+    if (!coverage) check.lines.push(t(lang, "cal_links_unavailable"));
     if (coverage?.total) {
       const comparable = coverage.total - coverage.inbox;
       check.lines.push("");
@@ -31,6 +33,18 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
       if (coverage.inbox) check.lines.push(t(lang,"cal_inbox_refs",{n:coverage.inbox}));
     }
     const buttons = check.alerts.slice(0,6).map(a=>[{text:a.label,callback_data:"cal_open:"+a.id}]);
+    const work = await env.DB.prepare(`SELECT COUNT(*) AS total,
+      COUNT(*) FILTER (WHERE status='queued' AND (
+        datetime(updated_at) <= datetime('now','-60 minutes') OR
+        CASE WHEN json_valid(video_meta_json) THEN
+          json_extract(video_meta_json,'$._stage1.failed')=1 OR json_extract(video_meta_json,'$.dispatch_uncertain')=1
+        ELSE COALESCE(video_meta_json,'')!='' END
+      )) AS stalled FROM jobs WHERE ${workFilter}`).bind(brandSlug).first().catch(() => null);
+    if (!work) check.lines.push(t(lang, "cal_work_unavailable"));
+    if (work?.total) {
+      check.lines.push("", t(lang, "cal_work_summary", work));
+      buttons.push([{ text: t(lang, "work_title"), callback_data: "cal_work:0" }]);
+    }
     buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
       {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
     buttons.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:week"},{text:t(lang,"cal_plan"),callback_data:"cal_plan:0"}]);

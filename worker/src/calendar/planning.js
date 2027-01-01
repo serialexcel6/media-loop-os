@@ -83,7 +83,7 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
   } else {
     const ytTitleRaw = String(script.youtube_title || title).trim();
     mBody = clampYtTitle(ytTitleRaw, 100, true);
-    mExtra = nativeCopy("youtube","description",script.youtube_description || script.tiktok_seo_caption,script);
+    mExtra = nativeCopy("youtube","description",script.youtube_description || nativeCopy("plain","text",script.tiktok_seo_caption),script);
   }
   const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url.trim();
   if (!driveUrl) return { ok:false, reason:"cal_missing" };
