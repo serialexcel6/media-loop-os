@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 from core.http_retry import urlopen_with_retry
 from core.i18n import t
+from core.captions import caption as native_copy, youtube_keywords
 
 from core.gdrive import (
     download_file,
@@ -179,13 +180,21 @@ def _publish_instagram_via_worker(
 def _build_ig_caption(script: dict) -> str:
     hook = str(script.get("hook") or script.get("title") or "").strip()
     body = str(script.get("tiktok_seo_caption") or script.get("youtube_description") or script.get("caption") or "").strip()
-    tags_raw = script.get("tiktok_hashtags") or script.get("hashtags") or []
-    tags = " ".join(str(t).strip() if str(t).strip().startswith("#") else f"#{str(t).strip()}" for t in tags_raw[:5] if str(t).strip())
-    parts = [p for p in (hook, body) if p]
-    base = "\n\n".join(parts)
-    if tags and "#" not in base:
-        base = f"{base}\n\n{tags}" if base else tags
-    return base[:2150]
+    base = script.get("instagram_caption") or "\n\n".join(dict.fromkeys(p for p in (hook, body) if p))
+    return native_copy("instagram", base, script)[:2150]
+
+
+def _slot_copy(script, platform, claim):
+    updated = dict(script)
+    body = str(claim.get("body") or "").strip()
+    if body:
+        field = {"instagram":"instagram_caption", "tiktok":"tiktok_seo_caption",
+                 "telegram":"telegram_caption", "youtube":"youtube_title"}.get(platform)
+        if field:
+            updated[field] = body
+    if platform == "youtube" and claim.get("extra"):
+        updated["youtube_description"] = claim["extra"]
+    return updated
 
 
 def _ensure_telegram_size_limit(video_path: Path, max_mb: float = 48.0) -> Path:
@@ -296,6 +305,8 @@ def main() -> int:
             print("[publish] Slot already claimed or no longer eligible. No upload.", flush=True)
             return 0
 
+        script = _slot_copy(script, only, claim)
+
     out_dir = Path("build_publish").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -346,7 +357,7 @@ def main() -> int:
         url_9x16 = str(video_meta.get("drive_url_9x16") or video_meta.get("drive_url") or "").strip()
         url_4x5 = str(video_meta.get("drive_url_4x5") or "").strip()
         pub_url_4x5 = str(video_meta.get("public_url_4x5") or "").strip()
-        tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+        tg_caption = native_copy("telegram", script.get("telegram_caption") or script.get("caption"))
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
@@ -418,7 +429,7 @@ def main() -> int:
         url_4x5 = str(video_meta.get("drive_url_4x5") or carousel_drive_url)
         cover_4x5_url = str(video_meta.get("cover_4x5_url") or "")
         pub_urls_4x5 = [str(u) for u in (video_meta.get("public_urls_4x5") or []) if str(u).startswith("http")]
-        tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+        tg_caption = native_copy("telegram", script.get("telegram_caption") or script.get("caption"))
 
         if only in ("all", "telegram"):
             if only == "all" and tg_mode != "auto":
@@ -483,7 +494,7 @@ def main() -> int:
                     pub_urls_4x5, slot_caption, mirror = staged
             if 2 <= len(pub_urls_4x5) <= 10:
                 try:
-                    ig_cap = slot_caption or _build_ig_caption(script)
+                    ig_cap = native_copy("instagram", slot_caption, script) or _build_ig_caption(script)
                     attempted.add("ig")
                     ig_res = _publish_instagram_via_worker(
                         brand_slug_pub,
@@ -501,7 +512,7 @@ def main() -> int:
                             try:
                                 shared = _worker_request("POST", "/api/threads/publish", {
                                     "brand_slug": brand_slug_pub, "image_urls": pub_urls_4x5,
-                                    "text": ig_cap[:500]})
+                                    "text": native_copy("threads", ig_cap)[:500]})
                                 if not shared.get("ok") or not shared.get("post_id"):
                                     raise RuntimeError("Missing Threads ID")
                                 external_ids["threads_post_id"] = str(shared["post_id"])
@@ -570,7 +581,7 @@ def main() -> int:
                 manual_notes.append(t("pub_tg_manual"))
             elif tg_channel and master_mp4:
                 try:
-                    tg_caption = (script.get("telegram_caption") or script.get("caption") or "").strip()
+                    tg_caption = native_copy("telegram", script.get("telegram_caption") or script.get("caption"))
                     tg_video = _ensure_telegram_size_limit(master_mp4)
                     attempted.add("tg")
                     pub_resp = publish_video_to_channel(tg_token, tg_channel, tg_video, tg_caption)
@@ -600,9 +611,10 @@ def main() -> int:
                     manual_notes.append(t("pub_yt_dup_blocked", title=live_yt[:60]))
                 else:
                     try:
-                        yt_title = script.get("youtube_title") or script.get("title") or "Video"
+                        yt_title = native_copy("title", script.get("youtube_title")) or native_copy("title", script.get("title")) or "Video"
                         yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
-                        yt_tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
+                        yt_desc = native_copy("youtube", yt_desc, script)
+                        yt_tags = youtube_keywords(script, yt_desc)
                         is_ai_video = tier in ("t3", "t4", "t5")
                         eff_privacy = "unlisted" if yt_privacy in ("manual", "off") else yt_privacy
                         attempted.add("yt")
@@ -683,9 +695,7 @@ def main() -> int:
                                     ("tt", t("pub_tt_inbox_fail", st=tt_st, pid=tt_info.get("publish_id", "")))
                                 )
                             # Send copy-ready caption + hashtags for 1-tap paste in TikTok
-                            seo = str(script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
-                            tags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or []).strip()
-                            copy_text = "\n\n".join(x for x in (seo, tags) if x)
+                            copy_text = native_copy("tiktok", script.get("tiktok_seo_caption") or script.get("caption"), script)
                             if tt_uploaded and copy_text and tg_token and tg_chat:
                                 caption_notice = t("pub_tt_caption_hdr", text=html.escape(copy_text))
                         except Exception as exc:
