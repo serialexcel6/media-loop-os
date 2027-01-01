@@ -243,9 +243,13 @@ Return ONLY valid JSON with this exact schema:
       "visual_prompt": "Detailed cinematic English image prompt tailored freshly to THIS beat (prefer atmospheric wide/medium shots, human silhouettes from behind or in shadow/side-profile, dramatic architecture, light beams, rain on glass, mirrors, or symbolic objects; STRICTLY NO isolated close-ups of hands/palms/fingers/necks, NO uncanny frontal AI face close-ups, NO clocks, watches, numbers, screens, or text)"
     }}
   ],
-  "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; NO hashtag spam)",
+  "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences: hook + key insight + subtle discussion question; no hashtags)",
   "tiktok_seo_caption": "In {brand.language}, write 1-2 short conversational sentences about a concrete everyday moment. Use one relevant search phrase naturally. No lecture, clinical labels, video references or summary of what the reader will learn.",
-  "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "tiktok_hashtags": ["2-5 distinct niche hashtags in {brand.language} as separate strings, most specific first, anchored in the situation and search intent"],
+  "instagram_caption": "Write an original caption in {brand.language}. Start with an everyday situation or a question people search for, then one concrete takeaway from this story. Two short paragraphs. No summary, platform names, format labels or inline hashtags.",
+  "instagram_hashtags": ["2-4 distinct topic hashtags in {brand.language} as separate strings. Match the exact problem, behaviour and practical response. No engagement bait, platform or format tags."],
+  "youtube_keywords": ["2-4 natural phrases a viewer would type in {brand.language}, each a separate string without #, closely matching the title and spoken content"],
+  "youtube_hashtags": ["1-3 precise subject hashtags in {brand.language} as separate strings. Avoid platform, format, viral and generic reach tags."],
   "music_mood": "dark | calm | tension",
 {sfx_schema}  "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Algieba | Kore | Gacrux | Despina",
@@ -258,7 +262,7 @@ Return ONLY valid JSON with this exact schema:
     "volume_pct": "10%"
   }},
   "youtube_title": "Punchy, scroll-stopping YouTube Shorts title in {brand.language} without #Shorts and WITHOUT vertical pipe '|' (max 70 chars; open first 3-4 words with a concrete number, verbatim everyday phrase, or sharp personal-stakes contrast — NEVER academic jargon)",
-  "youtube_description": "2-3 sentence searchable YouTube Shorts description in {brand.language} with 3-5 hashtags",
+  "youtube_description": "Answer the search question behind the title in the first sentence in {brand.language}. Give a specific example from the script next. No hashtags, keywords list or unsupported claims.",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English checking Brand Passport rules and the 8 Loop Interruption triggers",
   "loop_interruption_reason": ""
@@ -272,7 +276,7 @@ STRICT RULES:
 4. `carousel_slides` MUST have EXACTLY 3 crisp body slides (making the 5-slide golden standard: Cover + 3 body + Final) with punchy everyday headlines, **bold gold** phrases, and 3 visually DIFFERENT `visual_prompt` scenes (zero cloned silhouettes!).
 5. Beat 1 must deliver the hook immediately (no greetings, no "in this video").
 6. STRICT CITATION HONESTY & YOUTUBE SHORTS 1-SECOND HOOK GATE: NEVER invent statistics or attach famous names (e.g., Kahneman & Tversky) to topics they did not study (Kahneman/Tversky studied decision/judgment biases, NOT romantic relationship dynamics; use Gottman/attachment science for relationships or describe the behavioral mechanism honestly without forced name-dropping). NEVER open `title`, `youtube_title`, or `hook` with dry textbook/abstract nouns or pipe-separated subtitles (`|`). Open the first 3-4 words with a concrete number ("3 phrases...", "5 signs..."), a raw verbatim everyday trigger ("When someone tells you..."), or an immediate personal-stakes contrast so cold YouTube Shorts scrollers do not swipe away in second 1. Keep consistent direct 2nd-person singular address across ALL fields.
-7. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in {brand.language}.
+7. `tiktok_hashtags` must contain only relevant topic tags, up to five, no platform names, format labels or reach bait in {brand.language}.
 8. `tiktok_music.track` MUST be a real, existing track (never invent fake song names).
 9. Proofread every `title`, `hook`, `narration`, `key_points`, `carousel_slides`, and `on_screen_text` carefully for exact literary standard spelling, grammar, and idiomatic vocabulary in `{brand.language}` (zero typos, zero Russianisms/calques, zero surzhyk).
 10. If the topic violates compliance.md or triggers any of the 8 Loop Interruptions, set `qa_passed` to false and explain in `loop_interruption_reason`.
@@ -356,9 +360,13 @@ Return ONLY valid JSON with this exact schema:
       "narration": "Rhythmic, deeply engaging spoken line in {brand.language} (use punctuation for deliberate cinematic pauses; zero filler, zero clichés)"
     }}
   ],
-  "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences + subtle discussion question; NO hashtag spam)",
+  "telegram_caption": "Clean native Telegram channel post in {brand.language} (2-3 crisp sentences + subtle discussion question; no hashtags)",
   "tiktok_seo_caption": "In {brand.language}, write 1-2 short conversational sentences about a concrete everyday moment. Use one relevant search phrase naturally. No lecture, clinical labels, video references or summary of what the reader will learn.",
-  "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "tiktok_hashtags": ["2-5 distinct niche hashtags in {brand.language} as separate strings, most specific first, anchored in the situation and search intent"],
+  "instagram_caption": "Write an original caption in {brand.language}. Start with an everyday situation or a question people search for, then one concrete takeaway from this story. Two short paragraphs. No summary, platform names, format labels or inline hashtags.",
+  "instagram_hashtags": ["2-4 distinct topic hashtags in {brand.language} as separate strings. Match the exact problem, behaviour and practical response. No engagement bait, platform or format tags."],
+  "youtube_keywords": ["2-4 natural phrases a viewer would type in {brand.language}, each a separate string without #, closely matching the title and spoken content"],
+  "youtube_hashtags": ["1-3 precise subject hashtags in {brand.language} as separate strings. Avoid platform, format, viral and generic reach tags."],
   "music_mood": "dark | calm | tension",
 {sfx_schema}  "voice_cast": {{
     "voice_name": "Algenib | Orus | Enceladus | Algieba | Kore | Gacrux | Despina",
@@ -371,7 +379,7 @@ Return ONLY valid JSON with this exact schema:
     "volume_pct": "10%"
   }},
   "youtube_title": "Punchy YouTube Shorts title in {brand.language} without #Shorts and WITHOUT '|' (max 70 chars; concrete everyday hook in first 3-4 words, zero academic jargon)",
-  "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
+  "youtube_description": "Answer the search question behind the title in the first sentence in {brand.language}. Give a specific example from the script next. No hashtags, keywords list or unsupported claims.",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English"
 }}
@@ -385,7 +393,7 @@ STRICT STORYTELLING RULES (0:45 TO 1:30 FLAGSHIP):
    - Act 5 — Resolution (Beats 11–13): ONE concrete, memorable mental tool or verbatim phrase + a lingering final line worth rewatching and saving.
 2. Every single beat must advance the story (ZERO filler, ZERO repetition, ZERO generic motivational platitudes, ZERO Russianisms/calques).
 3. Proofread `{brand.language}` for flawless literary rhythm and natural spoken cadence.
-4. `tiktok_hashtags` MUST contain EXACTLY 5 thematic hashtags in `{brand.language}`.
+4. `tiktok_hashtags` must contain only relevant topic tags, up to five, no platform names, format labels or reach bait in `{brand.language}`.
 5. Never invent fake statistics, fake studies, or fake track names.
 {ukrainian_purity_prompt_block(brand.language, rules=getattr(brand, "language_rules", None))}"""
 
@@ -594,11 +602,15 @@ Return ONLY valid JSON with this exact schema:
   "first_comment": "Short polarizing pinned question in {brand.language} using direct 2nd-person singular address (1-2 sentences)",
   "telegram_caption": "Clean native Telegram post in {brand.language} using direct 2nd-person singular address (2-3 crisp sentences + question, no hashtags)",
   "tiktok_seo_caption": "In {brand.language}, write 1-2 short conversational sentences about a concrete everyday moment. Use one relevant search phrase naturally. No lecture, clinical labels, video references or summary of what the reader will learn.",
-  "tiktok_hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "tiktok_hashtags": ["2-5 distinct niche hashtags in {brand.language} as separate strings, most specific first, anchored in the situation and search intent"],
+  "instagram_caption": "Write an original caption in {brand.language}. Start with an everyday situation or a question people search for, then one concrete takeaway from this story. Two short paragraphs. No summary, platform names, format labels or inline hashtags.",
+  "instagram_hashtags": ["2-4 distinct topic hashtags in {brand.language} as separate strings. Match the exact problem, behaviour and practical response. No engagement bait, platform or format tags."],
+  "youtube_keywords": ["2-4 natural phrases a viewer would type in {brand.language}, each a separate string without #, closely matching the title and spoken content"],
+  "youtube_hashtags": ["1-3 precise subject hashtags in {brand.language} as separate strings. Avoid platform, format, viral and generic reach tags."],
   "music_mood": "tension | dark | calm",
 {sfx_schema}  "tiktok_music": {{"track": "Exact Artist - Track Title", "mood": "short mood in {brand.language}", "volume_pct": "8%"}},
   "youtube_title": "Punchy YouTube Shorts title in {brand.language} without #Shorts and WITHOUT '|' (max 70 chars; concrete everyday hook in first 3-4 words, zero academic jargon)",
-  "youtube_description": "2-3 sentence searchable description in {brand.language} with 3-5 hashtags",
+  "youtube_description": "Answer the search question behind the title in the first sentence in {brand.language}. Give a specific example from the script next. No hashtags, keywords list or unsupported claims.",
   "qa_passed": true,
   "qa_notes": "Brief verification note in English"
 }}
@@ -974,7 +986,8 @@ def generate_script(
                             print(f"[brain] UK purity proofread warning (keeping original): {p_exc}", flush=True)
 
                 # Normalize backward-compatible fields
-                hashtags = [str(h).strip() for h in script.get("tiktok_hashtags", []) if str(h).strip()][:5]
+                raw = script.get("tiktok_hashtags") or []
+                hashtags = raw if isinstance(raw, list) else str(raw).split()
                 script["tiktok_hashtags"] = hashtags
                 script["hashtags"] = hashtags
                 script["caption"] = script.get("telegram_caption") or script.get("tiktok_seo_caption") or ""
