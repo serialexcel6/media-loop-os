@@ -1,3 +1,4 @@
+import { probeRoute } from "./calendar/remoteChecks.js";
 import { registerJob, saveProduction } from "./production.js";
 import { recentSpike, statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
@@ -110,7 +111,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.9.6";
+const OS_VERSION = "6.9.7";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -927,23 +928,22 @@ function isAuthorizedInternal(request, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-
+    if (request.method === "POST" && url.pathname === "/api/calendar/probe") {
+      if (!env.WORKER_API_SECRET || !isAuthorizedInternal(request, env)) return new Response(null, { status: 403 });
+      return probeRoute(env, request);
+    }
     if (request.method === "GET" && url.pathname === "/health") {
       const health = { ok: true, service: "media-loop-os-hub", stage: OS_VERSION };
-      if (url.searchParams.get("check") === "schema") {
-        // Compile the view against the deployed schema without reading post data.
-        try {
+      if (url.searchParams.get("check") === "schema") try {
           await env.DB.prepare(
             "SELECT analytics_id, slot_id, format, source, target_tier FROM analytics_slot_links LIMIT 0"
           ).all();
           health.schema = true;
-        } catch {
-          return Response.json({ ...health, ok: false, schema: false }, { status: 503 });
-        }
+      } catch {
+        return Response.json({ ...health, ok: false, schema: false }, { status: 503 });
       }
       return Response.json(health);
     }
-
     if (request.method === "POST" && url.pathname === "/api/tiktok/screen") {
       if (!isAuthorizedInternal(request, env)) return new Response(null,{status:403});
       return statsResult(env, await request.json().catch(()=>null));

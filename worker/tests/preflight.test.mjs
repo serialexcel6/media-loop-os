@@ -38,9 +38,15 @@ test("concurrent early checks group issues once and preserve the actual slot and
   assert.deepEqual(buttons.sort(), ["cal_open:a","cal_open:b",...fetch.mock.calls.map(() => "cal_check:0")].sort());
   env.sql.exec(`UPDATE jobs SET video_meta_json='{"tier":"t2","public_urls_4x5":["https://a.test","https://b.test"]}';
     UPDATE calendar_slots SET status='skipped' WHERE slot_id='b'`);
+  // Repaired slides now reach the independent account check.
+  env.THREADS_ACCESS_TOKEN = "mock";
+  fetch.mock.mockImplementation(async url => String(url).startsWith("https://graph.threads.net/")
+    ? Response.json({ id:"owner" }) : Response.json({ ok:true }));
   const count = fetch.mock.calls.length;
   await run();
-  assert.equal(fetch.mock.calls.length, count);
+  const extra = fetch.mock.calls.slice(count);
+  assert.equal(extra.length, 1);
+  assert.match(extra[0].arguments[0], /^https:\/\/graph\.threads\.net\//);
 });
 
 test("only definite Telegram rejection releases the notice", async t => {

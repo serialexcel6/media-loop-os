@@ -1,3 +1,4 @@
+import { remoteChecks } from "./remoteChecks.js";
 import { getTelegramChannelConfig } from "../analytics.js";
 import { tgApi } from "../telegram.js";
 import { t } from "../i18n.js";
@@ -133,14 +134,29 @@ export async function checkUpcoming(env, brand, lang, now, modes) {
   const time = minutes => new Date(now + minutes * 60000).toISOString();
   const rows = await env.DB.prepare(`SELECT c.*, j.status AS job_state, j.video_meta_json AS metadata, j.script_json
     FROM calendar_slots c LEFT JOIN jobs j ON c.job_id=j.job_id AND c.brand_slug=j.brand_slug
-    WHERE c.brand_slug=? AND c.status='ready' AND c.reminder_sent=0
+    WHERE c.brand_slug=? AND c.reminder_sent=0 AND (c.status='ready' OR
+      (c.status='empty' AND c.job_id='' AND ((?=1 AND c.platform='threads' AND c.format='text') OR
+      (?=1 AND c.platform='telegram' AND c.format='post'))))
       AND c.scheduled_utc>? AND c.scheduled_utc<=? ORDER BY c.scheduled_utc LIMIT 50`)
-    .bind(brand, time(15), time(60)).all();
+    .bind(brand, Number(Boolean(modes.thAuto)), Number(Boolean(modes.tgAuto)), time(15), time(60)).all();
+  const issues = new Map();
+  const candidates = [];
+  for (const row of rows.results) {
+    const issue = await inspectSlot(env, row, now, modes);
+    if (issue) issues.set(row.slot_id, issue);
+    else candidates.push(row);
+  }
+  try {
+    const remote = await remoteChecks(env, brand, candidates, modes, now);
+    for (const [id, issue] of remote) issues.set(id, issue);
+  } catch {
+    console.warn("[calendar] remote checks incomplete");
+  }
   const claims = [];
   const lines = [t(lang,"cal_preflight")];
   const buttons = [];
   for (const row of rows.results) {
-    const reason = await inspectSlot(env, row, now, modes);
+    const reason = issues.get(row.slot_id);
     if (!reason) continue;
     const claim = await claimNotice(env, row, reason);
     if (!claim) continue;
