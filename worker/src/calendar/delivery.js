@@ -20,15 +20,8 @@ import {
 } from "./base.js";
 import { templateRevision } from "./buttons.js";
 
-// A gateway error or disconnect can occur after GitHub has started the run.
-// Keep the existing claim for the authenticated callback or the 45-minute review.
-export function completePublicSlides(meta) {
-  const urls = meta.public_urls_4x5;
-  return Array.isArray(urls) && urls.length >= 2 && urls.length <= 10 &&
-    urls.every(u => typeof u === "string" && /^https:\/\/[^\s]+$/.test(u)) &&
-    new Set(urls).size === urls.length && (meta.slide_count == null || meta.slide_count === urls.length) &&
-    (!meta.carousel_file_ids?.length || meta.carousel_file_ids.length === urls.length);
-}
+import { completePublicSlides, inspectSlot, readModes } from "./preflight.js";
+export { completePublicSlides };
 
 // Reserve before dispatch. A timeout could mean GitHub already started the runner.
 export async function stageInstagram(env, s, from) {
@@ -187,35 +180,18 @@ export async function flagLateDeliveries(env, lang) {
 export async function readiness(env,brand,lang) {
   const now=Date.now();
   const rows=await env.DB.prepare(
-    `SELECT c.*, j.job_state, j.video_meta_json AS metadata, ${AUTO_TEXT_SQL} AS auto_text
-     FROM calendar_slots c LEFT JOIN (SELECT job_id,brand_slug,status AS job_state,video_meta_json FROM jobs) j ON c.job_id=j.job_id AND c.brand_slug=j.brand_slug
+    `SELECT c.*, j.job_state, j.video_meta_json AS metadata, j.script_json, ${AUTO_TEXT_SQL} AS auto_text
+     FROM calendar_slots c LEFT JOIN (SELECT job_id,brand_slug,status AS job_state,video_meta_json,script_json FROM jobs) j ON c.job_id=j.job_id AND c.brand_slug=j.brand_slug
      WHERE c.brand_slug=? AND c.status NOT IN ('published','skipped')
        AND (c.scheduled_utc BETWEEN ? AND ? OR (c.status IN ('ready','dispatched','publishing') AND c.scheduled_utc BETWEEN ? AND ?))
      ORDER BY c.scheduled_utc LIMIT 200`
   ).bind(brand,new Date(now).toISOString(),new Date(now+7*86400000).toISOString(),new Date(now-2*86400000).toISOString(),new Date(now).toISOString()).all();
+  const modes = await readModes(env);
   const by=new Map(), alerts=[];
   for (const row of rows.results) {
     const date=new Date(row.scheduled_utc), future=date.getTime()>=now;
     const name=PLATFORMS[row.platform]?.short || row.platform;
-    let issue="";
-    let m={};
-    try {m=JSON.parse(row.metadata || "{}") || {};} catch {issue="cal_missing";}
-    if (row.status === "publishing") {
-      if (now - Date.parse(row.scheduled_utc) >= 30 * 60000) issue = "cal_st_check";
-    } else if (row.status==="dispatched") issue=deliveryLabel(slotReceipt(row));
-    else if (row.external_id || row.external_url) issue="cal_st_match";
-    else if (issue || typeof m !== "object" || Array.isArray(m)) issue="cal_missing";
-    else if(!future) issue="cal_overdue";
-    else if (row.job_id && (!row.job_state || ["deleted","archived"].includes(row.job_state))) issue="cal_missing_job";
-    else if (m.media_missing || m.broken_link) issue="cal_missing";
-    else if (row.status==="ready") {
-      if (row.format==="carousel") {
-        if (row.platform==="instagram" && !(igSlidesEligible(env,m) && env.GH_DISPATCH_TOKEN) && !completePublicSlides(m)) issue="cal_bad_slides";
-        if (row.platform==="tiktok" && !m.tiktok_photo_inbox_confirmed && !photoEligible(env,m)) issue="cal_mode_manual";
-      } else if (row.platform==="tiktok" && row.format==="photo" && !m.file_id_9x16) issue="cal_legacy";
-      else if (["video","reels","shorts","long","photo","image"].includes(row.format) &&
-        !(row.drive_url || m.drive_url || m.drive_file_id || m.drive_url_9x16 || m.file_id_9x16 || m.public_url_4x5)) issue="cal_missing";
-    }
+    const issue = await inspectSlot(env, row, now, modes);
     if (future) {
       const bucket=by.get(name)||{total:0,ready:0,auto:0,gaps:0};
       bucket.total++;

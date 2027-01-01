@@ -1,3 +1,4 @@
+import { threadsPayload } from "./preflight.js";
 import { igSlidesEligible } from "../tiktok_photos.js";
 import { escapeHtml, sendText, tgApi } from "../telegram.js";
 import { getTelegramChannelConfig } from "../analytics.js";
@@ -129,20 +130,10 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
       }
       if (s.platform === "threads") {
         await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_pub_th") });
-        let thJobMeta = {};
-        if (s.job_id) {
-          try {
-            const jRow = await env.DB.prepare(`SELECT video_meta_json FROM jobs WHERE job_id = ?`).bind(s.job_id).first();
-            if (jRow?.video_meta_json) thJobMeta = JSON.parse(jRow.video_meta_json);
-          } catch {}
-        }
-        const thPubPayload = { text: s.body_text };
-        if (Array.isArray(thJobMeta.public_urls_4x5) && thJobMeta.public_urls_4x5.length >= 2) {
-          thPubPayload.imageUrls = thJobMeta.public_urls_4x5;
-        } else if ((s.format === "image" || isStaticTier(thJobMeta.tier || s.target_tier)) && thJobMeta.public_url_4x5) {
-          thPubPayload.imageUrl = String(thJobMeta.public_url_4x5);
-        }
-        const res = await publishThreadsPost(env, s.brand_slug || brandSlug, thPubPayload);
+        const thPubPayload = threadsPayload(s, material);
+        const res = thPubPayload
+          ? await publishThreadsPost(env, s.brand_slug || brandSlug, thPubPayload)
+          : { ok: false, error: t(lang, s.format === "carousel" ? "cal_bad_slides" : "cal_image_url") };
       if(res?.uncertain){await holdUnknown(env,s);await sendText(token,chatId,t(lang,"cal_st_check"));return true;}
         if (res?.ok) {
           const thExtId = String(res?.post_id || "");

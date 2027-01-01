@@ -1,3 +1,4 @@
+import { checkUpcoming, readModes, threadsPayload } from "./preflight.js";
 import { photoEligible, igSlidesEligible } from "../tiktok_photos.js";
 import { PUBLISH_WORKFLOW, dispatchWorkflow, sendText, tgApi, recordInterruption } from "../telegram.js";
 import { getActiveBrand } from "../brands.js";
@@ -23,20 +24,8 @@ export async function runCalendarReminders(env) {
   await resumeRejected(env,activeBrand,nowMs).catch(()=>console.warn("[calendar] deferred dispatch check failed"));
   await reviewDue(env,activeBrand,lang,nowMs);
 
-  const tgModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tg_publish_mode'`).first().catch(() => null);
-  const tgAuto = String(tgModeRow?.value || "").trim().toLowerCase() === "auto";
-  const thModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'threads_publish_mode'`).first().catch(() => null);
-  const thAuto = String(thModeRow?.value || "").trim().toLowerCase() === "auto";
-  const xModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'x_publish_mode'`).first().catch(() => null);
-  const xAuto = String(xModeRow?.value || "").trim().toLowerCase() === "auto";
-  const igModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ig_publish_mode'`).first().catch(() => null);
-  const igAuto = String(igModeRow?.value || "").trim().toLowerCase() === "auto";
-  const ttModeRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'tiktok_publish_mode'`).first().catch(() => null);
-  const ttMode = String(ttModeRow?.value || "manual").trim().toLowerCase();
-  const ttAuto = ttMode === "inbox" || ttMode === "inbox_draft";
-  const ytPrivRow = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'youtube_privacy'`).first().catch(() => null);
-  const ytPriv = String(ytPrivRow?.value || "manual").trim().toLowerCase();
-  const ytAuto = ytPriv === "public" || ytPriv === "unlisted" || ytPriv === "private";
+  const modes = await readModes(env);
+  const { tgAuto, thAuto, igAuto, ttMode, ttAuto, ytPriv, ytAuto } = modes;
 
   // Auto-generate fresh, trend-grounded posts for upcoming empty Threads/Telegram/X slots (15 min before publish)
   const autoFillFrom = new Date(nowMs - 10 * 60_000).toISOString();
@@ -364,13 +353,10 @@ export async function runCalendarReminders(env) {
         `UPDATE calendar_slots SET status = 'publishing', updated_at = datetime('now') WHERE slot_id = ? AND status = 'ready' AND ${sameSlot}`
       ).bind(s.slot_id, ...actionValues(s)).run();
       if (!(claim?.meta?.changes > 0)) continue;
-      const thPayload = { text: s.body_text };
-      if (Array.isArray(linkedJobMeta.public_urls_4x5) && linkedJobMeta.public_urls_4x5.length >= 2) {
-        thPayload.imageUrls = linkedJobMeta.public_urls_4x5;
-      } else if ((s.format === "image" || isStaticTier(linkedJobMeta.tier || s.target_tier)) && linkedJobMeta.public_url_4x5) {
-        thPayload.imageUrl = String(linkedJobMeta.public_url_4x5);
-      }
-      const thRes = await publishThreadsPost(env, s.brand_slug, thPayload);
+      const thPayload = threadsPayload(s, linkedJobMeta);
+      const thRes = thPayload
+        ? await publishThreadsPost(env, s.brand_slug, thPayload)
+        : { ok: false, error: t(lang, s.format === "carousel" ? "cal_bad_slides" : "cal_image_url") };
       if(thRes?.uncertain){await holdUnknown(env,s);continue;}
       if (thRes?.ok) {
         const thExtId = String(thRes?.post_id || "");
@@ -531,4 +517,5 @@ export async function runCalendarReminders(env) {
       await holdUnknown(env,s).catch(()=>console.warn("[calendar] awaiting late receipt check"));
     }
   }
+  await checkUpcoming(env, activeBrand, lang, Date.now(), modes);
 }
