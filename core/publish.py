@@ -224,15 +224,14 @@ def _ensure_telegram_size_limit(video_path: Path, max_mb: float = 48.0) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Publish approved MediaLoop OS job.")
     parser.add_argument("--job-id", required=True, help="Approved job ID from D1")
-    parser.add_argument(
-        "--only",
-        default="all",
-        choices=("all", "telegram", "youtube", "tiktok", "instagram"),
-        help="Target platform(s) to publish or retry",
-    )
+    parser.add_argument("--only", default="all",
+                        choices=("all", "telegram", "youtube", "tiktok", "instagram", "preflight"))
     parser.add_argument("--slot-id", default="", help="Optional calendar slot_id to finalize")
     args = parser.parse_args()
 
+    if args.only == "preflight":
+        from core.media_probe import run_probe
+        return run_probe(args.job_id, _worker_request) if not args.slot_id else 2
     job_id = args.job_id.strip()
     only = args.only.strip() or "all"
     slot_id = str(args.slot_id or "").strip()

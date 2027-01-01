@@ -1261,7 +1261,7 @@ class ProductionIntegrity(unittest.TestCase):
 
 
 from core.test_production import CheckpointTests, PlatformCopyTests
-
+from core.test_media_probe import MediaProbeTests
 
 if __name__ == "__main__":
     unittest.main()
