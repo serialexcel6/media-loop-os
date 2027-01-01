@@ -77,7 +77,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.9.5"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.9.6"'));
   assert.ok(calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -102,7 +102,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(pitchSrc.includes("t4_auto_render"));
   assert.ok(calSrc.includes("resolveAssetForSlot"));
   assert.ok(calSrc.includes("resolveTemplateTier"));
-  assert.ok(calSrc.includes("thPayload.imageUrls"));
+  assert.ok(calSrc.includes("threadsPayload(s, linkedJobMeta)"));
   assert.ok(pitchSrc.includes("p_btn_ai_review"));
 });
 // === v6.5.0 REAL BEHAVIORAL SCENARIO TESTS (audit regressions) ===
@@ -185,6 +185,9 @@ function createMockDb(initial = {}) {
           return null;
         },
         async all() {
+          if (/FROM settings WHERE key IN/i.test(q)) {
+            return { results: Array.from(state.settings, ([key, value]) => ({ key, value })) };
+          }
           if (/FROM calendar_slots\s+WHERE status = 'ready' AND reminder_sent = 0/i.test(q)) {
             return { results: Array.from(state.slots.values()).filter((s) => s.status === "ready" && !s.reminder_sent) };
           }
@@ -923,3 +926,4 @@ function calendarSource() {
 
 import "./production.test.mjs";
 import "./delivery.test.mjs";
+import "./preflight.test.mjs";
