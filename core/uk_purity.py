@@ -138,7 +138,7 @@ def audit_script_ukrainian(
         "hook",
         "t1_closing",
         "telegram_caption",
-        "tiktok_seo_caption",
+        "instagram_caption", "tiktok_seo_caption",
         "caption",
         "youtube_title",
         "youtube_description",
