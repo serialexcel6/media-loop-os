@@ -8,6 +8,7 @@ import time
 import urllib.request
 import urllib.error
 
+from core.captions import caption as native_copy
 from core.tiktok_publish import _worker_get_tiktok_token, _tiktok_json_post, TIKTOK_STATUS_URL
 
 PHOTO_INIT = "https://open.tiktokapis.com/v2/post/publish/content/init/"
@@ -133,14 +134,12 @@ def deliver(worker, download, drive_token, brand, job, slot, ids, script, *, ins
                 return "FAILED",""
             return "STAGED", (urls, claim.get("caption") or "", claim.get("mirror") is True)
         caption = claim.get("caption") or script.get("tiktok_seo_caption") or script.get("caption") or ""
-        if "#" not in caption:
-            tags = script.get("tiktok_hashtags") or script.get("hashtags") or []
-            caption = (caption+"\n\n"+" ".join("#"+tag.lstrip("#") for tag in tags[:5])).strip()
+        caption = native_copy("tiktok", caption, script)
         if stage("seal", lease=claim["lease"]).get("sealed") is not True:
             return "FAILED",""
     except Exception:
         return "FAILED",""
     try:
-        return submit(token,urls,claim.get("title") or script.get("title"),caption)
+        return submit(token,urls,native_copy("title", claim.get("title") or script.get("title")),caption)
     except Exception:
         return "UNKNOWN",""
