@@ -1,10 +1,4 @@
-import {
-  RENDER_WORKFLOW,
-  dispatchWorkflow,
-  sendText,
-  tgApi,
-  recordInterruption,
-} from "../telegram.js";
+import { sendText, tgApi } from "../telegram.js";
 import { fmtNum, t } from "../i18n.js";
 import {
   PLATFORMS,
@@ -17,7 +11,8 @@ import {
 } from "./base.js";
 import { templateRevision } from "./buttons.js";
 import { weeklyPlan } from "./planning.js";
-import { workFilter, workFields, workRef } from "./production.js";
+import { dispatchReserved, validProposal } from "../productionLaunch.js";
+import { workLabel, workFilter, workFields, workRef } from "./production.js";
 
 // A production unit can supply at most one window on each compatible platform.
 const productionTiers=new Set(["t1","t1_1","t2","t2_1","t3","t4","t5"]);
@@ -40,7 +35,7 @@ export async function productionQueue(env,brand,now=new Date()){
   }
   if(!units.length) return units;
   const jobs=await env.DB.prepare(
-    `SELECT job_id,topic,voice,status,script_json,video_meta_json,updated_at FROM jobs WHERE brand_slug=?
+    `SELECT ${workFields},voice,script_json FROM jobs WHERE brand_slug=?
      AND status IN ('idea','signal_pitch','pending_pitch','queued','pending_approval','waiting_flow_assets')
      ORDER BY CASE WHEN status IN ('queued','pending_approval','waiting_flow_assets') THEN 0 ELSE 1 END,updated_at DESC,job_id LIMIT 200`
   ).bind(brand).all();
@@ -61,9 +56,11 @@ export async function productionQueue(env,brand,now=new Date()){
       if(u) u.active=job;
       continue;
     }
+    if (!validProposal(job)) continue;
     const key=topicKey(job.topic);
     if(!key||used.has(key)||meta.media_missing||meta.broken_link) continue;
     const tier=productionTier(String(script.production_tier||script.recommended_tier||"").toLowerCase());
+    delete job.age; // Elapsed minutes must not invalidate an idea button.
     ideas.push({job,key,tier,locked:!!script.production_tier,words:new Set(key.split(" ").filter(x=>x.length>=5))});
   }
   for(const unit of units){
@@ -124,7 +121,7 @@ export async function queueScreen(env,chatId,msgId,brand,lang,action,arg){
       lines.push("",pos+" · "+formatKyivLabel(u.slots[0].scheduled_utc));
       const job=u.active||u.idea;
       lines.push(job?(u.active?"⏳ ":"💡 ")+trimShort(job.topic,100):t(lang,"prod_need"));
-      if(u.active && queueJson(job.video_meta_json).dispatch_uncertain) lines.push(t(lang,"prod_check"));
+      if (u.active) lines.push(workLabel(lang, job));
       if(!u.active) kb.push([{text:(u.idea?"💡 ":"🔍 ")+pos,callback_data:u.idea?"cal_review:"+u.key:"discover_signals:2|"+u.tier.split("_")[0]}]);
     }
     const nav=[];
@@ -145,25 +142,21 @@ export async function startProduction(env,chatId,brand,lang,key){
   if(isStaticTier(tier)||isCarouselTier(tier)) meta.visual_style=tier.endsWith("_1")?"photo":"pure";
   const claimed=await env.DB.prepare(
     `UPDATE jobs SET status='queued',video_meta_json=?,updated_at=datetime('now')
-     WHERE job_id=? AND brand_slug=? AND status=? AND topic=? AND script_json IS ? AND video_meta_json IS ?
+     WHERE job_id=? AND brand_slug=? AND status=? AND topic=? AND updated_at IS ? AND voice IS ? AND script_json IS ? AND video_meta_json IS ?
      AND NOT EXISTS (SELECT 1 FROM jobs WHERE brand_slug=? AND topic=? AND status IN ('queued','pending_approval','waiting_flow_assets','published','scheduled','vaulted'))
      AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE NOT EXISTS (
        SELECT 1 FROM calendar_slots WHERE slot_id=json_extract(w.value,'$.slot_id') AND brand_slug=?
        AND body_text='' AND title='' AND drive_url='' AND extra_text=''
        AND scheduled_utc=json_extract(w.value,'$.scheduled_utc') AND scheduled_utc>? AND status='empty' AND job_id=''
        AND target_tier=json_extract(w.value,'$.target_tier') AND platform=json_extract(w.value,'$.platform') AND format=json_extract(w.value,'$.format')))`
-  ).bind(JSON.stringify(meta),j.job_id,brand,j.status,j.topic,j.script_json,j.video_meta_json,brand,j.topic,JSON.stringify(unit.slots),brand,new Date().toISOString()).run();
+  ).bind(JSON.stringify(meta),j.job_id,brand,j.status,j.topic,j.updated_at,j.voice,j.script_json,j.video_meta_json,brand,j.topic,JSON.stringify(unit.slots),brand,new Date().toISOString()).run();
   if(!claimed.meta?.changes) return note("cal_changed_pick");
   const mode=tier==="t4"?"t4_kit":tier==="t5"?"t5_kit":"render";
-  const result=await dispatchWorkflow(env,RENDER_WORKFLOW,{brand,topic:j.topic,voice:j.voice||"Algenib",job_id:j.job_id,mode,tier:tier.split("_")[0]}).catch(()=>({uncertain:true}));
-  if(result.ok) return sendText(env.TELEGRAM_BOT_TOKEN,chatId,t(lang,"prod_started")+" · "+prettyTier(tier)+" · "+trimShort(j.topic,100));
-  if(result.uncertain||result.status>=500||result.status===408){
-    await env.DB.prepare("UPDATE jobs SET video_meta_json=json_set(video_meta_json,'$.dispatch_uncertain',1) WHERE job_id=? AND brand_slug=? AND status='queued' AND video_meta_json=?")
-      .bind(j.job_id,brand,JSON.stringify(meta)).run();
-    await recordInterruption(env,{brandSlug:brand,jobId:j.job_id,reason:"Production dispatch status unknown. Check GitHub before retry."});
-    return note("prod_check");
+  const result = await dispatchReserved(env, j, meta, {
+    brand, topic: j.topic, voice: j.voice || "Algenib", job_id: j.job_id, mode, tier: tier.split("_")[0],
+  });
+  if (result.ok) {
+    return sendText(env.TELEGRAM_BOT_TOKEN, chatId, t(lang, "prod_started") + " · " + prettyTier(tier) + " · " + trimShort(j.topic, 100));
   }
-  await env.DB.prepare("UPDATE jobs SET status=?,video_meta_json=?,updated_at=? WHERE job_id=? AND brand_slug=? AND status='queued' AND video_meta_json=?")
-    .bind(j.status,j.video_meta_json,j.updated_at,j.job_id,brand,JSON.stringify(meta)).run();
-  return note("p_toast_launch_err");
+  return note(result.uncertain ? "prod_check" : "p_toast_launch_err");
 }

@@ -90,3 +90,88 @@ test("Calendar modules have bounded size and acyclic local imports", () => {
   }
   for (const name of fs.readdirSync(dir).filter(file => file.endsWith(".js"))) visit(name);
 });
+
+import { handlePitchAndRenderCallback } from "../src/pitch.js";
+import { workLabel } from "../src/calendar/production.js";
+import { registerJob } from "../src/production.js";
+
+function proposal(t) {
+  const { env, read, post } = fixture(t);
+  env.GH_DISPATCH_TOKEN = "mock";
+  env.sql.exec("UPDATE jobs SET status='pending_pitch', telegram_message_id=23 WHERE job_id='probe'");
+  const launch = (action = "tier_t3", message_id = 23) =>
+    handlePitchAndRenderCallback(env, {}, 1, { id: "tap", message: { message_id } }, action, "probe");
+  const calls = () => fetch.mock.calls.filter(call => String(call.arguments[0]).includes("github.com"));
+  return { env, read, post, launch, calls };
+}
+
+test("competing tier taps launch once and late pitches cannot reset a reservation", async t => {
+  const { env, read, launch, calls } = proposal(t);
+  await Promise.all([launch("tier_t1_1"), launch("tier_t3")]);
+  assert.equal(calls().length, 1);
+  assert.equal(read().status, "queued");
+  const tier = JSON.parse(calls()[0].arguments[1].body).inputs.tier;
+  assert.equal(JSON.parse(read().video_meta_json).tier, tier === "t1" ? "t1_1" : "t3");
+  const late = await registerJob(env.DB, { job_id: "probe", status: "pending_pitch" }, "default", {});
+  assert.equal(late.meta.changes, 0);
+  await launch("repitch");
+  assert.equal(calls().length, 1);
+});
+
+test("stale messages, corrupt JSON and foreign brands cannot start production", async t => {
+  const { env, launch, calls, read } = proposal(t);
+  await launch("tier_t2", 24);
+  env.sql.exec("UPDATE jobs SET video_meta_json='{'");
+  await launch();
+  assert.equal(read().video_meta_json, "{");
+  env.sql.exec("UPDATE jobs SET video_meta_json='{}', brand_slug='other'");
+  await launch();
+  assert.equal(calls().length, 0);
+});
+
+test("launch restores declined proposals but holds timeouts without a second dispatch", async t => {
+  const { env, launch, calls, read } = proposal(t);
+  const before = read();
+  delete env.GH_DISPATCH_TOKEN;
+  await launch();
+  assert.deepEqual(read(), before);
+  env.GH_DISPATCH_TOKEN = "mock";
+  fetch.mock.mockImplementation(async url => {
+    if (String(url).includes("github.com")) throw Error("timeout");
+    return Response.json({ ok: true });
+  });
+  await launch();
+  await launch();
+  assert.equal(calls().length, 1);
+  assert.equal(JSON.parse(read().video_meta_json).dispatch_uncertain, 1);
+});
+
+test("empty Flow restores the kit action and only the current assembly may release it", async t => {
+  const { env, launch, post, read, calls } = proposal(t);
+  env.sql.exec(`UPDATE jobs SET status='waiting_flow_assets',video_meta_json='{"tier":"t4"}'`);
+  await launch("t5_assemble");
+  await launch("t4_assemble");
+  assert.equal(calls().length, 1);
+  assert.equal(await post({ mode: "t4_assemble", tier: "t4" }), 200);
+  assert.equal(workLabel("en", read()), "Starting production");
+  assert.equal(await post({ step: "flow_empty", run: "b".repeat(32) }), 409);
+  assert.equal(await post({ step: "flow_empty" }), 200);
+  assert.equal(read().status, "waiting_flow_assets");
+  await launch("t4_assemble");
+  assert.equal(calls().length, 2);
+});
+
+import { handleVaultCallback } from "../src/vault.js";
+
+test("saved idea opens on a fresh card and stale controls cannot cancel production", async t => {
+  const { env, launch, read, calls } = proposal(t);
+  const tap = action => handleVaultCallback(env, 1, { id: "tap", message: { message_id: 23 } }, action, "probe");
+  await tap("save_idea");
+  assert.equal(read().status, "idea");
+  await launch("tier_t2_1", 45);
+  await tap("idea_del");
+  await tap("save_idea");
+  await launch("skip");
+  assert.equal(calls().length, 1);
+  assert.equal(read().status, "queued");
+});

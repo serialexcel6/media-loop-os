@@ -969,41 +969,33 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     return true;
   }
 
-  if (action === "save_idea") {
-    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-    if (!existingJob) {
-      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "v_toast_idea_miss") });
-      return true;
+  if (action === "save_idea" || action === "idea_del") {
+    const saving = action === "save_idea";
+    const brand = await getActiveBrand(env);
+    const changed = await env.DB.prepare(saving
+      ? `UPDATE jobs SET status='idea', updated_at=datetime('now')
+         WHERE job_id=? AND brand_slug=? AND status IN ('signal_pitch','pending_pitch')
+         AND (COALESCE(telegram_message_id,0)=0 OR telegram_message_id=?)`
+      : `UPDATE jobs SET status='skipped', updated_at=datetime('now')
+         WHERE job_id=? AND brand_slug=? AND status='idea'`)
+      .bind(jobId, brand, ...(saving ? [msgId] : [])).run();
+    const toast = saving ? "v_toast_idea_saved" : "v_toast_idea_del";
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id, text: t(lang, changed.meta?.changes ? toast : "cal_changed_pick"),
+    });
+    if (!changed.meta?.changes) return true;
+    await tgApi(token, "editMessageReplyMarkup", {
+      chat_id: chatId, message_id: msgId, reply_markup: { inline_keyboard: [] },
+    });
+    if (saving) {
+      await tgApi(token, "sendMessage", {
+        chat_id: chatId,
+        text: t(lang, "v_idea_saved_msg", { jobId }),
+        reply_markup: {
+          inline_keyboard: [[{ text: t(lang, "v_btn_open_ideas"), callback_data: "open_ideas:list" }]],
+        },
+      });
     }
-    await env.DB.prepare(`UPDATE jobs SET status = 'idea', updated_at = datetime('now') WHERE job_id = ?`)
-      .bind(jobId)
-      .run();
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "v_toast_idea_saved") });
-    await tgApi(token, "editMessageReplyMarkup", {
-      chat_id: chatId,
-      message_id: cb.message.message_id,
-      reply_markup: { inline_keyboard: [] },
-    });
-    await tgApi(token, "sendMessage", {
-      chat_id: chatId,
-      text: t(lang, "v_idea_saved_msg", { jobId }),
-      reply_markup: {
-        inline_keyboard: [[{ text: t(lang, "v_btn_open_ideas"), callback_data: "open_ideas:list" }]],
-      },
-    });
-    return true;
-  }
-
-  if (action === "idea_del") {
-    await env.DB.prepare(`UPDATE jobs SET status = 'skipped', updated_at = datetime('now') WHERE job_id = ?`)
-      .bind(jobId)
-      .run();
-    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "v_toast_idea_del") });
-    await tgApi(token, "editMessageReplyMarkup", {
-      chat_id: chatId,
-      message_id: cb.message.message_id,
-      reply_markup: { inline_keyboard: [] },
-    });
     return true;
   }
 

@@ -1,3 +1,4 @@
+import { currentProposal, launchProposal } from "./productionLaunch.js";
 import { caption as nativeCopy } from "./captions.js";
 /**
  * MediaLoop OS — Brand-Agnostic Fast Worker Pitch, T1–T5 Selector, Audio/Repair & Publish Callbacks
@@ -276,7 +277,10 @@ export async function runFastWorkerPitch(env, chatId, jobId, brand, topic, voice
          status = 'pending_pitch',
          telegram_message_id = excluded.telegram_message_id,
          script_json = excluded.script_json,
-         updated_at = datetime('now')`
+         updated_at = datetime('now')
+       WHERE jobs.brand_slug = excluded.brand_slug
+         AND (jobs.status IN ('pending_pitch','signal_pitch','idea')
+           OR (jobs.status='queued' AND COALESCE(jobs.video_meta_json,'') IN ('','{}')))`
     )
       .bind(jobId, brand, topic, voice, msgId, JSON.stringify(pitch))
       .run();
@@ -352,7 +356,11 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
 
   if (action === "repitch") {
     const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-    const brand = existingJob?.brand_slug || activeBrand;
+    if (!currentProposal(existingJob, activeBrand, cb.message?.message_id)) {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "cal_changed_pick") });
+      return true;
+    }
+    const brand = activeBrand;
     const topic = existingJob?.topic || "fresh topic";
     const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
 
@@ -686,50 +694,8 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     remix_music: { mode: "remix_music", tier: "t3", toast: t(uiLang, "p_rm_toast"), msg: t(uiLang, "p_rm_msg", { jobId }), clearButtons: false },
   };
 
-  if (action in tierActions) {
-    const cfg = tierActions[action];
-    const existingJob = await env.DB.prepare(`SELECT * FROM jobs WHERE job_id = ?`).bind(jobId).first();
-    if(action.startsWith("tier_") && (!existingJob || existingJob.brand_slug!==activeBrand || ["queued","waiting_flow_assets","pending_approval","scheduled","vaulted","published","archived","deleted"].includes(existingJob.status))){
-      await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id,text:t(uiLang,"cal_changed_pick")});
-      return true;
-    }
-    const brand = existingJob?.brand_slug || activeBrand;
-    const topic = existingJob?.topic || "render";
-    const voice = existingJob?.voice || env.DEFAULT_VOICE || "Algenib";
-
-    if ((action === "remix_music" || cfg.visualStyle || cfg.logicalTier) && existingJob) {
-      let meta = {};
-      try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
-      if (action === "remix_music") meta.keep_same_track = false;
-      if (cfg.visualStyle) meta.visual_style = cfg.visualStyle;
-      if (cfg.logicalTier) meta.tier = cfg.logicalTier;
-      await env.DB.prepare(`UPDATE jobs SET video_meta_json = ?, updated_at = ? WHERE job_id = ?`)
-        .bind(JSON.stringify(meta), nowIso(), jobId).run();
-    }
-
-    const dispatch = await dispatchWorkflow(env, RENDER_WORKFLOW, {
-      brand,
-      topic,
-      voice,
-      job_id: jobId,
-      mode: cfg.mode,
-      tier: cfg.tier,
-    });
-    await tgApi(token, "answerCallbackQuery", {
-      callback_query_id: cb.id,
-      text: dispatch.ok ? cfg.toast : t(uiLang, "p_toast_launch_err"),
-    });
-    if (dispatch.ok && cfg.clearButtons) {
-      await tgApi(token, "editMessageReplyMarkup", {
-        chat_id: chatId,
-        message_id: cb.message.message_id,
-        reply_markup: { inline_keyboard: [] },
-      });
-    }
-    await tgApi(token, "sendMessage", {
-      chat_id: chatId,
-      text: dispatch.ok ? cfg.msg : t(uiLang, "p_launch_fail", { err: dispatch.error }),
-    });
+  if (Object.hasOwn(tierActions, action)) {
+    await launchProposal(env, chatId, cb, action, jobId, activeBrand, uiLang, tierActions[action]);
     return true;
   }
 
@@ -785,7 +751,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
       return true;
     }
     const curSt = String(existing.status || "").trim().toLowerCase();
-    const blockedApproveStatuses = new Set(["deleted", "archived", "published", "publishing", "skipped"]);
+    const blockedApproveStatuses = new Set(["queued", "deleted", "archived", "published", "publishing", "skipped"]);
     if (blockedApproveStatuses.has(curSt)) {
       await tgApi(token, "answerCallbackQuery", {
         callback_query_id: cb.id,
@@ -810,7 +776,7 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
     if (hasDriveMaster) {
       const prevStatus = String(existing.status || "pending_approval");
       const claim = await env.DB.prepare(
-        `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status NOT IN ('publishing', 'published', 'deleted', 'archived', 'skipped')`
+        `UPDATE jobs SET status = 'publishing', updated_at = datetime('now') WHERE job_id = ? AND status NOT IN ('queued', 'publishing', 'published', 'deleted', 'archived', 'skipped')`
       ).bind(jobId).run();
       if (!(claim?.meta?.changes > 0)) {
         await tgApi(token, "answerCallbackQuery", {
@@ -923,9 +889,14 @@ export async function handlePitchAndRenderCallback(env, ctx, chatId, cb, action,
 
   if (action === "skip") {
     if (existing) {
-      await env.DB.prepare(`UPDATE jobs SET status = 'skipped', updated_at = datetime('now') WHERE job_id = ?`)
-        .bind(jobId)
-        .run();
+      const changed = await env.DB.prepare(`UPDATE jobs SET status='skipped', updated_at=datetime('now')
+        WHERE job_id=? AND brand_slug=? AND status=? AND status IN ('pending_pitch','signal_pitch','pending_approval','waiting_flow_assets')
+        AND (COALESCE(telegram_message_id,0)=0 OR telegram_message_id=?)`)
+        .bind(jobId, activeBrand, existing.status, cb.message?.message_id || null).run();
+      if (!changed.meta?.changes) {
+        await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(uiLang, "cal_changed_pick") });
+        return true;
+      }
     } else {
       await env.DB.prepare(
         `INSERT OR IGNORE INTO jobs (job_id, brand_slug, topic, voice, status) VALUES (?, ?, ?, ?, 'skipped')`

@@ -1,4 +1,4 @@
-import { saveProduction } from "./production.js";
+import { registerJob, saveProduction } from "./production.js";
 import { recentSpike, statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
@@ -110,7 +110,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.9.3";
+const OS_VERSION = "6.9.4";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -1274,27 +1274,8 @@ export default {
       if (!String(body?.job_id || "").trim()) {
         return Response.json({ ok: false, error: "Missing required job_id" }, { status: 400 });
       }
-      await env.DB.prepare(
-        `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-         ON CONFLICT(job_id) DO UPDATE SET
-           status = excluded.status,
-           telegram_message_id = excluded.telegram_message_id,
-           script_json = excluded.script_json,
-           video_meta_json = excluded.video_meta_json,
-           updated_at = datetime('now')`
-      )
-        .bind(
-          body.job_id,
-          body.brand_slug || (await getActiveBrand(env)),
-          body.topic || "",
-          body.voice || "Algenib",
-          body.status || "pending_approval",
-          body.telegram_message_id || null,
-          JSON.stringify(body.script || {}),
-          JSON.stringify(stripPreviewThumbB64(body.video_meta) || {})
-        )
-        .run();
+      const registration = await registerJob(env.DB, body, body.brand_slug || await getActiveBrand(env), stripPreviewThumbB64(body.video_meta));
+      if (!registration.meta?.changes) return Response.json({ ok: false }, { status: 409 });
       return Response.json({ ok: true, job_id: body.job_id });
     }
 

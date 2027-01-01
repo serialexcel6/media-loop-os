@@ -12,7 +12,7 @@ export const workFields = `job_id,topic,status,telegram_message_id,updated_at,vi
   CASE WHEN json_valid(video_meta_json) THEN json_extract(video_meta_json,'$.dispatch_uncertain') END AS uncertain,
   CAST((strftime('%s','now')-strftime('%s',updated_at))/60 AS INTEGER) AS age`;
 
-function workLabel(lang, job) {
+export function workLabel(lang, job) {
   const metadata = productionMetadata(job.video_meta_json);
   if (!metadata) return t(lang, "work_invalid");
   if (job.status === "pending_approval") return t(lang, "work_review");
@@ -21,6 +21,7 @@ function workLabel(lang, job) {
   if (checkpoint && (checkpoint.failed || job.age >= 60)) {
     return t(lang, "work_" + (checkpoint.ticket ? "dispatch" : checkpoint.step));
   }
+  if (checkpoint && !checkpoint.ticket) return t(lang, "work_live_" + checkpoint.step);
   if (job.uncertain) return t(lang, "prod_check");
   return t(lang, job.age >= 60 ? "work_slow" : "work_queued");
 }
@@ -132,6 +133,7 @@ export async function workScreen(env, chatId, msgId, brand, lang, arg) {
   const nav = [];
   if (page) nav.push({ text: "‹", callback_data: "cal_work:" + (page - 1) });
   if ((page + 1) * 5 < n) nav.push({ text: "›", callback_data: "cal_work:" + (page + 1) });
+  if (n) nav.push({ text: t(lang, "work_refresh"), callback_data: "cal_work:" + page });
   if (nav.length) buttons.push(nav);
   buttons.push([{ text: t(lang, "prod_title"), callback_data: "cal_queue:0" }]);
   return tgApi(env.TELEGRAM_BOT_TOKEN, msgId ? "editMessageText" : "sendMessage", {

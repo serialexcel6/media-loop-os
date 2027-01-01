@@ -1219,6 +1219,15 @@ class ProductionIntegrity(unittest.TestCase):
         self.p._ensure_full_script.assert_not_called()
         self.p.get_google_access_token.assert_not_called()
 
+    def test_drive_failure_marks_owned_job_before_generation(self):
+        job = dict(brand_slug="default", status="queued", production_protocol=1)
+        self.p._worker_request.side_effect = [job, {"ok": True}, {"ok": True}]
+        self.p.get_google_access_token.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "Drive token"):
+            self.invoke("render")
+        self.assertEqual([call.args[2]["step"] for call in self.p._worker_request.call_args_list[1:]], ["start", "failed"])
+        self.p._ensure_full_script.assert_not_called()
+
     def resume(self, **fields):
         from unittest.mock import patch
         import json
@@ -1251,19 +1260,7 @@ class ProductionIntegrity(unittest.TestCase):
         self.assertEqual(self.p._worker_request.call_args.args[2]["step"],"failed")
 
 
-class PlatformCopyTests(unittest.TestCase):
-    def test_old_caption_and_slot_override(self):
-        from core.publish import _slot_copy, _build_ig_caption
-        from core.captions import caption, youtube_keywords
-        script = dict(instagram_caption="New", instagram_hashtags=["#focus", "#Focus", "#shorts"],
-                      tiktok_hashtags=["#different", "#fyp"], youtube_keywords=["one idea","One Idea","#shorts"])
-        self.assertEqual(_build_ig_caption(script), "New\n\n#focus")
-        changed = _slot_copy(script, "instagram", dict(body="Edited #Reels #Shorts #pause"))
-        self.assertEqual(_build_ig_caption(changed),"Edited #pause")
-        self.assertEqual(script["instagram_caption"],"New")
-        self.assertEqual(caption("tiktok","Why? #Shorts",script),"Why?\n\n#different")
-        self.assertEqual(youtube_keywords(script,""),["one idea"])
-        self.assertEqual(caption("threads","Example #1 https://x.org/#test #fyp #topic"),"Example #1 https://x.org/#test")
+from core.test_production import CheckpointTests, PlatformCopyTests
 
 
 if __name__ == "__main__":
