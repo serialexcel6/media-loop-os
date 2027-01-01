@@ -782,6 +782,7 @@ export default {
   prod_hint: "Start creates an asset or a T4/T5 kit. Schedule publication separately.",
   prod_start: "Start",
   prod_started: "✅ Production request accepted",
+  work_invalid: "⚠️ Invalid job data. Resume blocked. Check GitHub Actions.",
   work_title: "📋 All active tasks",
   work_empty: "No active tasks.",
   work_review: "👀 Awaiting your review",

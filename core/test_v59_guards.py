@@ -1198,6 +1198,27 @@ class ProductionIntegrity(unittest.TestCase):
                 self.invoke("render","t1")
         self.p.send_photo_for_approval.assert_not_called()
 
+    def test_pitch_with_job_id_uses_proposal_registration(self):
+        from unittest.mock import patch
+        self.p._ensure_full_script.return_value = ({"title": "Example"}, "Example", None, 0)
+        with patch.object(self.p, "send_pitch_for_approval", return_value={"result": {"message_id": 11}}), \
+             patch.object(self.p, "_register_job_in_worker") as register:
+            self.assertEqual(self.invoke("pitch"), 0)
+            self.assertEqual(register.call_args.args[-1], "pending_pitch")
+        self.p._worker_request.assert_not_called()
+        self.p.get_google_access_token.assert_not_called()
+
+    def test_corrupt_metadata_stops_before_drive_and_generation(self):
+        for mode in ("full", "render", "t4_kit", "t5_kit", "t4_assemble", "t5_assemble"):
+            for raw in ("{", "null", "[]", '"bad"', '{"_stage1":[]}'):
+                with self.subTest(mode=mode, raw=raw):
+                    self.p._worker_request.return_value = dict(
+                        brand_slug="default", status="queued", production_protocol=1, video_meta_json=raw)
+                    with self.assertRaisesRegex(RuntimeError, "Invalid production metadata"):
+                        self.invoke(mode)
+        self.p._ensure_full_script.assert_not_called()
+        self.p.get_google_access_token.assert_not_called()
+
     def resume(self, **fields):
         from unittest.mock import patch
         import json

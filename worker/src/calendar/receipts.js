@@ -1,0 +1,133 @@
+import { ensureCalendarTables } from "./tables.js";
+import { slotReceipt } from "./base.js";
+import { actionValues, sameSlot, slotButtonId } from "./buttons.js";
+import { resolveLateDelivery } from "./delivery.js";
+
+// GitHub concurrency serializes runs but a queued replay must not send again.
+// Move a fast runner out of publishing so the later dispatch ACK cannot erase its claim.
+export async function claimCalendarRun(env, { slot_id, job_id, platform, brand, expected_meta, expected_script } = {}) {
+  const keys = {youtube:"youtube_video_id",instagram:"instagram_media_id",
+    tiktok:"tiktok_publish_id",telegram:"telegram_message_id"};
+  if (!slot_id || !job_id || !brand || !Object.hasOwn(keys,platform)) return {ok:false};
+  const row = await env.DB.prepare(`
+    SELECT c.*, j.video_meta_json AS metadata, j.script_json AS script FROM calendar_slots c
+    JOIN jobs j ON j.job_id=c.job_id AND j.brand_slug=c.brand_slug
+    WHERE c.slot_id=? AND c.job_id=? AND c.platform=? AND c.brand_slug=?
+      AND j.status NOT IN ('deleted','archived','rejected')
+      AND c.status IN ('publishing','dispatched') AND c.external_id='' AND c.external_url=''
+  `).bind(slot_id,job_id,platform,brand).first();
+  if (!row) return {ok:false};
+  const old = JSON.parse(row.publish_receipt_json || "{}");
+  if (old.runner_claimed_at || (row.status === "dispatched" &&
+      (old.stage !== "dispatched" || old.confirmed_status))) return {ok:false};
+  const meta = JSON.parse(row.metadata || "{}");
+  const existing = meta[keys[platform]] || (platform === "tiktok" && meta.tiktok_photo_inbox_confirmed);
+  const blocked = existing || meta.broken_link || meta.media_missing ||
+    row.metadata !== expected_meta || row.script !== expected_script;
+  const now = new Date().toISOString();
+  const receipt = blocked ? {mode:existing ? "possible_duplicate" : "retry_changed",confirmed_status:"manual_required"} : {
+    ...(row.status === "dispatched" ? old : {platform,stage:"dispatched",dispatched_at:now}),
+    runner_claimed_at:now
+  };
+  const result = await env.DB.prepare(`
+    UPDATE calendar_slots SET status='dispatched', reminder_sent=?, publish_receipt_json=?,updated_at=datetime('now')
+    WHERE slot_id=? AND ${sameSlot} AND external_url=''
+      AND EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND video_meta_json IS ? AND script_json IS ?
+        AND status NOT IN ('deleted','archived','rejected'))
+  `).bind(blocked ? 0 : 1,JSON.stringify(receipt),slot_id,...actionValues(row),job_id,brand,row.metadata,row.script).run();
+  if (blocked || result.meta?.changes !== 1) return {ok:false};
+  return {ok:true,format:row.format,body:row.body_text,extra:row.extra_text};
+}
+
+export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "", platform = "", status = "", externalId = "", externalUrl = "", receipt = null, error = "" } = {}) {
+  await ensureCalendarTables(env);
+  let targetSlot = null;
+  if (slotId) {
+    targetSlot = await env.DB.prepare(`SELECT * FROM calendar_slots WHERE slot_id = ?`).bind(String(slotId)).first();
+  } else if (jobId && platform) {
+    targetSlot = await env.DB.prepare(
+      `SELECT * FROM calendar_slots WHERE job_id = ? AND platform = ? AND status IN ('dispatched', 'publishing')
+         AND (SELECT COUNT(*) FROM calendar_slots WHERE job_id = ?1 AND platform = ?2
+              AND status IN ('dispatched', 'publishing')) = 1`
+    ).bind(String(jobId), String(platform).toLowerCase()).first();
+  }
+  if (!targetSlot) {
+    return { ok: false, error: "slot_not_found" };
+  }
+  if ((jobId && targetSlot.job_id !== String(jobId)) ||
+      (platform && targetSlot.platform !== String(platform).toLowerCase())) {
+    return { ok: false, error: "slot_mismatch" };
+  }
+  const cleanStatus = String(status || "").trim().toLowerCase();
+  if (!["published", "ready", "manual_required", "failed"].includes(cleanStatus)) {
+    return { ok: false, error: "invalid_status" };
+  }
+  const dbStatus = cleanStatus === "published"
+    ? "published"
+    : (cleanStatus === "failed" || cleanStatus === "manual_required" ? "dispatched" : "ready");
+  const receiptObj = {
+    ...(receipt && typeof receipt === "object" ? receipt : {}),
+    confirmed_status: cleanStatus,
+    external_id: String(externalId || ""),
+    external_url: String(externalUrl || ""),
+    error: String(error || ""),
+    recorded_at: new Date().toISOString(),
+  };
+  const write = await env.DB.prepare(
+    `UPDATE calendar_slots
+     SET status = ?, reminder_sent = ?, external_id = ?, external_url = ?, publish_receipt_json = ?, updated_at = datetime('now')
+     WHERE slot_id = ? AND job_id IS ? AND platform = ? AND status IN ('publishing', 'dispatched')`
+  ).bind(
+    dbStatus,
+    dbStatus === "published" || dbStatus === "dispatched" ? 1 : 0,
+    String(externalId || targetSlot.external_id || ""),
+    String(externalUrl || targetSlot.external_url || ""),
+    JSON.stringify(receiptObj),
+    targetSlot.slot_id, targetSlot.job_id ?? null, targetSlot.platform
+  ).run();
+  if (!write.meta?.changes) {
+    const current = await env.DB.prepare(
+      `SELECT status, external_id, job_id, platform FROM calendar_slots WHERE slot_id = ?`
+    ).bind(targetSlot.slot_id).first();
+    if (current?.status !== "published" || current.job_id !== targetSlot.job_id || current.platform !== targetSlot.platform) {
+      return { ok: false, error: "inactive_slot" };
+    }
+    if (cleanStatus === "published" && externalId && current.external_id && current.external_id !== String(externalId)) {
+      return { ok: false, error: "receipt_conflict" };
+    }
+    return { ok: true, slot_id: targetSlot.slot_id, status: current.status, external_id: current.external_id, ignored: true };
+  }
+  if (slotReceipt(targetSlot).review_at) {
+    await resolveLateDelivery(env, targetSlot.brand_slug, targetSlot.slot_id);
+  }
+  if (dbStatus === "published" && targetSlot.job_id) {
+    await maybeArchiveJobIfComplete(env, targetSlot.job_id).catch(() => {});
+  }
+  const button_id = dbStatus === "dispatched" ? await slotButtonId({...targetSlot,
+    status:dbStatus,external_id:String(externalId || targetSlot.external_id || ""),
+    publish_receipt_json:JSON.stringify(receiptObj)}) : undefined;
+  return { ok: true, slot_id: targetSlot.slot_id, status: dbStatus, external_id: String(externalId || ""), button_id };
+}
+
+export async function maybeArchiveJobIfComplete(env, jobId) {
+  const jid = String(jobId || "").trim();
+  if (!jid) return false;
+  try {
+    const counts = await env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS pub_cnt,
+         SUM(CASE WHEN status IN ('ready', 'draft', 'publishing', 'dispatched') THEN 1 ELSE 0 END) AS pend_cnt
+       FROM calendar_slots WHERE job_id = ?`
+    ).bind(jid).first();
+    const pubCnt = Number(counts?.pub_cnt || 0);
+    const pendCnt = Number(counts?.pend_cnt || 0);
+    if (pubCnt > 0 && pendCnt === 0) {
+      const upd = await env.DB.prepare(
+        `UPDATE jobs SET status = 'published', updated_at = datetime('now')
+         WHERE job_id = ? AND status IN ('vaulted', 'scheduled')`
+      ).bind(jid).run();
+      return Boolean(upd?.meta?.changes > 0);
+    }
+  } catch {}
+  return false;
+}

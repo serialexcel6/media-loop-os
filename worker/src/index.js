@@ -1,3 +1,4 @@
+import { saveProduction } from "./production.js";
 import { recentSpike, statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
@@ -109,7 +110,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.9.2";
+const OS_VERSION = "6.9.3";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -928,7 +929,19 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "media-loop-os-hub", stage: OS_VERSION });
+      const health = { ok: true, service: "media-loop-os-hub", stage: OS_VERSION };
+      if (url.searchParams.get("check") === "schema") {
+        // Compile the view against the deployed schema without reading post data.
+        try {
+          await env.DB.prepare(
+            "SELECT analytics_id, slot_id, format, source, target_tier FROM analytics_slot_links LIMIT 0"
+          ).all();
+          health.schema = true;
+        } catch {
+          return Response.json({ ...health, ok: false, schema: false }, { status: 503 });
+        }
+      }
+      return Response.json(health);
     }
 
     if (request.method === "POST" && url.pathname === "/api/tiktok/screen") {
@@ -1288,44 +1301,8 @@ export default {
     const production = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/production$/);
     if (production && request.method === "POST") {
       if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", {status:403});
-      const b = await request.json().catch(()=>null);
-      const conflict = () => Response.json({ok:false},{status:409});
-      if (!b?.brand || !/^[a-f0-9]{32}$/.test(b.run||"")) return conflict();
-      const j = await env.DB.prepare("SELECT * FROM jobs WHERE job_id=? AND brand_slug=?")
-        .bind(production[1],b.brand).first();
-      if (!j || !["queued","pending_pitch","signal_pitch","waiting_flow_assets","idea"].includes(j.status)) return conflict();
-      const m = JSON.parse(j.video_meta_json || "{}") || {};
-      let cp = m._stage1, status = "queued", script = j.script_json, meta = m, mid = j.telegram_message_id;
-      if (b.step === "start") {
-        if (!["render","full","t4_kit","t5_kit","t4_assemble","t5_assemble"].includes(b.mode) ||
-            !/^(t[12](_1)?|t[345])$/.test(b.tier) || b.updated !== j.updated_at ||
-            b.expected_meta !== j.video_meta_json || b.expected_script !== j.script_json) return conflict();
-        if (cp && (!cp.ticket || cp.ticket !== b.ticket || cp.mode!==b.mode || cp.tier!==b.tier)) return conflict();
-        if (!cp && b.ticket) return conflict();
-        cp = m._stage1 = {...cp,run:b.run,mode:b.mode,tier:b.tier,step:cp?.media?"preview":cp?.audio?"render":cp?.script?"script":"start",failed:false,ticket:null};
-        m.tier=b.tier;
-        delete m.dispatch_uncertain;
-      } else {
-        if (j.status!=="queued" || !cp || cp.run!==b.run || cp.ticket || cp.failed) return conflict();
-        if (b.step==="finish") {
-          if (!Number.isSafeInteger(b.mid) || b.mid<=0 || !cp.media) return conflict();
-          mid=b.mid;
-          status=cp.mode.endsWith("_kit")?"waiting_flow_assets":"pending_approval";
-          meta=cp.media;
-        } else if (b.step==="failed") {
-          cp.failed=true;
-        } else {
-          if (!["script","voice","render","upload","preview"].includes(b.step)) return conflict();
-          cp.step=b.step;
-          if (b.script && b.step==="script") {script=JSON.stringify(b.script);cp.script=true;}
-          if (b.audio?.id && b.step==="render") cp.audio=b.audio;
-          if (b.media && b.step==="preview") cp.media=stripPreviewThumbB64(b.media);
-        }
-      }
-      const change=await env.DB.prepare(`UPDATE jobs SET status=?,script_json=?,video_meta_json=?,telegram_message_id=?,updated_at=datetime('now')
-        WHERE job_id=? AND brand_slug=? AND status=? AND video_meta_json IS ? AND script_json IS ? AND updated_at=?`)
-        .bind(status,script,JSON.stringify(meta),mid,j.job_id,j.brand_slug,j.status,j.video_meta_json,j.script_json,j.updated_at).run();
-      return change.meta?.changes===1 ? Response.json({ok:true,job_id:j.job_id}) : conflict();
+      const body = await request.json().catch(() => null);
+      return saveProduction(env.DB, production[1], body);
     }
 
     const reviewMatch = url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)\/preview-review$/);
