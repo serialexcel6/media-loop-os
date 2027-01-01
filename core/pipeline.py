@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 from core import d1_backup
+from core.production import make_checkpoint
 from core.http_retry import urlopen_with_retry
 from core.i18n import t
 from typing import Any
@@ -1344,18 +1345,7 @@ def main() -> int:
             if tier in ("t1", "t2"):
                 if metadata.get("tier") == tier+"_1" or metadata.get("visual_style") == "photo":
                     tier += "_1"
-        if mode != "pitch":
-            g_token = get_google_access_token()
-            if not g_token:
-                raise RuntimeError("Missing Drive token before production")
-    brand = (BrandKnowledge(args.brand, "en", "Algenib", {}) if args.dry_run
-             else load_brand(repo_root, args.brand))
-    if g_token:
-        _ensure_brand_fonts(g_token, args.brand)
-    voice_name = args.voice.strip() or brand.default_voice
     topic = args.topic.strip()
-    print(f"[pipeline] Job {job_id} | mode={mode} | tier={tier} | brand={brand.slug} | voice={voice_name}", flush=True)
-
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     script_json_path = out_dir / "script.json"
@@ -1368,49 +1358,45 @@ def main() -> int:
         if not saved or not ticket or saved.get("ticket") != ticket:
             raise RuntimeError("Expired production retry")
         topic = existing.get("topic") or ""
-    scene_media: list[Path] = []
-    if not args.dry_run:
-        if mode in ("t4_assemble", "t5_assemble") and not saved.get("media"):
-            if not g_token:
-                raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
-            scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
-            if not scene_media:
-                lbl_btn = t("pipe_btn_t4_assemble") if tier == "t4" else t("pipe_btn_t5_assemble")
-                send_alert(
-                    tg_token,
-                    tg_chat,
-                    t("pipe_flow_empty", brand=args.brand, job_id=job_id, btn=lbl_btn),
-                    parse_mode="HTML",
-                )
-                return 1
-            print(f"[pipeline] {tier.upper()} downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
-    elif tier in ("t3", "t4", "t5"):
-        # Exercise the real scene compositor with a local test pattern.
-        from PIL import Image
-        pattern = out_dir / "test-pattern.png"
-        Image.linear_gradient("L").resize((540, 960)).convert("RGB").save(pattern)
-        scene_media = [pattern] * 3
-    import uuid
-    run = uuid.uuid4().hex
-
-    def checkpoint(step, **data):
-        if not enabled:
-            return
-        result = _worker_request("POST", f"/api/jobs/{job_id}/production",
-                                 dict(run=run, brand=brand.slug, step=step, **data))
-        if not result or not result.get("ok"):
-            if step == "finish":
-                row = _worker_request("GET", f"/api/jobs/{job_id}") or {}
-                status = "waiting_flow_assets" if mode.endswith("_kit") else "pending_approval"
-                if (data["mid"] and row.get("telegram_message_id") == data["mid"]
-                        and row.get("brand_slug") == brand.slug and row.get("status") == status):
-                    return
-            raise RuntimeError(f"Production checkpoint rejected at {step}")
-
+    checkpoint = make_checkpoint(_worker_request, enabled, job_id, args.brand, mode)
     if enabled:
         checkpoint("start", tier=tier, mode=mode, ticket=ticket, updated=existing.get("updated_at"),
                    expected_meta=existing.get("video_meta_json"), expected_script=existing.get("script_json"))
     try:
+        if not args.dry_run and mode != "pitch":
+            g_token = get_google_access_token()
+            if not g_token:
+                raise RuntimeError("Missing Drive token before production")
+        brand = (BrandKnowledge(args.brand, "en", "Algenib", {}) if args.dry_run
+                 else load_brand(repo_root, args.brand))
+        if g_token:
+            _ensure_brand_fonts(g_token, args.brand)
+        voice_name = args.voice.strip() or brand.default_voice
+        print(f"[pipeline] Job {job_id} | mode={mode} | tier={tier} | brand={brand.slug} | voice={voice_name}", flush=True)
+
+        scene_media: list[Path] = []
+        if not args.dry_run:
+            if mode in ("t4_assemble", "t5_assemble") and not saved.get("media"):
+                if not g_token:
+                    raise RuntimeError(f"Missing Google OAuth token for {tier.upper()} assembly")
+                scene_media = download_flow_inbox_media(g_token, brand.slug, job_id, out_dir / "flow_assets")
+                if not scene_media:
+                    checkpoint("flow_empty")
+                    lbl_btn = t("pipe_btn_t4_assemble") if tier == "t4" else t("pipe_btn_t5_assemble")
+                    send_alert(
+                        tg_token,
+                        tg_chat,
+                        t("pipe_flow_empty", brand=args.brand, job_id=job_id, btn=lbl_btn),
+                        parse_mode="HTML",
+                    )
+                    return 1
+                print(f"[pipeline] {tier.upper()} downloaded {len(scene_media)} Flow assets from Drive.", flush=True)
+        elif tier in ("t3", "t4", "t5"):
+            # Exercise the real scene compositor with a local test pattern.
+            from PIL import Image
+            pattern = out_dir / "test-pattern.png"
+            Image.linear_gradient("L").resize((540, 960)).convert("RGB").save(pattern)
+            scene_media = [pattern] * 3
         result = _produce(args, job_id, brand, topic, mode, tier, voice_name, repo_root, out_dir,
                           existing, g_token, tg_token, tg_chat, script_json_path, scene_media,
                           saved, checkpoint, enabled)

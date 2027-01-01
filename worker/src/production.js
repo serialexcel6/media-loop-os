@@ -81,6 +81,10 @@ export async function saveProduction(db, jobId, body) {
       messageId = body.mid;
       status = checkpoint.mode.endsWith("_kit") ? "waiting_flow_assets" : "pending_approval";
       metadata = checkpoint.media;
+    } else if (body.step === "flow_empty") {
+      if (!checkpoint.mode.endsWith("_assemble") || checkpoint.step !== "start") return conflict();
+      delete metadata._stage1;
+      status = "waiting_flow_assets";
     } else if (body.step === "failed") {
       checkpoint.failed = true;
     } else {
@@ -108,4 +112,31 @@ export async function saveProduction(db, jobId, body) {
     .bind(status, script, JSON.stringify(metadata), messageId, job.job_id, job.brand_slug,
       job.status, job.video_meta_json, job.script_json, job.updated_at).run();
   return change.meta?.changes === 1 ? Response.json({ ok: true, job_id: job.job_id }) : conflict();
+}
+
+export async function registerJob(db, body, brand, media) {
+  return db.prepare(
+    `INSERT INTO jobs (job_id, brand_slug, topic, voice, status, telegram_message_id, script_json, video_meta_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(job_id) DO UPDATE SET
+       status = excluded.status,
+       telegram_message_id = excluded.telegram_message_id,
+       script_json = excluded.script_json,
+       video_meta_json = excluded.video_meta_json,
+       updated_at = datetime('now')
+     WHERE jobs.brand_slug=excluded.brand_slug AND (excluded.status!='pending_pitch'
+       OR jobs.status IN ('pending_pitch','signal_pitch','idea')
+       OR (jobs.status='queued' AND COALESCE(jobs.video_meta_json,'') IN ('','{}')))`
+  )
+    .bind(
+      body.job_id,
+      brand,
+      body.topic || "",
+      body.voice || "Algenib",
+      body.status || "pending_approval",
+      body.telegram_message_id || null,
+      JSON.stringify(body.script || {}),
+      JSON.stringify(media || {})
+    )
+    .run();
 }
