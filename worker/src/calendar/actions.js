@@ -7,6 +7,7 @@ import { slotLocation, slotButtonId } from "./buttons.js";
 import { sendSlotCard, showPlan } from "./cards.js";
 import { resumeProduction, workScreen } from "./production.js";
 import { showOrigin, queueScreen, startProduction } from "./queue.js";
+import { showChecklist } from "./manual.js";
 import { slotActions } from "./slotActions.js";
 import { crossPostActions } from "./crossPostActions.js";
 import { assetActions } from "./assetActions.js";
@@ -18,7 +19,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
   const msgId = cb?.message?.message_id || null;
   const brandSlug = await getActiveBrand(env);
   let checkedSlot = null;
-  if (["cal_done","cal_del","cal_ready","cal_snooze","cal_gen","cal_pub_now"].includes(action)) {
+  if (["cal_help","cal_done","cal_del","cal_ready","cal_snooze","cal_gen","cal_pub_now"].includes(action)) {
     const {id,back} = slotLocation(arg);
     const key = id.split("!")[0];
     checkedSlot = await env.DB.prepare("SELECT * FROM calendar_slots WHERE slot_id=? AND brand_slug=?")
@@ -30,6 +31,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       // Older Stage 2 messages have only the ID. Keep their original report intact.
       if (checkedSlot && !closed && checkedSlot.status !== "skipped")
         await sendSlotCard(env,chatId,key,null,back);
+      return true;
+    }
+    if (action === "cal_help") {
+      await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+      await showChecklist(env, lang, chatId, checkedSlot);
       return true;
     }
     arg = action === "cal_del" ? key + "|" + back : key;

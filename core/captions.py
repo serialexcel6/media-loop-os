@@ -5,7 +5,7 @@ import unicodedata
 TOKEN = re.compile(r"https?://[^\s<>]+|(?<![\w&/])#(\w+)", re.I)
 NOISE = re.compile(
     r"(?:(?:yt|youtube)?shorts?(?:video|feed|viral|ua)?|(?:ig|insta|instagram)?reels?(?:instagram|video)?"
-    r"|tiktok(?:viral|video|ua|ukraine)?|youtube|instagram|facebook|threads|twitter|fyp(?:age)?|foryou(?:page)?"
+    r"|tiktok(?:viral|video|ua|ukraine)?|youtube|instagram|facebook|threads|twitter|reelsviral|tiktoktrend|viralreels|fyp(?:age)?|foryou(?:page)?"
     r"|viral(?:video)?|explore(?:page)?|trending|trend|tag\d+|\u0448\u043e\u0440\u0442\u0441|\u0440\u0456\u043b\u0441|\u0440\u0438\u043b\u0441)", re.I)
 
 
@@ -43,8 +43,8 @@ def caption(platform, body, script=None):
     raw = script.get(platform + "_hashtags")
     if raw is None:
         raw = script.get("hashtags")
-    if raw is None and platform == "instagram":
-        raw = script.get("tiktok_hashtags")
+        if platform != "tiktok" and raw == script.get("tiktok_hashtags"):
+            raw = []
     if not tags:
         for item in raw if isinstance(raw, list) else [raw]:
             if isinstance(item, str) and (len(item.split()) == 1 or "#" in item):
@@ -67,6 +67,7 @@ def youtube_keywords(script, description):
             result.setdefault(phrase.lower(), phrase)
     if not result:
         for m in TOKEN.finditer(description):
-            if m[1]:
-                result[m[1].lower()] = m[1]
+            tag = m[1]
+            if tag and 2 <= len(tag) <= 48 and any(c.isalpha() for c in tag) and not NOISE.fullmatch(compact(tag)):
+                result.setdefault(compact(tag), tag)
     return list(result.values())[:8]

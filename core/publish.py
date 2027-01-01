@@ -180,7 +180,7 @@ def _publish_instagram_via_worker(
 def _build_ig_caption(script: dict) -> str:
     hook = str(script.get("hook") or script.get("title") or "").strip()
     body = str(script.get("tiktok_seo_caption") or script.get("youtube_description") or script.get("caption") or "").strip()
-    base = script.get("instagram_caption") or "\n\n".join(dict.fromkeys(p for p in (hook, body) if p))
+    base = script.get("instagram_caption") or "\n\n".join(dict.fromkeys(p for p in (hook, native_copy("plain", body)) if p))
     return native_copy("instagram", base, script)[:2150]
 
 
@@ -612,7 +612,7 @@ def main() -> int:
                 else:
                     try:
                         yt_title = native_copy("title", script.get("youtube_title")) or native_copy("title", script.get("title")) or "Video"
-                        yt_desc = script.get("youtube_description") or script.get("tiktok_seo_caption") or ""
+                        yt_desc = script.get("youtube_description") or native_copy("plain", script.get("tiktok_seo_caption"))
                         yt_desc = native_copy("youtube", yt_desc, script)
                         yt_tags = youtube_keywords(script, yt_desc)
                         is_ai_video = tier in ("t3", "t4", "t5")

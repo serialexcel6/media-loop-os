@@ -94,7 +94,7 @@ export async function assetActions({ env, ctx, chatId, cb, action, arg, lang, to
         const title = String(sc.title || j.topic || gen.title || jobId).trim();
         const rawBodyText = s.platform === "youtube" && s.format === "shorts"
           ? clampYtTitle(String(sc.youtube_title || title).trim(), 100, true)
-          : (gen.ok && gen.body_text ? gen.body_text : String((s.platform==="instagram" && sc.instagram_caption) || (s.platform==="telegram" && sc.telegram_caption) || sc.tiktok_seo_caption || title));
+          : (gen.ok && gen.body_text ? gen.body_text : String((s.platform==="instagram" && sc.instagram_caption) || (s.platform==="telegram" && sc.telegram_caption) || (s.platform === "tiktok" ? sc.tiktok_seo_caption : nativeCopy("plain", "text", sc.tiktok_seo_caption)) || title));
         const bodyText = ensureSlotHashtags(s.platform, s.format, rawBodyText, sc);
         const extraText = s.platform==="youtube" && ["shorts","long"].includes(s.format)
           ? nativeCopy("youtube","description",gen.extra_text || sc.youtube_description,sc)

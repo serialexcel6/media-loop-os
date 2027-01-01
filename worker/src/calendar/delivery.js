@@ -190,7 +190,7 @@ export async function readiness(env,brand,lang) {
     `SELECT c.*, j.job_state, j.video_meta_json AS metadata, ${AUTO_TEXT_SQL} AS auto_text
      FROM calendar_slots c LEFT JOIN (SELECT job_id,brand_slug,status AS job_state,video_meta_json FROM jobs) j ON c.job_id=j.job_id AND c.brand_slug=j.brand_slug
      WHERE c.brand_slug=? AND c.status NOT IN ('published','skipped')
-       AND (c.scheduled_utc BETWEEN ? AND ? OR (c.status IN ('ready','dispatched') AND c.scheduled_utc BETWEEN ? AND ?))
+       AND (c.scheduled_utc BETWEEN ? AND ? OR (c.status IN ('ready','dispatched','publishing') AND c.scheduled_utc BETWEEN ? AND ?))
      ORDER BY c.scheduled_utc LIMIT 200`
   ).bind(brand,new Date(now).toISOString(),new Date(now+7*86400000).toISOString(),new Date(now-2*86400000).toISOString(),new Date(now).toISOString()).all();
   const by=new Map(), alerts=[];
@@ -200,8 +200,11 @@ export async function readiness(env,brand,lang) {
     let issue="";
     let m={};
     try {m=JSON.parse(row.metadata || "{}") || {};} catch {issue="cal_missing";}
-    if (row.status==="dispatched") issue=deliveryLabel(slotReceipt(row));
+    if (row.status === "publishing") {
+      if (now - Date.parse(row.scheduled_utc) >= 30 * 60000) issue = "cal_st_check";
+    } else if (row.status==="dispatched") issue=deliveryLabel(slotReceipt(row));
     else if (row.external_id || row.external_url) issue="cal_st_match";
+    else if (issue || typeof m !== "object" || Array.isArray(m)) issue="cal_missing";
     else if(!future) issue="cal_overdue";
     else if (row.job_id && (!row.job_state || ["deleted","archived"].includes(row.job_state))) issue="cal_missing_job";
     else if (m.media_missing || m.broken_link) issue="cal_missing";

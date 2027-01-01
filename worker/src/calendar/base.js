@@ -423,6 +423,7 @@ export function deliveryLabel(receipt) {
   if (receipt.confirmed_status !== "manual_required") return "cal_st_dispatched";
   switch (receipt.mode) {
     case "processing": return "cal_st_processing";
+    case "photo_inbox":
     case "inbox": return "cal_st_inbox";
     case "possible_duplicate": return "cal_st_match";
     case "unconfirmed": return "cal_st_check";

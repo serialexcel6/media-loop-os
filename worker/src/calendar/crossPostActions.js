@@ -38,9 +38,9 @@ export async function crossPostActions({ env, ctx, chatId, cb, action, arg, lang
       title = String(sc.title || j.topic || jobId).trim();
       const ytTitleRaw = String(sc.youtube_title || title).trim();
       const ytTitle = clampYtTitle(ytTitleRaw, 100, true);
-      const ytDesc = nativeCopy("youtube","description",sc.youtube_description || sc.tiktok_seo_caption,sc);
+      const ytDesc = nativeCopy("youtube","description",sc.youtube_description || nativeCopy("plain","text",sc.tiktok_seo_caption),sc);
       const ttCap = nativeCopy("tiktok","video",sc.tiktok_seo_caption || sc.caption || title,sc);
-      const igBase = sc.instagram_caption || [sc.hook || title, sc.tiktok_seo_caption || sc.youtube_description].filter(Boolean).join("\n\n");
+      const igBase = sc.instagram_caption || [sc.hook || title, nativeCopy("plain", "text", sc.tiktok_seo_caption || sc.youtube_description)].filter(Boolean).join("\n\n");
       const igCap = nativeCopy("instagram","post",igBase,sc);
       const tgCap = nativeCopy("telegram","post",sc.telegram_caption || sc.caption || title);
       const firstComment = String(sc.first_comment || sc.t1_closing || "").trim();
