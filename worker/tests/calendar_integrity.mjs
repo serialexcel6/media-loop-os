@@ -2341,3 +2341,25 @@ test('production checkpoints fence stale writers and duplicate recoveries', asyn
   assert.deepEqual(JSON.parse(row().video_meta_json),{drive_file_id:'movie'});
   assert.equal(await post(start()),409);
 });
+
+test('native captions keep relevant terms and strip cross-platform tags in legacy copy',async()=>{
+  const {ensureSlotHashtags:format}=await import('../src/calendar.js');
+  const old='Як захистити особисті межі?\n\n#психологія #особистімежі #САМОПОВАГА #самоповага #Shorts #FYP #Reels #YouTubeShorts';
+  for(const [p,f] of [['instagram','reels'],['instagram','carousel'],['instagram','post'],['tiktok','photo'],['tiktok','video'],['tiktok','carousel']]){
+    const result=format(p,f,old);
+    assert.equal(result,'Як захистити особисті межі?\n\n#особистімежі #психологія #САМОПОВАГА');
+    assert.equal(format(p,f,result),result);
+  }
+  for(const p of ['telegram','threads','x','youtube']) assert.equal(format(p,'text',old),'Як захистити особисті межі?');
+  assert.equal(format('instagram','stories',old),'Як захистити особисті межі?');
+  assert.equal(format('instagram','post','Try #shorts',{instagram_hashtags:['boundaries'],tiktok_hashtags:['wrong']}),'Try\n\n#boundaries');
+  assert.equal(format('youtube','description','Link https://example.org/#shorts #Reels #Topic'),'Link https://example.org/#shorts #Topic');
+  assert.equal(format('x','text','Step #1. Learn #skills today. #viral'),'Step #1. Learn skills today.');
+});
+test('only the winning delivery receives the actual calendar copy',async t=>{
+  const env=setup(t);addJob(env);add(env,'yt','publishing');
+  env.sql.exec("UPDATE calendar_slots SET body_text='Edited',extra_text='My description' WHERE slot_id='yt'");
+  const data=await (await runner(env)).json();
+  assert.equal(data.body,'Edited');assert.equal(data.extra,'My description');
+  assert.deepEqual(await (await runner(env)).json(),{ok:false});
+});

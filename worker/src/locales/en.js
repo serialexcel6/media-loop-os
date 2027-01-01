@@ -536,7 +536,7 @@ export default {
   v_rem_drive_file: "📂 <b>Video on Google Drive:</b> <a href=\"{url}\">Open file</a>",
   v_rem_yt_title: "📺 <b>YouTube title (tap to copy):</b>",
   v_rem_yt_desc: "📝 <b>YouTube description:</b>",
-  v_rem_tt_cap: "🎵 <b>TikTok / Reels caption (tap to copy):</b>",
+  v_rem_tt_cap: "🎵 <b>TikTok caption (tap to copy):</b>",
   v_btn_done_pub: "✅ Published",
   v_btn_snooze_1h: "⏳ +1 hour",
   v_autopub_fail: "⚠️ Failed to start auto-publish (Job: {jobId}): {err}",

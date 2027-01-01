@@ -124,7 +124,7 @@ def _extract_editable_editorial_json(script: dict[str, Any], tier_l: str) -> dic
             if isinstance(b, dict)
         ]
         payload["viewer_value"] = str(script.get("viewer_value") or "")
-    for cap_k in ("telegram_caption", "tiktok_seo_caption", "youtube_title", "youtube_description", "first_comment"):
+    for cap_k in ("telegram_caption", "instagram_caption", "tiktok_seo_caption", "youtube_title", "youtube_description", "first_comment"):
         if script.get(cap_k):
             payload[cap_k] = str(script.get(cap_k) or "")
     return payload
@@ -139,7 +139,7 @@ def _merge_refined_editorial_fields(
     if not isinstance(refined, dict):
         return None
     merged = dict(original)
-    for k in ("title", "hook", "viewer_value", "t1_closing", "research_basis", "telegram_caption", "tiktok_seo_caption", "youtube_title", "youtube_description", "first_comment"):
+    for k in ("title", "hook", "viewer_value", "t1_closing", "research_basis", "telegram_caption", "instagram_caption", "tiktok_seo_caption", "youtube_title", "youtube_description", "first_comment"):
         val = refined.get(k)
         if isinstance(val, str) and val.strip():
             merged[k] = val.strip()

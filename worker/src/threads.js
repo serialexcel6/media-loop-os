@@ -1,3 +1,4 @@
+import { caption as nativeCopy } from "./captions.js";
 /**
  * MediaLoop OS — Meta Threads API ($0 Insights + Publishing + OAuth2 Auto-Refresh)
  * Uses Cloudflare Secrets `THREADS_APP_ID` and `THREADS_APP_SECRET`.
@@ -308,7 +309,7 @@ export async function publishThreadsPost(env, brandSlug, { text = "", imageUrl =
   if (!cfg?.access_token) {
     return { ok: false, error: "Threads is not connected (/auth/threads/start)" };
   }
-  const cleanText = clampThreadsText(text, 500);
+  const cleanText = clampThreadsText(nativeCopy("threads","text",text), 500);
   const validUrls = (Array.isArray(imageUrls) ? imageUrls : [])
     .map((u) => String(u || "").trim())
     .filter((u) => /^https:\/\//i.test(u))

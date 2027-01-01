@@ -1,3 +1,4 @@
+import { caption as nativeCopy } from "./captions.js";
 /**
  * MediaLoop OS — Instagram Platform API ($0 Insights + Publishing)
  * Supports BOTH:
@@ -377,7 +378,7 @@ export async function publishInstagramMedia(
       children: childIds.join(","),
       access_token: cfg.access_token,
     });
-    if (caption) parentParams.set("caption", caption);
+    if (caption) parentParams.set("caption", nativeCopy("instagram",fmt,caption));
     const pRes = await fetch(`${apiBase}/${encodeURIComponent(cfg.user_id)}/media`, {
       method: "POST",
       body: parentParams,
@@ -393,7 +394,7 @@ export async function publishInstagramMedia(
       return { ok: false, error: "Direct public HTTPS media URL required for IG API" };
     }
     const params = new URLSearchParams({ access_token: cfg.access_token });
-    if (caption && fmt !== "stories") params.set("caption", caption);
+    if (caption && fmt !== "stories") params.set("caption", nativeCopy("instagram",fmt,caption));
     const treatAsVideo = isVideo || /\.(mp4|mov)(\?|$)/i.test(targetUrl);
     if (fmt === "reels") {
       params.set("media_type", "REELS");

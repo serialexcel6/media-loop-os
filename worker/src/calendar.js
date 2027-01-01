@@ -1,3 +1,4 @@
+import { caption as nativeCopy } from "./captions.js";
 import { photoEligible, igSlidesEligible } from "./tiktok_photos.js";
 import { RENDER_WORKFLOW, PUBLISH_WORKFLOW, dispatchWorkflow, escapeHtml, makeJobId, sendText, tgApi, recordInterruption } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
@@ -95,25 +96,7 @@ export function isMainFeedSlot(platform, format) {
 }
 
 export function ensureSlotHashtags(platform, format, bodyText, script = {}) {
-  const base = String(bodyText || "").trim();
-  if (!base) return "";
-  const p = String(platform || "").toLowerCase();
-  const f = String(format || "").toLowerCase();
-  const needsTags =
-    (p === "instagram" && (f === "reels" || f === "carousel" || f === "post")) ||
-    (p === "tiktok" && (f === "video" || f === "carousel" || f === "photo"));
-  if (!needsTags) return base;
-  if (/#\S+/.test(base)) return base;
-  const rawTags = Array.isArray(script?.tiktok_hashtags) && script.tiktok_hashtags.length
-    ? script.tiktok_hashtags
-    : (Array.isArray(script?.hashtags) ? script.hashtags : []);
-  const tags = rawTags
-    .map((t) => String(t || "").trim())
-    .filter(Boolean)
-    .slice(0, 5)
-    .map((t) => (t.startsWith("#") ? t : `#${t}`))
-    .join(" ");
-  return tags ? `${base}\n\n${tags}` : base;
+  return nativeCopy(platform,format,bodyText,script);
 }
 
 const hasExternalReceiptForPlat = (metaObj, plat) => {
@@ -360,6 +343,7 @@ async function fetchBrandPostPhotos(env, rawQuery = "") {
 }
 
 async function sendTelegramSlot(env,tgCfg,s,linkedJobMeta,lang) {
+  s = {...s,body_text:nativeCopy("telegram",s.format,s.body_text)};
   const tgSlotTier = String(linkedJobMeta.tier || s.target_tier || "").toLowerCase();
   const tgNeedsCarousel = s.format === "carousel" || isCarouselTier(tgSlotTier);
   const tgNeedsPhoto = s.format === "photo" || isStaticTier(tgSlotTier);
@@ -595,8 +579,7 @@ export async function ensureCalendarTables(env) {
 }
 
 export function clampYtTitle(raw, maxLen = 100, withShortsTag = true) {
-  const base = String(raw || "")
-    .replace(/\s*#shorts\b/gi, "")
+  const base = nativeCopy("youtube","title",raw)
     .replace(/\s+/g, " ")
     .trim();
   const suffix = withShortsTag ? " #shorts" : "";
@@ -641,7 +624,8 @@ export async function claimCalendarRun(env, { slot_id, job_id, platform, brand, 
       AND EXISTS (SELECT 1 FROM jobs WHERE job_id=? AND brand_slug=? AND video_meta_json IS ? AND script_json IS ?
         AND status NOT IN ('deleted','archived','rejected'))
   `).bind(blocked ? 0 : 1,JSON.stringify(receipt),slot_id,...actionValues(row),job_id,brand,row.metadata,row.script).run();
-  return {ok:!blocked && result.meta?.changes === 1};
+  if (blocked || result.meta?.changes !== 1) return {ok:false};
+  return {ok:true,format:row.format,body:row.body_text,extra:row.extra_text};
 }
 
 export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "", platform = "", status = "", externalId = "", externalUrl = "", receipt = null, error = "" } = {}) {
@@ -786,19 +770,17 @@ export async function bindScheduledJobToCalendar(env, brandSlug, jobId, utcIso, 
   if (isCarouselTier(tier)) {
     mPlat = "tiktok";
     mFmt = "carousel";
-    const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";
-    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
+    mBody = nativeCopy("tiktok",mFmt,script.tiktok_seo_caption || script.caption || title,script);
     mExtra = String(script.first_comment || "").trim();
   } else if (isStaticTier(tier)) {
     mPlat = "tiktok";
     mFmt = "photo";
-    const ttTags = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags.slice(0, 5).join(" ") : "";
-    mBody = [String(script.tiktok_seo_caption || script.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
+    mBody = nativeCopy("tiktok",mFmt,script.tiktok_seo_caption || script.caption || title,script);
     mExtra = String(script.first_comment || "").trim();
   } else {
     const ytTitleRaw = String(script.youtube_title || title).trim();
     mBody = clampYtTitle(ytTitleRaw, 100, true);
-    mExtra = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
+    mExtra = nativeCopy("youtube","description",script.youtube_description || script.tiktok_seo_caption,script);
   }
   const driveUrl = resolveAssetForSlot(meta, mPlat, mFmt).url.trim();
   if (!driveUrl) return { ok:false, reason:"cal_missing" };
@@ -1713,22 +1695,29 @@ Script/Summary: ${String(sc.voiceover_text || sc.narration || sc.youtube_descrip
 3) Exactly ONE <blockquote>...</blockquote> block containing the single sharpest insight, law, or aphorism of the post (1-2 sentences).
 4) Final line: a short, natural closing question in <i>...</i> to invite comments.
 5) In extra_text, put ONLY a 2-4 word English visual search query for a moody, atmospheric stock photo matching the brand's aesthetic and this post's theme (e.g. "dark minimalist marble shadow" or "moody silhouette window rain").`,
-    "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, 3-5 niche hashtags at end.`,
+    "instagram/post": `Write an Instagram feed post in ${lang}: visual headline idea in extra_text, SEO-friendly opening 5 words in body_text, value breakdown, up to four niche hashtags at end.`,
     "instagram/stories": `Write ONE fast, unique T0 interactive Instagram Story in ${lang} (NOT repeating a main feed post, 30 sec to publish on a dark background): 1 sharp everyday thought or psychological dilemma (<=140 chars) + 1 native Poll sticker question with 2 contrasting options (A / B). Put the poll question & 2 options in extra_text.`,
     "tiktok/stories": `Write ONE fast, unique T0 interactive TikTok Story in ${lang} (NOT repeating a main feed post, 30 sec to publish): 1 sharp everyday thought or tension (<=130 chars) + 1 short native Poll/Question sticker prompt with 2 options in extra_text.`,
-    "tiktok/carousel": `Write a 7-slide TikTok Photo Carousel in ${lang}: Slide 1 (bold hook), Slide 2 (backup hook), Slides 3-6 (1 crisp point per slide), Slide 7 (save/comment CTA). Put the short TikTok SEO caption + 4 hashtags in extra_text.`,
-    "instagram/carousel": `Write an 8-slide Instagram Carousel in ${lang}: Slide 1 (hook), Slide 2 (strong backup hook for Instagram re-serve), Slides 3-7 (1 insight per slide), Slide 8 (save/DM-share CTA). Put Instagram SEO caption + 3-5 niche hashtags in extra_text.`,
+    "instagram/carousel": "Write a native photo caption in body_text. No slide instructions or video references. Optional first comment in extra_text.",
+    "tiktok/carousel": "Write a native photo caption in body_text. No slide instructions or video references. Optional first comment in extra_text.",
+    "tiktok/photo": "Write a native photo caption in body_text. No slide instructions or video references. Optional first comment in extra_text.",
     "x/carousel": `Write a 4-slide visual carousel for X in ${lang} (1 sharp insight per slide) + a punchy main tweet (<260 chars) in extra_text.`,
     "youtube/long": `Create a YouTube Long-Form (8-12 min) episode plan in ${lang}: 3 title/thumbnail concepts in extra_text, and a crisp 5-chapter outline + opening hook in body_text.`,
-    "youtube/shorts": `Write a YouTube Shorts title with #shorts (<=75 chars) in body_text and a crisp 2-3 sentence searchable YouTube description in extra_text (in ${lang}).`,
+    "youtube/shorts": `Write a YouTube Shorts title without hashtags (<=75 chars) in body_text and a crisp 2-3 sentence searchable YouTube description in extra_text (in ${lang}).`,
     "youtube/post": `Create a high-engagement YouTube Community Poll or Quiz in ${lang} for non-subscribers: put 1 sharp psychological dilemma question followed by 4 concise numbered answer options (each <=60 chars) in body_text; put a short insightful 1st-comment explanation + discussion question in extra_text.`,
-    "tiktok/video": `Write a TikTok SEO caption (first 5 words searchable, conversational hook) + 4-5 relevant hashtags in body_text (in ${lang}).`,
+    "tiktok/video": `Write a TikTok SEO caption (first 5 words searchable, conversational hook) + up to four relevant hashtags in body_text (in ${lang}).`,
     "instagram/reels": `Write an Instagram Reels caption in ${lang} optimized for DM shares & saves (magazine-style opening line + short takeaway + 3-4 hashtags) in body_text.`,
     "x/video": `Write a sharp native X video caption (<240 chars, reply-provoking, no hashtag dump) in body_text (in ${lang}).`,
     "telegram/video": `Write a concise, high-signal Telegram caption to accompany this video (strong 1st line + 2-3 lines of context + closing question) in body_text (in ${lang}).`,
   };
 
-  const spec = formatSpecs[`${slot.platform}/${slot.format}`] || `Write a native ${slot.platform} ${slot.format} post in ${lang}.`;
+  let spec = formatSpecs[`${slot.platform}/${slot.format}`] || `Write a native ${slot.platform} ${slot.format} post in ${lang}.`;
+  const feed=["instagram","tiktok"].includes(slot.platform) && slot.format!=="stories";
+  if (feed || slot.platform==="youtube") {
+    spec += " Use one natural search phrase in the opening and a concrete answer supported by the source. No keyword lists, filler, invented facts, platform names or reach bait.";
+    if (feed) spec += " End body_text with up to four unique, topic-specific hashtags in the target language. Choose the exact issue and situation before broad categories. No format tags.";
+    else spec += " Use up to three precise thematic hashtags only in the video description.";
+  } else spec += " No hashtags. Name the actual situation naturally.";
   const ukPurity = ukrainianPurityRule(lang, profile?.raw_config?.language_rules);
 
   const intelBlock = await getLiveIntelligenceContext(env, brandSlug);
@@ -1769,8 +1758,8 @@ Return ONLY valid JSON (no markdown fences, no commentary):
   return {
     ok: true,
     title: String(res.data?.title || "").trim(),
-    body_text: bodyOut,
-    extra_text: String(res.data?.extra_text || "").trim(),
+    body_text: nativeCopy(slot.platform,slot.format,bodyOut),
+    extra_text: nativeCopy(slot.platform==="youtube" && ["shorts","long"].includes(slot.format)?"youtube":"reply","description",res.data?.extra_text),
   };
 }
 
@@ -2391,16 +2380,16 @@ async function sendSlotCard(env, chatId, slotId, editMsgId = null, back = "today
   if (s.drive_url) lines.push(t(lang, "cal_open_drive", { url: escapeHtml(s.drive_url) }));
   if (s.body_text) {
     if (s.platform === "telegram" && s.format === "post") {
-      lines.push("", t(lang, "cal_tg_preview_hdr"), sanitizeTelegramHtml(s.body_text.slice(0, 1800)));
+      lines.push("", t(lang, "cal_tg_preview_hdr"), sanitizeTelegramHtml(nativeCopy(s.platform,s.format,s.body_text).slice(0, 1800)));
     } else {
-      lines.push("", t(lang, "cal_body_copy_hdr"), `<code>${escapeHtml(s.body_text.slice(0, 1400))}</code>`);
+      lines.push("", t(lang, "cal_body_copy_hdr"), `<code>${escapeHtml(nativeCopy(s.platform,s.format,s.body_text).slice(0, 1400))}</code>`);
     }
   }
   if (s.extra_text) {
     const exTitle = (s.platform === "telegram" && s.format === "post")
       ? t(lang, "cal_photo_theme_hdr")
       : t(lang, "cal_extra_copy_hdr");
-    lines.push("", `<b>${exTitle}</b>`, `<code>${escapeHtml(s.extra_text.slice(0, 800))}</code>`);
+    lines.push("", `<b>${exTitle}</b>`, `<code>${escapeHtml(nativeCopy(s.platform==="youtube"?"youtube":"reply","description",s.extra_text).slice(0, 800))}</code>`);
   }
 
   const kb = [];
@@ -3287,8 +3276,10 @@ export async function runCalendarReminders(env) {
       step += 1;
     }
 
-    const firstCommentFallback = String(linkedJobScript.first_comment || "").trim();
-    const extraOut = String(s.extra_text || "").trim() || (!needsSeparateTitle ? firstCommentFallback : "");
+    const firstCommentFallback = nativeCopy("reply","text",linkedJobScript.first_comment);
+    const extraOut = needsSeparateTitle
+      ? nativeCopy("youtube","description",s.extra_text || linkedJobScript.youtube_description,linkedJobScript)
+      : nativeCopy("reply","text",s.extra_text || firstCommentFallback);
     if (extraOut) {
       const exLabel = needsSeparateTitle
         ? t(lang, "cal_ex_lbl_yt")
@@ -4248,9 +4239,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         const title = String(sc.title || j.topic || gen.title || jobId).trim();
         const rawBodyText = s.platform === "youtube" && s.format === "shorts"
           ? clampYtTitle(String(sc.youtube_title || title).trim(), 100, true)
-          : (gen.ok && gen.body_text ? gen.body_text : String(sc.tiktok_seo_caption || title));
+          : (gen.ok && gen.body_text ? gen.body_text : String((s.platform==="instagram" && sc.instagram_caption) || (s.platform==="telegram" && sc.telegram_caption) || sc.tiktok_seo_caption || title));
         const bodyText = ensureSlotHashtags(s.platform, s.format, rawBodyText, sc);
-        const extraText = (gen.ok && gen.extra_text ? gen.extra_text : String(sc.youtube_description || "")).trim();
+        const extraText = s.platform==="youtube" && ["shorts","long"].includes(s.format)
+          ? nativeCopy("youtube","description",gen.extra_text || sc.youtube_description,sc)
+          : nativeCopy("reply","text",gen.extra_text || sc.first_comment);
         const updated = await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'ready', job_id = ?, title = ?, body_text = ?, extra_text = ?, drive_url = ?, target_tier = COALESCE(NULLIF(?, ''), target_tier), reminder_sent = 0, updated_at = datetime('now')
            WHERE slot_id = ? AND status = 'empty' AND brand_slug=? AND platform=? AND format=? AND scheduled_utc=? AND target_tier IS ?
@@ -4343,12 +4336,11 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       title = String(sc.title || j.topic || jobId).trim();
       const ytTitleRaw = String(sc.youtube_title || title).trim();
       const ytTitle = clampYtTitle(ytTitleRaw, 100, true);
-      const ytDesc = String(sc.youtube_description || sc.tiktok_seo_caption || "").trim();
-      const ttTags = Array.isArray(sc.tiktok_hashtags) ? sc.tiktok_hashtags.slice(0, 5).join(" ") : "";
-      const ttCap = [String(sc.tiktok_seo_caption || sc.caption || title).trim(), ttTags].filter(Boolean).join("\n\n");
-      const igBase = [String(sc.hook || title).trim(), String(sc.tiktok_seo_caption || sc.youtube_description || "").trim()].filter(Boolean).join("\n\n");
-      const igCap = [igBase, ttTags].filter(Boolean).join("\n\n");
-      const tgCap = String(sc.telegram_caption || sc.caption || title).trim();
+      const ytDesc = nativeCopy("youtube","description",sc.youtube_description || sc.tiktok_seo_caption,sc);
+      const ttCap = nativeCopy("tiktok","video",sc.tiktok_seo_caption || sc.caption || title,sc);
+      const igBase = sc.instagram_caption || [sc.hook || title, sc.tiktok_seo_caption || sc.youtube_description].filter(Boolean).join("\n\n");
+      const igCap = nativeCopy("instagram","post",igBase,sc);
+      const tgCap = nativeCopy("telegram","post",sc.telegram_caption || sc.caption || title);
       const firstComment = String(sc.first_comment || sc.t1_closing || "").trim();
 
       const tpl = await getCalendarTemplate(env, brandSlug);
@@ -4578,19 +4570,19 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
         if (thGen.ok && thGen.body_text) {
           const resTh = await placeDerived("threads", "text", thFallback, thGen);
           const tagTh = resTh.skipped ? t(lang, "cal_already_sched", { dt: formatKyivLabel(resTh.schedUtc) }) : formatKyivLabel(resTh.schedUtc);
-          out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml((resTh.row.body_text || resTh.row.title).slice(0, 500))}</code>`);
+          out.push("", `🧵 <b>Threads (${tagTh}):</b>`, `<code>${escapeHtml(nativeCopy("threads","text",resTh.row.body_text || resTh.row.title).slice(0, 500))}</code>`);
           if (canDispatchSlot(resTh.row)) pubRow.push({ text: t(lang, "cal_btn_to_th"), callback_data: `cal_pub_now:${await slotButtonId(resTh.row)}` });
         }
         if (tgGen.ok && tgGen.body_text) {
           const resTg = await placeDerived("telegram", "post", tgFallback, tgGen);
           const tagTg = resTg.skipped ? t(lang, "cal_already_sched", { dt: formatKyivLabel(resTg.schedUtc) }) : formatKyivLabel(resTg.schedUtc);
-          out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml((resTg.row.body_text || resTg.row.title).slice(0, 900))}</code>`);
+          out.push("", `💬 <b>Telegram (${tagTg}):</b>`, `<code>${escapeHtml(nativeCopy("telegram","text",resTg.row.body_text || resTg.row.title).slice(0, 900))}</code>`);
           if (canDispatchSlot(resTg.row)) pubRow.push({ text: t(lang, "cal_btn_to_tg"), callback_data: `cal_pub_now:${await slotButtonId(resTg.row)}` });
         }
         if (xGen.ok && xGen.body_text) {
           const resX = await placeDerived("x", "text", xFallback, xGen);
           const tagX = resX.skipped ? t(lang, "cal_already_sched", { dt: formatKyivLabel(resX.schedUtc) }) : formatKyivLabel(resX.schedUtc);
-          out.push("", t(lang, "cal_x_manual_hdr", { tag: tagX }), `<code>${escapeHtml((resX.row.body_text || resX.row.title).slice(0, 300))}</code>`);
+          out.push("", t(lang, "cal_x_manual_hdr", { tag: tagX }), `<code>${escapeHtml(nativeCopy("x","text",resX.row.body_text || resX.row.title).slice(0, 300))}</code>`);
         }
         const kb = [];
         if (pubRow.length) kb.push(pubRow);

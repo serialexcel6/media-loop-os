@@ -1230,5 +1230,20 @@ class ProductionIntegrity(unittest.TestCase):
         self.assertEqual(self.p._worker_request.call_args.args[2]["step"],"failed")
 
 
+class PlatformCopyTests(unittest.TestCase):
+    def test_old_caption_and_slot_override(self):
+        from core.publish import _slot_copy, _build_ig_caption
+        from core.captions import caption, youtube_keywords
+        script = dict(instagram_caption="New", instagram_hashtags=["#focus", "#Focus", "#shorts"],
+                      tiktok_hashtags=["#different", "#fyp"], youtube_keywords=["one idea","One Idea","#shorts"])
+        self.assertEqual(_build_ig_caption(script), "New\n\n#focus")
+        changed = _slot_copy(script, "instagram", dict(body="Edited #Reels #Shorts #pause"))
+        self.assertEqual(_build_ig_caption(changed),"Edited #pause")
+        self.assertEqual(script["instagram_caption"],"New")
+        self.assertEqual(caption("tiktok","Why? #Shorts",script),"Why?\n\n#different")
+        self.assertEqual(youtube_keywords(script,""),["one idea"])
+        self.assertEqual(caption("threads","Example #1 https://x.org/#test #fyp #topic"),"Example #1 https://x.org/#test")
+
+
 if __name__ == "__main__":
     unittest.main()

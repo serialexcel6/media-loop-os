@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from core.http_retry import urlopen_with_retry
 from core.i18n import t
+from core.captions import caption as native_copy
 import uuid
 from typing import Any
 
@@ -915,8 +916,7 @@ def send_tiktok_publish_kit(
 ) -> None:
     """Sends Drive-link-only Publish Kit with 1-tap copy combined Description + Hashtags."""
     seo_text = (script.get("tiktok_seo_caption") or script.get("caption") or "").strip()
-    hashtags = " ".join(script.get("tiktok_hashtags") or script.get("hashtags") or [])
-    copy_block = f"{seo_text}\n\n{hashtags}".strip()
+    copy_block = native_copy("tiktok", seo_text, script)
 
     music = script.get("tiktok_music") or {}
     mood = music.get("mood") or t("th_kit_default_mood")
@@ -937,7 +937,7 @@ def send_tiktok_publish_kit(
         elif nomusic_url:
             links_lines.append(f'• <a href="{html.escape(nomusic_url)}">{t("th_kit_vid_nomusic")}</a>')
     drive_block = (t("th_kit_drive_hdr") + "\n".join(links_lines) + "\n\n") if links_lines else ""
-    kit_title = "Static Card Kit (T1/T1.1)" if is_static_card else ("Carousel Kit (T2/T2.1)" if is_carousel else "TikTok / Reels Publish Kit")
+    kit_title = "Static Card Kit (T1/T1.1)" if is_static_card else ("Carousel Kit (T2/T2.1)" if is_carousel else "TikTok Publish Kit")
     step_desc = "2" if drive_block else "1"
     hint = (
         t("th_kit_recs_hdr", mood=html.escape(str(mood)))

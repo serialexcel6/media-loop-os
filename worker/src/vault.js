@@ -1,3 +1,4 @@
+import { caption as nativeCopy } from "./captions.js";
 import { bindScheduledJobToCalendar, ensureCalendarTables, getJobCrossPostLine, sendCalendarView } from "./calendar.js";
 /**
  * MediaLoop OS — Vault, Trash, Scheduler & Zero-Waste Repair Commands
@@ -463,12 +464,8 @@ async function sendManualPublishReminder(env, j, meta, manualTargets) {
   try { script = JSON.parse(j.script_json || "{}"); } catch {}
   const tier = String(meta.tier || "t4").toUpperCase();
   const title = String(script.title || j.topic || j.job_id).trim();
-  const ytTitleRaw = String(script.youtube_title || title).trim();
-  const ytTitle = /#shorts\b/i.test(ytTitleRaw) ? ytTitleRaw : `${ytTitleRaw} #shorts`;
-  const ytDesc = String(script.youtube_description || script.tiktok_seo_caption || "").trim();
-  const ttCap = String(script.tiktok_seo_caption || script.caption || "").trim();
-  const tagsArr = Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags : (Array.isArray(script.hashtags) ? script.hashtags : []);
-  const ttTags = tagsArr.slice(0, 5).join(" ").trim();
+  const ytTitle = nativeCopy("youtube","title",script.youtube_title || title).slice(0,92).trim()+" #shorts";
+  const ytDesc = nativeCopy("youtube","description",script.youtube_description || script.tiktok_seo_caption,script);
   const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
   const whenStr = meta.scheduled_utc ? formatKyivFromIso(meta.scheduled_utc) : t(lang, "v_now");
 
@@ -493,7 +490,7 @@ async function sendManualPublishReminder(env, j, meta, manualTargets) {
     }
   }
   if (manualTargets.some((x) => x.includes("TikTok"))) {
-    const ttFull = [ttCap, ttTags].filter(Boolean).join("\n").trim();
+    const ttFull = nativeCopy("tiktok","video",script.tiktok_seo_caption || script.caption,script);
     if (ttFull) {
       lines.push("", t(lang, "v_rem_tt_cap"), `<code>${escapeHtml(ttFull.slice(0, 700))}</code>`);
     }
@@ -534,7 +531,7 @@ export async function runScheduledPublications(env) {
   const ttManual = ttMode === "manual";
   const manualTargets = [];
   if (ytManual) manualTargets.push("YouTube Shorts");
-  if (ttManual) manualTargets.push("TikTok / Reels");
+  if (ttManual) manualTargets.push("TikTok");
 
   const nowMs = Date.now();
   for (const j of list) {
@@ -836,6 +833,8 @@ export async function handleFixTextCommand(env, chatId, trimmed) {
     }));
   }
   script.title = replaceIn(script.title);
+  script.instagram_caption = replaceIn(script.instagram_caption);
+  script.youtube_description = replaceIn(script.youtube_description);
   script.telegram_caption = replaceIn(script.telegram_caption);
   script.tiktok_seo_caption = replaceIn(script.tiktok_seo_caption);
   if (count === 0) {
@@ -1109,9 +1108,7 @@ export async function handleVaultCallback(env, chatId, cb, action, jobId) {
     try { meta = JSON.parse(existingJob.video_meta_json || "{}"); } catch {}
     const isCarousel = String(meta.tier || "").toLowerCase() === "t2";
     const driveUrl = String(meta.drive_url || meta.tiktok_drive_url || "").trim();
-    const seo = String(script.tiktok_seo_caption || script.caption || "").trim();
-    const hashtags = (Array.isArray(script.tiktok_hashtags) ? script.tiktok_hashtags : (Array.isArray(script.hashtags) ? script.hashtags : [])).join(" ").trim();
-    const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
+    const copyBlock = nativeCopy("tiktok","video",script.tiktok_seo_caption || script.caption,script);
     const music = script.tiktok_music || {};
     const track = String(music.track || t(lang, "p_tt_default_track"));
     const vol = String(music.volume_pct || "10%");

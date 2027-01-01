@@ -1,3 +1,4 @@
+import { caption as nativeCopy } from "./captions.js";
 /**
  * MediaLoop OS — Brand-Agnostic Fast Worker Pitch, T1–T5 Selector, Audio/Repair & Publish Callbacks
  */
@@ -73,9 +74,7 @@ export function buildPitchKeyboard(jobId, uiLang = "en") {
 }
 
 export function formatTikTokKitHtml(jobId, script, uiLang = "en") {
-  const seo = (script.tiktok_seo_caption || script.caption || "").trim();
-  const hashtags = (script.tiktok_hashtags || script.hashtags || []).join(" ").trim();
-  const copyBlock = [seo, hashtags].filter(Boolean).join("\n\n");
+  const copyBlock = nativeCopy("tiktok","video",script.tiktok_seo_caption || script.caption,script);
   const music = script.tiktok_music || {};
   const track = music.track || t(uiLang, "p_tt_default_track");
   const mood = music.mood || t(uiLang, "p_tt_default_mood");
