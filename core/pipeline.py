@@ -1321,6 +1321,7 @@ def main() -> int:
         return _run_repair_video(job_id, repo_root, out_dir)
 
     existing = None
+    metadata = {}
     g_token = None
     if not args.dry_run:
         for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "WORKER_URL", "WORKER_API_SECRET"):
@@ -1334,9 +1335,14 @@ def main() -> int:
                 raise RuntimeError("Source job no longer available for production")
             if existing.get("status") == "pending_approval":
                 raise RuntimeError("Preview already awaiting approval")
+            try:
+                metadata = json.loads(existing.get("video_meta_json") or "{}")
+            except (ValueError, TypeError) as error:
+                raise RuntimeError("Invalid production metadata") from error
+            if not isinstance(metadata, dict) or not isinstance(metadata.get("_stage1", {}), dict):
+                raise RuntimeError("Invalid production metadata")
             if tier in ("t1", "t2"):
-                meta = json.loads(existing.get("video_meta_json") or "{}")
-                if meta.get("tier") == tier+"_1" or meta.get("visual_style") == "photo":
+                if metadata.get("tier") == tier+"_1" or metadata.get("visual_style") == "photo":
                     tier += "_1"
         if mode != "pitch":
             g_token = get_google_access_token()
@@ -1354,8 +1360,9 @@ def main() -> int:
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     script_json_path = out_dir / "script.json"
 
-    enabled = (existing or {}).get("production_protocol") == 1
-    saved = (json.loads(existing.get("video_meta_json") or "{}") or {}).get("_stage1") or {} if enabled else {}
+    # A pitch creates a proposal without media, even when it has a reserved job ID.
+    enabled = mode != "pitch" and (existing or {}).get("production_protocol") == 1
+    saved = metadata.get("_stage1", {}) if enabled else {}
     ticket = topic.removeprefix("resume:") if topic.startswith("resume:") else None
     if saved or ticket is not None:
         if not saved or not ticket or saved.get("ticket") != ticket:

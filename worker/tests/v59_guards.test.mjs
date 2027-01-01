@@ -60,7 +60,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(!pitchSrc.includes("getTelegramChannelConfig(env, job.brand_slug)"));
   const idxSrc = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   assert.ok(idxSrc.includes("SELECT job_id, topic, status, script_json, created_at FROM jobs"));
-  const calSrc = fs.readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   assert.ok(calSrc.includes("threads/text_am"));
   assert.ok(calSrc.includes("cal_view:grid_${d}"));
   assert.ok(pitchSrc.includes('action === "edit_menu"'));
@@ -77,7 +77,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "6.9.2"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "6.9.3"'));
   assert.ok(calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -756,7 +756,7 @@ test("v6.6.5: X is enforced as 1-post/day in isMainFeedSlot & IG auto-post repor
   assert.equal(isMainFeedSlot("x", "thread"), true);
   assert.equal(isMainFeedSlot("instagram", "stories"), false);
   const { readFileSync } = await import("node:fs");
-  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   assert.ok(calSrc.includes("cal_fail_ig_car_url"));
 });
 
@@ -779,7 +779,7 @@ test("v6.7.0: slot_id dispatch, clampYtTitle, L1 separation, localized checklist
   assert.equal(isLongFormL1({ platform: "youtube", duration_sec: 90, tier: "l1" }), true);
 
   const { readFileSync } = await import("node:fs");
-  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   const slotIdCount = (calSrc.match(/slot_id:\s*s\.slot_id/g) || []).length;
   assert.ok(slotIdCount >= 7, `Expected >=7 slot_id dispatches in calendar.js, got ${slotIdCount}`);
   assert.ok(calSrc.includes("cal_btn_retry_pub"));
@@ -794,7 +794,7 @@ test("v6.7.0: slot_id dispatch, clampYtTitle, L1 separation, localized checklist
 test("v6.7.1: morning briefing 24h published counter uses calendar_slots & Trend Scout follows ui_lang", async () => {
   const { buildMorningPage } = await import("../src/reports.js");
   const { readFileSync } = await import("node:fs");
-  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   assert.ok(!calSrc.includes("1-2 concise Russian sentences"), "runMorningTrendScout must not hardcode Russian");
   assert.ok(calSrc.includes("const scoutRepLang = langPromptName(scoutUiLang)"));
 
@@ -832,7 +832,7 @@ test("v6.7.1: morning briefing 24h published counter uses calendar_slots & Trend
 
 test("v6.7.2: playbook dynamic i18n, anti-dup openings & cal_pick_vid media_missing/receipt guard", async () => {
   const { readFileSync } = await import("node:fs");
-  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   assert.ok(!calSrc.includes("(in Russian,"), "runWeeklyPlaybookUpdate must not hardcode Russian");
   assert.ok(!calSrc.includes("2 concise Russian sentences"), "playbook summary must use pbRepLang");
   assert.ok(calSrc.includes("recentPlatOpenings"));
@@ -844,7 +844,7 @@ test("v6.7.2: playbook dynamic i18n, anti-dup openings & cal_pick_vid media_miss
 test("v6.7.3: IG AI label + cover/thumb_offset fallback, conditional YT checklist & X uniform address", async () => {
   const { readFileSync } = await import("node:fs");
   const igSrc = readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
-  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   assert.ok(igSrc.includes('params.set("is_ai_generated", "true")'));
   assert.ok(igSrc.includes('params.delete("is_ai_generated")'));
   assert.ok(igSrc.includes('params.set("thumb_offset"'));
@@ -855,7 +855,7 @@ test("v6.7.3: IG AI label + cover/thumb_offset fallback, conditional YT checklis
 
 test("v6.7.4: Calendar 2.3 (TG 7/7 + L1 crosspost, Threads 11:30 & 20:30 both materialized, X pure text, human tone)", async () => {
   const { readFileSync } = await import("node:fs");
-  const calSrc = readFileSync(new URL("../src/calendar.js", import.meta.url), "utf8");
+  const calSrc = calendarSource();
   assert.ok(calSrc.includes("const TEMPLATE_VERSION = 10;"));
   assert.ok(calSrc.includes("sameDayTplCount"));
   assert.ok(calSrc.includes("igAnchorRef"));
@@ -913,3 +913,12 @@ test("v6.7.4: Calendar 2.3 (TG 7/7 + L1 crosspost, Threads 11:30 & 20:30 both ma
   const tgSlots = inserted.filter((x) => x.platform === "telegram" && x.format === "post");
   assert.ok(tgSlots.length >= 6, `Expected daily Telegram posts (${tgSlots.length})`);
 });
+
+
+function calendarSource() {
+  const folder = new URL("../src/calendar/", import.meta.url);
+  return fs.readdirSync(folder).filter(name => name.endsWith(".js")).sort()
+    .map(name => fs.readFileSync(new URL(name, folder), "utf8")).join("\n");
+}
+
+import "./production.test.mjs";
