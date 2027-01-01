@@ -537,7 +537,7 @@ export default {
   v_rem_drive_file: "📂 <b>Видео на Google Диске:</b> <a href=\"{url}\">Открыть файл</a>",
   v_rem_yt_title: "📺 <b>YouTube заголовок (тап — скопировать):</b>",
   v_rem_yt_desc: "📝 <b>YouTube описание:</b>",
-  v_rem_tt_cap: "🎵 <b>TikTok / Reels подпись (тап — скопировать):</b>",
+  v_rem_tt_cap: "🎵 <b>TikTok подпись (тап — скопировать):</b>",
   v_btn_done_pub: "✅ Я опубликовал",
   v_btn_snooze_1h: "⏳ +1 час",
   v_autopub_fail: "⚠️ Не удалось запустить авто-публикацию (Job: {jobId}): {err}",
