@@ -8,7 +8,7 @@ import { sendSlotCard, showPlan } from "./cards.js";
 import { resumeProduction, workScreen } from "./production.js";
 import { showOrigin, queueScreen, startProduction } from "./queue.js";
 import { showChecklist } from "./manual.js";
-import { slotActions } from "./slotActions.js";
+import { slotActions, retireLaunch } from "./slotActions.js";
 import { crossPostActions } from "./crossPostActions.js";
 import { assetActions } from "./assetActions.js";
 import { planActions } from "./planActions.js";
@@ -28,6 +28,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
       const closed = checkedSlot?.status === "published";
       await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id,
         text:t(lang,closed ? "cal_toast_already_pub" : checkedSlot ? "cal_review_current" : "cal_slot_missing")});
+      if (checkedSlot && action === "cal_pub_now") await retireLaunch(token, chatId, cb, checkedSlot, lang);
       // Older Stage 2 messages have only the ID. Keep their original report intact.
       if (checkedSlot && !closed && checkedSlot.status !== "skipped")
         await sendSlotCard(env,chatId,key,null,back);

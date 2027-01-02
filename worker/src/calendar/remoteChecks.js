@@ -15,7 +15,7 @@ const minute = 60000;
 async function readProfile(url, token, validate) {
   try {
     const headers = token ? { Authorization: "Bearer " + token } : {};
-    const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(5000) });
+    const response = await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(5000) });
     if ([401, 403].includes(response.status)) return reconnect;
     if (response.status >= 500 || response.status === 429) return unavailable;
     const data = await response.json();
@@ -101,17 +101,29 @@ export function driveIds(row, meta) {
 async function cachedConnection(env, brand, platform, now) {
   const key = "probeAccount:" + JSON.stringify([brand, platform]);
   const stored = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
+  let previousFailure = 0;
   if (stored) {
     try {
       const previous = JSON.parse(stored.value);
-      if (previous.until > now && ["", reconnect, unavailable].includes(previous.reason)) return previous.reason;
+      if (previous.until > now && ["", reconnect, "cal_probe_inconclusive"].includes(previous.reason)) {
+        return previous.reason;
+      }
+      if (previous.reason === unavailable && Number.isFinite(previous.checkedAt)) {
+        if (previous.until > now) return "";
+        previousFailure = previous.checkedAt;
+      }
     } catch { /* Recheck a corrupt cache entry. */ }
   }
-  const reason = await connection(env, brand, platform, now);
-  const value = JSON.stringify({ reason, until: now + (reason ? 6 : 20) * minute });
+  // A timeout is not a rejection. Recheck on a later cron tick, never retry dispatch here.
+  let reason = await connection(env, brand, platform, now);
+  if (reason === unavailable && previousFailure && now - previousFailure <= 20 * minute) {
+    reason = "cal_probe_inconclusive";
+  }
+  const ttl = reason === unavailable ? 4 : reason ? 6 : 20;
+  const value = JSON.stringify({ reason, checkedAt: now, until: now + ttl * minute });
   await env.DB.prepare(`INSERT INTO settings(key,value) VALUES(?,?)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')`).bind(key, value).run();
-  return reason;
+  return reason === unavailable ? "" : reason;
 }
 
 const prefix = "mediaCheck:";
@@ -154,7 +166,7 @@ export async function savedIssue(env, row, modes, now) {
       const key = "probeAccount:" + JSON.stringify([row.brand_slug, row.platform]);
       const config = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
       const state = JSON.parse(config?.value || "{}");
-      if (state.until > now && [unavailable, reconnect].includes(state.reason)) return state.reason;
+      if (state.until > now && ["cal_probe_inconclusive", reconnect].includes(state.reason)) return state.reason;
     }
     const ids = driveIds(row, meta);
     const youtube = checksYoutube(row, modes);
@@ -198,7 +210,7 @@ export async function remoteChecks(env, brand, rows, modes, now) {
   }
   for (const row of accountRows) {
     const reason = await providers.get(row.platform);
-    if (reason) issues.set(row.slot_id, reason);
+    if (reason && (reason === reconnect || !issues.has(row.slot_id))) issues.set(row.slot_id, reason);
   }
   // Wait for neighbouring slots to enter the one-hour window.
   if (!pending.some(item => Date.parse(item.row.scheduled_utc) <= now + 45 * minute)) return issues;

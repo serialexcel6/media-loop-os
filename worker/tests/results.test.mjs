@@ -52,3 +52,18 @@ test("menu, results callback and overview navigation work with an empty sample",
   env.sql.exec("DROP VIEW analytics_slot_links");
   assert.equal((await resultsReport(env, "default", "en")).includes(translate("en", "cal_links_unavailable")), true);
 });
+
+test("prompt memory separates comparable leaders from newest titles by brand", async t => {
+  const { performanceMemory } = await import("../src/analyticsView.js");
+  const env = setup(t);
+  seed(env, [300, 10, 20, 19]);
+  seed(env, [5], 1);
+  seed(env, [999], 1, "other");
+  env.sql.exec("UPDATE analytics_videos SET title='topic-' || id");
+  const memory = await performanceMemory(env, "default");
+  assert.match(memory, /instagram\/reels\/2–6.*topic-1/);
+  assert.doesNotMatch(memory, /topic-6/);
+  assert.match(memory.split("Already Published")[1], /\[\{"platform":"instagram","title":"topic-5"/);
+  env.sql.exec("UPDATE analytics_videos SET views=300");
+  assert.doesNotMatch(await performanceMemory(env, "default"), /View leaders/);
+});

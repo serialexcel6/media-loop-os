@@ -188,3 +188,61 @@ test("a second page issue opens its slot with a working return path, external UR
   await tap(card.find(data => data.startsWith("cal_done:")));
   assert.equal(env.sql.prepare("SELECT count(*) n FROM calendar_slots WHERE status='published'").get().n, 0);
 });
+
+test("one outage stays quiet and repeated uncertainty is advisory", async t => {
+  const { env, now } = fixture(t);
+  env.THREADS_ACCESS_TOKEN = "private";
+  fetch.mock.mockImplementation(async () => Response.json({}, { status: 503 }));
+  const run = minutes => remoteChecks(env, "default", [{ platform: "threads", format: "text", slot_id: "a" }],
+    { thAuto: true }, now + minutes * 60000);
+  assert.equal((await run(0)).size, 0);
+  assert.equal((await run(2)).size, 0);
+  assert.equal((await run(5)).get("a"), "cal_probe_inconclusive");
+  assert.equal(fetch.mock.calls.length, 2);
+  fetch.mock.mockImplementation(async () => Response.json({ id: "ok" }));
+  assert.equal((await run(12)).size, 0);
+});
+
+for (const [platform, format, tier] of [["instagram", "reels", "t3"], ["tiktok", "video", "t4"]]) {
+  test(platform + " starts once on schedule without a click despite an inconclusive check", async t => {
+    const { runCalendarReminders } = await import("../src/calendar.js");
+    const { env, now } = fixture(t);
+    t.mock.timers.enable({ apis: ["Date"], now });
+    env.sql.exec("INSERT INTO settings(key,value) VALUES ('ig_publish_mode','auto'),('tiktok_publish_mode','inbox')");
+    env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES ('j','default','Sample','scheduled',?)")
+      .run(JSON.stringify({ tier, drive_file_id: "file" }));
+    env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,title,target_tier) VALUES ('a','default',?,?,?,'ready','j','Sample',?)")
+      .run(new Date(now + 3600000).toISOString(), platform, format, tier);
+    env.sql.prepare("INSERT INTO settings(key,value) VALUES (?,?)").run("probeAccount:" + JSON.stringify(["default", platform]),
+      JSON.stringify({ reason: "cal_probe_inconclusive", until: now + 3700000 }));
+    const dispatches = () => fetch.mock.calls.filter(call => JSON.parse(call.arguments[1].body || "{}").inputs?.only === platform);
+    await runCalendarReminders(env);
+    t.mock.timers.tick(55 * 60000);
+    await runCalendarReminders(env);
+    assert.equal(dispatches().length, 0);
+    t.mock.timers.tick(5 * 60000);
+    await runCalendarReminders(env);
+    await runCalendarReminders(env);
+    assert.equal(dispatches().length, 1);
+    assert.equal(env.sql.prepare("SELECT status FROM calendar_slots WHERE slot_id='a'").get().status, "dispatched");
+  });
+}
+
+test("early TikTok Inbox launch retires the card and cannot replay at the scheduled time", async t => {
+  const { handleCalendarCallback, slotButtonId, runCalendarReminders } = await import("../src/calendar.js");
+  const { env, now } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('tiktok_publish_mode','inbox');
+    INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES ('j','default','Sample','scheduled','{"tier":"t4","drive_file_id":"file"}')`);
+  env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,title,target_tier) VALUES ('a','default',?,'tiktok','video','ready','j','Sample','t4')")
+    .run(new Date(now + 53 * 60000).toISOString());
+  const revision = await slotButtonId(env.sql.prepare("SELECT * FROM calendar_slots WHERE slot_id='a'").get());
+  const tap = () => handleCalendarCallback(env, {}, 1, { id: "test", message: { message_id: 8 } }, "cal_pub_now", revision);
+  await tap();
+  const edit = fetch.mock.calls.find(call => String(call.arguments[0]).includes("editMessageReplyMarkup"));
+  assert.equal(JSON.parse(edit.arguments[1].body).reply_markup.inline_keyboard[0][0].callback_data, "cal_open:a");
+  await tap();
+  t.mock.timers.tick(53 * 60000);
+  await runCalendarReminders(env);
+  assert.equal(fetch.mock.calls.filter(call => JSON.parse(call.arguments[1].body || "{}").inputs?.only === "tiktok").length, 1);
+});
