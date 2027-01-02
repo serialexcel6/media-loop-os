@@ -7,6 +7,8 @@ import { handleCalendarCallback, finalizeCalendarSlotResult, runCalendarReminder
 import { deliveryLabel, slotReceipt } from "../src/calendar/base.js";
 import { claimCalendarRun } from "../src/calendar/receipts.js";
 
+import { acknowledgeDispatch, flagLateDeliveries } from "../src/calendar/delivery.js";
+
 function fixture(t) {
   const env = setup(t);
   env.TELEGRAM_CHAT_ID = "1";
@@ -109,4 +111,100 @@ test("diagnostics flags stalled jobs by brand and reports missing analytics with
   assert.match(messages()[0].text, /Production · active 1 · check 1/);
   assert.match(messages()[0].text, /Could not check analytics links/);
   assert.ok(messages()[0].reply_markup.inline_keyboard.flat().some(btn => btn.callback_data === "cal_work:0"));
+});
+
+
+test("fast Instagram result wins before dispatch response without a stale waiting message", async t => {
+  const { env, read, messages } = fixture(t);
+  env.GH_DISPATCH_TOKEN = "mock";
+  env.sql.exec(`INSERT INTO settings(key,value) VALUES ('ig_publish_mode','auto');
+    UPDATE jobs SET video_meta_json='{"tier":"t3","drive_file_id":"video"}';
+    UPDATE calendar_slots SET format='reels', target_tier='t3'`);
+  env.sql.prepare("UPDATE calendar_slots SET scheduled_utc=?").run(new Date().toISOString());
+  let sends = 0;
+  fetch.mock.mockImplementation(async (url, init) => {
+    if (JSON.parse(init.body || "{}").inputs?.only === "instagram") {
+      sends++;
+      await finalizeCalendarSlotResult(env, { slotId: "a", status: "published", externalId: "ig-id" });
+    }
+    return Response.json({ ok: true });
+  });
+  await runCalendarReminders(env);
+  await runCalendarReminders(env);
+  assert.equal(sends, 1);
+  assert.equal(read().external_id, "ig-id");
+  assert.equal(read().status, "published");
+  assert.equal(messages().length, 0);
+});
+
+test("dispatch acknowledgment rejects changed content and preserves an accepted TikTok dispatch", async t => {
+  const { env, read } = fixture(t);
+  env.sql.exec("UPDATE calendar_slots SET platform='tiktok', format='video'");
+  const original = read();
+  env.sql.exec("UPDATE calendar_slots SET status='publishing', title='Replaced'");
+  assert.equal(await acknowledgeDispatch(env, original), false);
+  const replacement = read();
+  assert.equal(await acknowledgeDispatch(env, replacement, { mode: "inbox" }), true);
+  assert.equal(await acknowledgeDispatch(env, replacement), false);
+  assert.equal(slotReceipt(read()).mode, "inbox");
+});
+
+test("late confirmation during the review closes the incident without a stale Telegram alert", async t => {
+  const { env, read, messages } = fixture(t);
+  env.sql.exec("UPDATE calendar_slots SET status='publishing', updated_at=datetime('now','-46 minutes')");
+  const batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async statements => {
+    const result = await batch(statements);
+    await finalizeCalendarSlotResult(env, { slotId: "a", status: "published", externalId: "ig-id" });
+    return result;
+  };
+  assert.equal(await flagLateDeliveries(env, "uk"), 0);
+  assert.equal(read().status, "published");
+  assert.equal(env.sql.prepare("SELECT count(*) AS n FROM interruptions WHERE resolved=0").get().n, 0);
+  assert.equal(messages().length, 0);
+});
+
+test("a delayed reset cannot requeue a held post and the alert names the correct slot", async t => {
+  const { env, read, messages } = fixture(t);
+  env.sql.exec("UPDATE calendar_slots SET status='publishing', title='Пауза', updated_at=datetime('now','-46 minutes')");
+  assert.equal(await flagLateDeliveries(env, "uk"), 1);
+  assert.match(messages()[0].reply_markup.inline_keyboard[0][0].text, /IG.*14:00.*Пауза/);
+  const held = read();
+  const reset = await finalizeCalendarSlotResult(env, { slotId: "a", status: "ready" });
+  assert.equal(reset.ignored, true);
+  assert.deepEqual(read(), held);
+  await finalizeCalendarSlotResult(env, { slotId: "a", status: "published", externalId: "confirmed" });
+  assert.equal(read().status, "published");
+});
+
+test("malformed receipt survives the timeout and a callback", async t => {
+  const { env, read } = fixture(t);
+  env.sql.exec("UPDATE calendar_slots SET status='publishing', updated_at=datetime('now','-1 hour'), publish_receipt_json='{'");
+  const original = read();
+  assert.equal(await flagLateDeliveries(env, "uk"), 0);
+  const result = await finalizeCalendarSlotResult(env, { slotId: "a", status: "published", externalId: "confirmed" });
+  assert.equal(result.error, "invalid_stored_receipt");
+  assert.deepEqual(read(), original);
+});
+
+test("early TikTok confirmation prevents a late waiting notice on manual launch", async t => {
+  const { slotButtonId } = await import("../src/calendar/buttons.js");
+  const { env, read, messages } = fixture(t);
+  env.GH_DISPATCH_TOKEN = "mock";
+  env.sql.exec(`UPDATE calendar_slots SET platform='tiktok', format='video', target_tier='t4';
+    UPDATE jobs SET video_meta_json='{"tier":"t4","drive_file_id":"media"}'`);
+  const before = await slotButtonId(read());
+  fetch.mock.mockImplementation(async (url, init) => {
+    if (JSON.parse(init.body || "{}").inputs?.only === "tiktok") {
+      await finalizeCalendarSlotResult(env, {
+        slotId: "a", status: "manual_required", receipt: { mode: "inbox" }, externalId: "transport",
+      });
+    }
+    return Response.json({ ok: true });
+  });
+  await handleCalendarCallback(env, {}, 1, { id: "tap", message: { message_id: 8 } }, "cal_pub_now", before);
+  assert.equal(read().status, "dispatched");
+  assert.equal(deliveryLabel(slotReceipt(read())), "cal_st_inbox");
+  assert.equal(messages().length, 0);
+  assert.ok(fetch.mock.calls.some(call => String(call.arguments[0]).endsWith("/editMessageReplyMarkup")));
 });

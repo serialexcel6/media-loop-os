@@ -13,7 +13,7 @@ import { maybeArchiveJobIfComplete } from "./receipts.js";
 import { threadsReceipt } from "./editorial.js";
 import { validReceipt, slotLocation, actionValues, sameSlot } from "./buttons.js";
 import { sendCalendarView, sendSlotCard } from "./cards.js";
-import { completePublicSlides, stageInstagram, dispatchCalendarPost, resolveLateDelivery, holdUnknown } from "./delivery.js";
+import { acknowledgeDispatch, completePublicSlides, stageInstagram, dispatchCalendarPost, resolveLateDelivery, holdUnknown } from "./delivery.js";
 
 // Telegram cards outlive the slot revision. The refresh action always reloads current state.
 export async function retireLaunch(token, chatId, cb, slot, lang) {
@@ -90,9 +90,9 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
         const disp = await dispatchCalendarPost(env, lang, s, { job_id: s.job_id, only: "instagram", slot_id: s.slot_id });
         if (disp.uncertain) return true;
         if (disp?.ok) {
-          const dispRec = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
-          await env.DB.prepare(`UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(dispRec, s.slot_id).run();
+          const waiting = await acknowledgeDispatch(env, s);
           await retireLaunch(token, chatId, cb, s, lang);
+          if (!waiting) return true;
           await sendText(token, chatId, t(lang, "cal_s2_ig", { title: s.title || s.slot_id }));
         } else {
           await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
@@ -178,10 +178,8 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
         const disp = await dispatchCalendarPost(env, lang, s, { job_id: s.job_id, only: "telegram", slot_id: s.slot_id });
         if (disp.uncertain) return true;
         if (disp?.ok) {
-          const dispRec = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
-          await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
-          ).bind(dispRec, s.slot_id).run();
+          const waiting = await acknowledgeDispatch(env, s);
+          if (!waiting) return true;
           await sendText(token, chatId, t(lang, "cal_s2_tg", { title: s.title || s.slot_id }));
         } else {
           await env.DB.prepare(
@@ -236,11 +234,9 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
       });
       if (disp.uncertain) return true;
       if (disp?.ok) {
-        const dispRec = JSON.stringify({ platform: s.platform, stage: "dispatched", dispatched_at: new Date().toISOString() });
-        await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
-        ).bind(dispRec, s.slot_id).run();
+        const waiting = await acknowledgeDispatch(env, s);
         await retireLaunch(token, chatId, cb, s, lang);
+        if (!waiting) return true;
         await sendText(token, chatId, t(lang, isTt ? "cal_s2_tt" : "cal_s2_yt", { title: s.title || s.slot_id }));
       } else {
         await env.DB.prepare(

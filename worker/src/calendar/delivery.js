@@ -5,7 +5,6 @@ import {
   dispatchWorkflow,
   sendText,
   tgApi,
-  recordInterruption,
 } from "../telegram.js";
 import { getActiveBrand } from "../brands.js";
 import { t } from "../i18n.js";
@@ -19,7 +18,7 @@ import {
   deliveryLabel,
   queueJson,
 } from "./base.js";
-import { templateRevision } from "./buttons.js";
+import { actionValues, sameSlot, templateRevision } from "./buttons.js";
 
 import { completePublicSlides, inspectSlot, readModes } from "./preflight.js";
 export { completePublicSlides };
@@ -124,6 +123,23 @@ export async function dispatchCalendarPost(env, lang, slot, inputs) {
   return { ok: false, uncertain: true };
 }
 
+// A fast runner can claim or finish the slot before GitHub answers the dispatch.
+// Only the original publishing revision may issue a "waiting" notification.
+export async function acknowledgeDispatch(env, slot, options = {}) {
+  const receipt = JSON.stringify({
+    platform: slot.platform,
+    ...options,
+    stage: "dispatched",
+    dispatched_at: new Date().toISOString(),
+  });
+  const result = await env.DB.prepare(`
+    UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1,
+      publish_receipt_json=?, updated_at=datetime('now')
+    WHERE slot_id=? AND ${sameSlot}
+  `).bind(receipt, slot.slot_id, ...actionValues({ ...slot, status: "publishing" })).run();
+  return result.meta?.changes === 1;
+}
+
 function lateReason(slotId) {
   return `Missing publication receipt after 45 min (slot ${slotId})`;
 }
@@ -138,8 +154,9 @@ export async function resolveLateDelivery(env, brand, slotId) {
 export async function flagLateDeliveries(env, lang) {
   const brand = await getActiveBrand(env);
   const pending = await env.DB.prepare(
-    `SELECT slot_id, job_id, platform, status, updated_at, publish_receipt_json
+    `SELECT slot_id, job_id, platform, title, scheduled_utc, status, updated_at, publish_receipt_json
      FROM calendar_slots WHERE brand_slug = ? AND datetime(updated_at) <= datetime('now','-45 minutes')
+       AND CASE WHEN json_valid(publish_receipt_json) THEN json_type(publish_receipt_json) IN ('null','object') ELSE 0 END
        AND (status = 'publishing' OR (status = 'dispatched' AND
          CASE WHEN json_valid(publish_receipt_json) THEN
            json_extract(publish_receipt_json,'$.stage') = 'dispatched'
@@ -148,17 +165,39 @@ export async function flagLateDeliveries(env, lang) {
   ).bind(brand).all();
   const buttons = [], notices = [];
   for (const row of pending.results || []) {
-    const receipt = { ...slotReceipt(row), confirmed_status: "manual_required",
-      mode: "unconfirmed", review_at: new Date().toISOString() };
-    const result = await env.DB.prepare(
-      `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
-       WHERE slot_id=? AND brand_slug=? AND job_id=? AND status=? AND updated_at=? AND publish_receipt_json=?`
-    ).bind(JSON.stringify(receipt), row.slot_id, brand, row.job_id, row.status, row.updated_at, row.publish_receipt_json).run();
-    if (!result.meta?.changes) continue;
-    await recordInterruption(env, { brandSlug: brand, jobId: row.job_id,
-      reason: lateReason(row.slot_id) }).catch(()=>console.warn("[calendar] interruption record unavailable"));
-    notices.push([brand,row.slot_id,JSON.stringify(receipt)]);
-    buttons.push([{ text: PLATFORMS[row.platform]?.name || row.platform, callback_data: `cal_open:${row.slot_id}` }]);
+    const receipt = JSON.stringify({
+      ...slotReceipt(row),
+      confirmed_status: "manual_required",
+      mode: "unconfirmed",
+      review_at: new Date().toISOString(),
+      review_id: crypto.randomUUID(),
+    });
+    // Bind the interruption to this exact claim in the same D1 transaction.
+    const [result] = await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
+        WHERE slot_id=? AND brand_slug=? AND job_id IS ? AND status=? AND updated_at=? AND publish_receipt_json IS ?
+      `).bind(receipt, row.slot_id, brand, row.job_id, row.status, row.updated_at, row.publish_receipt_json),
+      env.DB.prepare(`
+        INSERT INTO interruptions(job_id, brand_slug, rule_number, reason, resolved)
+        SELECT job_id, brand_slug, 6, ?, 0 FROM calendar_slots
+        WHERE slot_id=? AND brand_slug=? AND status='dispatched' AND publish_receipt_json=?
+      `).bind(lateReason(row.slot_id), row.slot_id, brand, receipt),
+    ]);
+    if (result.meta?.changes) notices.push({ row, receipt });
+  }
+  const active = [];
+  for (const { row, receipt } of notices) {
+    const current = await env.DB.prepare(`
+      SELECT 1 FROM calendar_slots WHERE brand_slug=? AND slot_id=?
+        AND status='dispatched' AND publish_receipt_json=?
+    `).bind(brand, row.slot_id, receipt).first();
+    if (!current) continue;
+    active.push([brand, row.slot_id, receipt]);
+    const platform = PLATFORMS[row.platform]?.short || row.platform;
+    const title = trimShort(String(row.title || "").replace(/\s+/g, " "), 32);
+    const label = [platform, formatKyivLabel(row.scheduled_utc), title].filter(Boolean).join(" · ");
+    buttons.push([{ text: label, callback_data: "cal_open:" + row.slot_id }]);
   }
   if (buttons.length) {
     const notice = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
@@ -167,7 +206,7 @@ export async function flagLateDeliveries(env, lang) {
     }).catch(()=>null);
     // Only rearm the owner reminder. A late platform receipt always wins.
     if (!notice?.ok) {
-      await env.DB.batch(notices.map(args => env.DB.prepare(`
+      await env.DB.batch(active.map(args => env.DB.prepare(`
         UPDATE calendar_slots SET reminder_sent=0 WHERE brand_slug=? AND slot_id=?
           AND status='dispatched' AND publish_receipt_json=?
       `).bind(...args)));
