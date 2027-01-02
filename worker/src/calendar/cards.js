@@ -166,7 +166,8 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       (tab === "gaps" ? ` AND ${GAP_SQL}` : "") + (platform ? " AND platform=?" : "");
     const args = tab === "later" ? [brandSlug, weekEnd] : [brandSlug, tab === "gaps" ? now.toISOString() : startTodayUtc, end];
     if (platform) args.push(platform);
-    const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM calendar_slots WHERE ${where}`).bind(...args).first();
+    const count = await env.DB.prepare(`SELECT COUNT(*) AS n,
+      COUNT(*) FILTER (WHERE status='published') AS done FROM calendar_slots WHERE ${where}`).bind(...args).first();
     const pages = Math.max(1, Math.ceil(count.n / pageSize));
     const page = Math.min(Number(match?.[2] || 0), pages - 1);
     const rows = await env.DB.prepare(
@@ -179,6 +180,17 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       ? t(lang, "cal_today_hdr", { dow: getKyivParts(now).dowLabel, ddmm: getKyivParts(now).ddmm })
       : t(lang, `cal_${tab}_hdr`, { n: count.n });
     const lines = [header + (pages > 1 ? ` · ${page + 1}/${pages}` : ""), ""];
+    if (tab === "today" && count.n) {
+      const next = await env.DB.prepare(`SELECT platform,scheduled_utc FROM calendar_slots
+        WHERE ${where} AND status!='published' AND scheduled_utc>=?
+        ORDER BY scheduled_utc,slot_id LIMIT 1`).bind(...args, now.toISOString()).first();
+      const summary = [t(lang, "day_progress", { done: count.done, total: count.n })];
+      if (next) summary.push(t(lang, "day_next", {
+        time: getKyivParts(new Date(next.scheduled_utc)).hhmm,
+        name: PLATFORMS[next.platform]?.short || escapeHtml(next.platform)
+      }));
+      lines.splice(1, 0, summary.join("  ·  "));
+    }
     if (!visible.length) lines.push(t(lang, tab === "gaps" ? "cal_all_filled" : "cal_no_slots"));
     let lastDay = "";
     let buttons = [];
@@ -190,9 +202,9 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
         lines.push(`<b>${kp.dowLabel} ${kp.ddmm}</b>`);
         lastDay = kp.ymd;
       }
-      const tag = formatSlotTag(s.platform, s.format, s.target_tier || "");
+      const tag = escapeHtml(formatSlotTag(s.platform, s.format, tab === "today" ? "" : s.target_tier || ""));
       const waiting = waitingForText(s, now.getTime());
-      const title = waiting ? t(lang, "cal_auto_text")
+      const title = waiting ? t(lang, "day_auto")
         : s.title ? escapeHtml(trimShort(s.title.replace(/\s+/g, " "), 34))
         : t(lang, s.status === "draft" ? "cal_draft_lbl" : "cal_empty_lbl");
       const pos = index + 1;
@@ -232,7 +244,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
   if (tab!=="channels") controls.unshift({text:t(lang,"cal_channels"),callback_data:"cal_view:channels"});
   if (platform && tab.startsWith("p_")) kb.push([{text:t(lang,"cal_nav_grid")+" · "+PLATFORMS[platform].name,callback_data:"cal_view:schedule_"+platform}]);
   kb.push(controls);
-  if (["today","week","gaps","channels"].includes(tab)) kb.push([{text:t(lang,"cal_plan"),callback_data:"cal_plan:0"}]);
+  const showPlan = ["today","week","gaps","channels"].includes(tab);
   // Navigation bar
   kb.push([
     { text: tab === "today" ? `• ${t(lang, "cal_nav_today")} •` : t(lang, "cal_nav_today"), callback_data: "cal_view:today" },
@@ -240,6 +252,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
     { text: tab === "gaps" ? `• ${t(lang, "cal_nav_gaps")} •` : t(lang, "cal_nav_gaps"), callback_data: "cal_view:gaps" },
   ]);
   kb.push([
+    ...(showPlan ? [{ text: t(lang, "cal_plan"), callback_data: "cal_plan:0" }] : []),
     { text: t(lang, "cal_nav_add"), callback_data: "cal_add:start" },
     { text: (tab === "grid" || String(tab).startsWith("grid_")) ? `• ${t(lang, "cal_nav_grid")} •` : t(lang, "cal_nav_grid"), callback_data: "cal_view:grid" },
   ]);
@@ -368,7 +381,9 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
   const canDelete = ["empty", "ready", "draft"].includes(s.status);
   kb.push([
     ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: slotAction("cal_del", await slotButtonId(s), back.startsWith("check~") ? "today~0" : back) }] : []),
-    back.startsWith("check~")
+    back.startsWith("links~")
+      ? { text: t(lang, "review_links"), callback_data: "cal_links:" + back.split("~")[1] }
+      : back.startsWith("check~")
       ? { text: t(lang, "cal_check"), callback_data: "cal_check:" + back.split("~")[1] }
       : { text: t(lang, "cal_btn_back_cal"), callback_data: `cal_view:${back}` },
   ]);

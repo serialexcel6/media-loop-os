@@ -112,7 +112,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "7.0.3";
+const OS_VERSION = "7.0.4";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {

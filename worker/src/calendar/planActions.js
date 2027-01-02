@@ -1,3 +1,4 @@
+import { reviewLinks } from "./review.js";
 import { windowSql, inboxSql } from "./coverage.js";
 import { escapeHtml, sendText, tgApi } from "../telegram.js";
 import { fmtNum, t } from "../i18n.js";
@@ -11,6 +12,11 @@ import { syncLines } from "../syncHealth.js";
 import { readiness } from "./delivery.js";
 
 export async function planActions({ env, chatId, cb, action, arg, lang, token, msgId, brandSlug }) {
+  if (action === "cal_links") {
+    await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
+    await reviewLinks({ env, brandSlug, lang, token, chatId, msgId, arg });
+    return true;
+  }
   if (action === "cal_check") {
     await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
     const check = await readiness(env, brandSlug, lang, arg);
@@ -52,6 +58,7 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
       check.lines.push("", t(lang, "cal_work_summary", work));
       buttons.push([{ text: t(lang, "work_title"), callback_data: "cal_work:0" }]);
     }
+    buttons.push([{ text: t(lang, "review_links"), callback_data: "cal_links:0" }]);
     buttons.push([{ text: t(lang, "an_quality"), callback_data: "analytics_tab:quality" }]);
     buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
       {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
