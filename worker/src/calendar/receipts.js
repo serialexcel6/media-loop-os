@@ -1,6 +1,6 @@
 import { ensureCalendarTables } from "./tables.js";
 import { slotReceipt } from "./base.js";
-import { actionValues, sameSlot, slotButtonId } from "./buttons.js";
+import { actionValues, sameSlot, slotButtonId, validReceipt } from "./buttons.js";
 import { resolveLateDelivery } from "./delivery.js";
 
 // GitHub concurrency serializes runs but a queued replay must not send again.
@@ -73,7 +73,12 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
   }
   // A delivery acknowledgment can arrive after an Inbox confirmation.
   // Only a public result may advance a confirmed draft, never a retry or failure.
+  if (!validReceipt(targetSlot)) return { ok: false, error: "invalid_stored_receipt" };
   const previous = slotReceipt(targetSlot);
+  // A delayed reset must never recreate an automatic send after an uncertain upload.
+  if (targetSlot.status === "dispatched" && previous.mode === "unconfirmed" && cleanStatus === "ready") {
+    return { ok: true, ignored: true, status: "dispatched", slot_id: targetSlot.slot_id };
+  }
   if (targetSlot.platform === "tiktok" && targetSlot.status === "dispatched" &&
       ["inbox", "photo_inbox"].includes(previous.mode) && previous.confirmed_status === "manual_required" &&
       cleanStatus !== "published") {
@@ -117,7 +122,7 @@ export async function finalizeCalendarSlotResult(env, { slotId = "", jobId = "",
     }
     return { ok: true, slot_id: targetSlot.slot_id, status: current.status, external_id: current.external_id, ignored: true };
   }
-  if (slotReceipt(targetSlot).review_at) {
+  if (previous.review_at || cleanStatus === "published") {
     await resolveLateDelivery(env, targetSlot.brand_slug, targetSlot.slot_id);
   }
   if (dbStatus === "published" && targetSlot.job_id) {

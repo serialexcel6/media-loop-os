@@ -13,7 +13,7 @@ import { ensureCalendarTables } from "./tables.js";
 import { maybeArchiveJobIfComplete } from "./receipts.js";
 import { threadsSourceNote, threadsReceipt, generateSlotContent } from "./editorial.js";
 import { validReceipt, actionValues, sameSlot, slotButtonId } from "./buttons.js";
-import { completePublicSlides, stageInstagram, deferRejected, resumeRejected, dispatchRejected, dispatchCalendarPost, flagLateDeliveries, reviewDue, holdUnknown } from "./delivery.js";
+import { acknowledgeDispatch, completePublicSlides, stageInstagram, deferRejected, resumeRejected, dispatchRejected, dispatchCalendarPost, flagLateDeliveries, reviewDue, holdUnknown } from "./delivery.js";
 import { sendManualReminder } from "./manual.js";
 
 export async function runCalendarReminders(env) {
@@ -197,10 +197,7 @@ export async function runCalendarReminders(env) {
       });
       if (dispatch?.uncertain || await deferRejected(env,s,dispatch,"auto")) continue;
       if (dispatch?.ok) {
-        const dispReceipt = JSON.stringify({ platform: "telegram", stage: "dispatched", dispatched_at: new Date().toISOString() });
-        await env.DB.prepare(
-          `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
-        ).bind(dispReceipt, s.slot_id).run();
+        if (!await acknowledgeDispatch(env, s)) continue;
         await sendText(
           env.TELEGRAM_BOT_TOKEN,
           String(env.TELEGRAM_CHAT_ID),
@@ -319,10 +316,7 @@ export async function runCalendarReminders(env) {
           });
           if (dispatch?.uncertain || await deferRejected(env,s,dispatch,"auto")) continue;
           if (dispatch?.ok) {
-            const dispReceipt = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
-            await env.DB.prepare(
-              `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
-            ).bind(dispReceipt, s.slot_id).run();
+            if (!await acknowledgeDispatch(env, s)) continue;
             await sendText(
               env.TELEGRAM_BOT_TOKEN,
               String(env.TELEGRAM_CHAT_ID),
@@ -450,10 +444,7 @@ export async function runCalendarReminders(env) {
         });
         if (dispatch?.uncertain || await deferRejected(env,s,dispatch,ttMode)) continue;
         if (dispatch?.ok) {
-          const dispReceipt = JSON.stringify({ platform: "tiktok", mode: ttMode, stage: "dispatched", dispatched_at: new Date().toISOString() });
-          await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
-          ).bind(dispReceipt, s.slot_id).run();
+          if (!await acknowledgeDispatch(env, s, { mode: ttMode })) continue;
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
@@ -487,10 +478,7 @@ export async function runCalendarReminders(env) {
         });
         if (dispatch?.uncertain || await deferRejected(env,s,dispatch,ytPriv)) continue;
         if (dispatch?.ok) {
-          const dispReceipt = JSON.stringify({ platform: "youtube", privacy: ytPriv, stage: "dispatched", dispatched_at: new Date().toISOString() });
-          await env.DB.prepare(
-            `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
-          ).bind(dispReceipt, s.slot_id).run();
+          if (!await acknowledgeDispatch(env, s, { privacy: ytPriv })) continue;
           await sendText(
             env.TELEGRAM_BOT_TOKEN,
             String(env.TELEGRAM_CHAT_ID),
