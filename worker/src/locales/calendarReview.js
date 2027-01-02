@@ -1,0 +1,50 @@
+export const calendarReview = {
+  uk: {
+    day_progress: "Вийшло {done}/{total}",
+    day_next: "Далі о {time} · {name}",
+    day_auto: "Автотекст за 15 хв до виходу",
+    review_links: "🔍 Без зв’язку з аналітикою",
+    review_period: "За 14 днів · час за Києвом",
+    review_hint: "Статистика може бути в загальному звіті. Повторно публікувати не потрібно.",
+    review_empty: "Усі доступні публікації мають зв’язок з аналітикою.",
+    review_recent: "Перші 24 год · очікуємо дані",
+    review_inbox: "Є ID чернетки TikTok, бракує ID допису",
+    review_id: "Немає однозначного збігу за ID",
+    review_none: "Немає імпорту в межах ±1 год",
+    review_many: "Кілька можливих збігів",
+    review_check: "Є допис у межах ±1 год · збіг не підтверджено",
+    review_open: "Відкрий картку за номером"
+  },
+  ru: {
+    day_progress: "Вышло {done}/{total}",
+    day_next: "Далее в {time} · {name}",
+    day_auto: "Автотекст за 15 мин до выхода",
+    review_links: "🔍 Без связи с аналитикой",
+    review_period: "За 14 дней · время по Киеву",
+    review_hint: "Статистика может быть в общем отчёте. Повторно публиковать не нужно.",
+    review_empty: "Все доступные публикации связаны с аналитикой.",
+    review_recent: "Первые 24 ч · ожидаем данные",
+    review_inbox: "Есть ID черновика TikTok, нет ID поста",
+    review_id: "Нет однозначного совпадения по ID",
+    review_none: "Нет импорта в пределах ±1 ч",
+    review_many: "Несколько возможных совпадений",
+    review_check: "Есть пост в пределах ±1 ч · совпадение не подтверждено",
+    review_open: "Открой карточку по номеру"
+  },
+  en: {
+    day_progress: "Published {done}/{total}",
+    day_next: "Next at {time} · {name}",
+    day_auto: "Auto text 15 min before posting",
+    review_links: "🔍 Unlinked calendar posts",
+    review_period: "Last 14 days · Kyiv time",
+    review_hint: "Totals may already include these posts. No need to publish again.",
+    review_empty: "All eligible posts are linked to analytics.",
+    review_recent: "First 24h · awaiting data",
+    review_inbox: "TikTok draft ID only, no public ID",
+    review_id: "No unique ID match",
+    review_none: "No import within ±1h",
+    review_many: "Multiple possible matches",
+    review_check: "Post within ±1h · match unconfirmed",
+    review_open: "Open a card by number"
+  }
+};

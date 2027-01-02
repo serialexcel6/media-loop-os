@@ -65,7 +65,7 @@ export async function handleCalendarCallback(env, ctx, chatId, cb, action, arg) 
     action="cal_attach";
     arg=selection.s.slot_id+"|"+selection.j.job_id;
   }
-  if (!["cal_autotime", "cal_view", "cal_open", "cal_fill_next", "cal_tpl_toggle"].includes(action)) await ensureCalendarTables(env);
+  if (!["cal_links", "cal_autotime", "cal_view", "cal_open", "cal_fill_next", "cal_tpl_toggle"].includes(action)) await ensureCalendarTables(env);
 
   const request = { env, ctx, chatId, cb, action, arg, lang, token, msgId, brandSlug, checkedSlot, fromPlan, selection };
   if (await planActions(request)) return true;

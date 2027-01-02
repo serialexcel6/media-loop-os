@@ -6,7 +6,7 @@ export function slotAction(action, id, back) {
 
 export function slotLocation(arg) {
   const [id, from] = String(arg).split("|");
-  const back = /^(today|week|gaps|later|check|p_[a-z]+)~\d{1,6}$/.test(from) ? from : "today";
+  const back = /^(today|week|gaps|later|check|links|p_[a-z]+)~\d{1,6}$/.test(from) ? from : "today";
   return { id, back };
 }
 
