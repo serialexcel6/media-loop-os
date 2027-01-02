@@ -1,3 +1,4 @@
+import { markDaily, syncAlerts } from "./syncHealth.js";
 import { readiness, FORMAT_LABELS, PLATFORMS, getCalendarDigestSummary, slotReceipt, statusIcon } from "./calendar.js";
 /**
  * MediaLoop OS — Limits Registry, Morning Page & YouTube Privacy Settings
@@ -685,19 +686,8 @@ export async function checkSystemHealthAlerts(env, activeBrand = "") {
   const today = new Date().toISOString().slice(0, 10);
   const alerts = [];
 
-  const markOnce = async (key) => {
-    try {
-      const existing = await env.DB.prepare(`SELECT value FROM settings WHERE key = ?`).bind(key).first();
-      if (existing?.value === today) return false;
-      await env.DB.prepare(
-        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-      ).bind(key, today).run();
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const markOnce = key => markDaily(env, key, today);
+  alerts.push(...await syncAlerts(env, brand, uiLang, markOnce));
 
   if (env.TAVILY_API_KEY) {
     const tv = await getTavilyMonthlyUsage(env).catch(() => null);

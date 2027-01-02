@@ -172,6 +172,7 @@ async function fetchMediaInsights(apiBase, mediaId, token) {
       const res = await fetch(url);
       if (!res.ok) continue;
       const data = await res.json().catch(() => ({}));
+      if (!Array.isArray(data?.data) || !data.data.length) continue;
       const out = { views: 0, reach: 0, saved: 0, shares: 0 };
       for (const item of data?.data || []) {
         const name = String(item?.name || "");
@@ -181,7 +182,7 @@ async function fetchMediaInsights(apiBase, mediaId, token) {
       return out;
     } catch {}
   }
-  return { views: 0, reach: 0, saved: 0, shares: 0 };
+  return { unavailable: true };
 }
 
 export async function syncInstagramAnalytics(env, brandSlug) {
@@ -215,7 +216,7 @@ export async function syncInstagramAnalytics(env, brandSlug) {
 
   const meRes = await fetch(`${apiBase}/${profileTarget}?fields=${profileFields}&access_token=${encodeURIComponent(token)}`);
   const meData = await meRes.json().catch(() => ({}));
-  if (!meRes.ok || meData?.error) {
+  if (!meRes.ok || meData?.error || !(meData.id || meData.user_id)) {
     return { ok: false, reason: formatMetaError(meData, `HTTP ${meRes.status}`) };
   }
 
@@ -234,8 +235,11 @@ export async function syncInstagramAnalytics(env, brandSlug) {
   const items = Array.isArray(mediaJson?.data) ? mediaJson.data : [];
 
   const videos = [];
+  let missingInsights = 0;
   for (const m of items.slice(0, 12)) {
+    if (!m?.id) return { ok: false, reason: "invalid_media" };
     const ins = await fetchMediaInsights(apiBase, m.id, token);
+    if (ins.unavailable) missingInsights++;
     const caption = String(m.caption || "").replace(/\s+/g, " ").trim();
     const kind = String(m.media_product_type || m.media_type || "POST").toUpperCase();
     const title = (caption || `Instagram ${kind} #${String(m.id).slice(-5)}`).slice(0, 90);
@@ -266,6 +270,7 @@ export async function syncInstagramAnalytics(env, brandSlug) {
     followers,
     media_count: mediaCount,
     posts_synced: videos.length,
+    partial: missingInsights > 0 || (!videos.length && mediaCount > 0),
     updated_at: new Date().toISOString(),
   };
 

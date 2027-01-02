@@ -1,10 +1,4 @@
-/**
- * MediaLoop OS — Stage 4.2 Closed Analytics Loop & Conveyor Slot Engine
- * Tracks per-video YouTube & TikTok metrics (basic + deep retention/watch-time/saves/FYP)
- * in Cloudflare D1, detects view spikes on older videos, feeds winning & losing patterns
- * directly back into /signals and /new prompts, and powers /analytics & /log_tt.
- */
-
+import { appendImportClocks, syncNote, trackSync } from "./syncHealth.js";
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, getKyivDateParts, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
 import { getTikTokAccount, handleTikTokSetupCommand } from "./tiktok.js";
@@ -295,6 +289,7 @@ export async function upsertAnalytics(env, payload) {
     );
   }
 
+  appendImportClocks(env, batchStmts, brandSlug, videos);
   for (let i = 0; i < batchStmts.length; i += 40) {
     await env.DB.batch(batchStmts.slice(i, i + 40));
   }
@@ -697,7 +692,7 @@ async function fetchTelegramPublicPosts(username, limit = 20) {
         Accept: "text/html",
       },
     });
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const html = await res.text();
     const parts = html.split('data-post="');
     const posts = [];
@@ -707,7 +702,7 @@ async function fetchTelegramPublicPosts(username, limit = 20) {
       if (!postIdMatch) continue;
       const postSlug = postIdMatch[1].trim();
       const numId = postSlug.split("/")[1];
-      if (!numId || !/^\d+$/.test(numId)) continue;
+      if (postSlug.split("/")[0].toLowerCase() !== uname.toLowerCase() || !/^\d+$/.test(numId)) continue;
 
       const viewsMatch = chunk.match(/class="tgme_widget_message_views"[^>]*>([^<]+)</i);
       const views = viewsMatch ? parseTgCount(viewsMatch[1]) : 0;
@@ -721,7 +716,7 @@ async function fetchTelegramPublicPosts(username, limit = 20) {
 
       posts.push({
         platform: "telegram",
-        video_id: `tg_${postSlug.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+        video_id: `tg_${uname}_${numId}`,
         title,
         views,
         likes: 0,
@@ -733,7 +728,7 @@ async function fetchTelegramPublicPosts(username, limit = 20) {
     }
     return posts.slice(-limit);
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -749,11 +744,12 @@ export async function syncTelegramAnalytics(env, brandSlug) {
 
   const username = String(chatRes?.result?.username || cfg.username || "").replace(/^@+/, "").trim();
   const title = String(chatRes?.result?.title || cfg.title || (username ? `@${username}` : cfg.chat_id)).trim();
-  const members = cntRes?.ok ? Number(cntRes.result || 0) : 0;
+  const members = cntRes?.ok ? Number(cntRes.result || 0) : null;
 
   let posts = [];
   if (username) {
     posts = await fetchTelegramPublicPosts(username, 20);
+    if (!posts) return { ok: false, reason: "feed_unavailable" };
     if (posts.length) {
       await upsertAnalytics(env, { brand_slug: slug, videos: posts });
     }
@@ -768,7 +764,7 @@ export async function syncTelegramAnalytics(env, brandSlug) {
     updated_at: new Date().toISOString(),
   };
 
-  await env.DB.prepare(
+  if (chatRes?.ok && cntRes?.ok && posts.length) await env.DB.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
   ).bind(`tg_stats_${slug}`, JSON.stringify(statsObj)).run();
@@ -781,7 +777,7 @@ export async function syncTelegramAnalytics(env, brandSlug) {
     ).bind(`tg_channel_${slug}`, JSON.stringify(updatedCfg)).run();
   }
 
-  return { ok: Boolean(chatRes?.ok || cntRes?.ok || posts.length), ...statsObj };
+  return { ok: !!chatRes?.ok, reason: chatRes?.ok ? "" : "access", partial: !cntRes?.ok, ...statsObj };
 }
 
 export async function handleSetTgChannelCommand(env, chatId, trimmed) {
@@ -1245,8 +1241,8 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
   const lang = await getUiLang(env);
   const active = await getActiveBrand(env);
   const [tgSync, igSync, xSync, thSync] = await Promise.all([
-    syncTelegramAnalytics(env, active).catch(() => null),
-    syncInstagramAnalytics(env, active).catch(() => null),
+    trackSync(env, active, "telegram", syncTelegramAnalytics).catch(() => null),
+    trackSync(env, active, "instagram", syncInstagramAnalytics).catch(() => null),
     syncXAnalytics(env, active).catch(() => null),
     syncThreadsAnalytics(env, active).catch(() => null),
   ]);
@@ -1260,13 +1256,9 @@ export async function handleSyncAnalyticsCommand(env, chatId) {
     tier: "t4",
   });
   const extraNotes = [];
-  if (tgSync?.ok) {
-    extraNotes.push(t(lang, "an_sync_tg", { m: fmtN(tgSync.members || 0, lang), p: Number(tgSync.posts_synced || 0) }));
-  }
-  if (igSync?.ok) {
-    extraNotes.push(t(lang, "an_sync_ig", { m: fmtN(igSync.followers || 0, lang), p: Number(igSync.posts_synced || 0) }));
-  } else if (igSync?.reason && igSync.reason !== "no_token") {
-    extraNotes.push(`⚠️ Instagram: ${igSync.reason}`);
+  for (const [result, key] of [[tgSync, "tg"], [igSync, "ig"]]) {
+    const note = syncNote(result, lang, key, fmtN);
+    if (note) extraNotes.push(note);
   }
   if (xSync?.ok) {
     extraNotes.push(t(lang, "an_sync_x", { m: fmtN(xSync.followers || 0, lang), p: Number(xSync.posts_synced || 0) }));

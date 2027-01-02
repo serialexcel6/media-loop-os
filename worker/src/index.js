@@ -1,3 +1,4 @@
+import { trackSync, dispatchStatus } from "./syncHealth.js";
 import { receiveResult } from "./calendar/receipts.js";
 import { probeRoute } from "./calendar/remoteChecks.js";
 import { registerJob, saveProduction } from "./production.js";
@@ -111,7 +112,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "7.0.0";
+const OS_VERSION = "7.0.1";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -1472,25 +1473,24 @@ export default {
       } catch {}
     };
 
-    // Phase 1A (04:30 UTC): Own-channel analytics sync + dispatch YT/TT analytics FIRST (10 min before strategy)
+    // Collect analytics before strategy.
     if (cron === "30 4 * * *") {
       try {
         const active = await getActiveBrand(env);
-        const now = new Date();
         await Promise.all([
           cleanScreens(env).catch((e) => notifyCronError("screen_cleanup", e)),
-          syncTelegramAnalytics(env, active).catch((e) => notifyCronError("sync_tg", e)),
-          syncInstagramAnalytics(env, active).catch((e) => notifyCronError("sync_ig", e)),
+          trackSync(env, active, "telegram", syncTelegramAnalytics).catch((e) => notifyCronError("sync_tg", e)),
+          trackSync(env, active, "instagram", syncInstagramAnalytics).catch((e) => notifyCronError("sync_ig", e)),
           syncThreadsAnalytics(env, active).catch((e) => notifyCronError("sync_threads", e)),
           syncXAnalytics(env, active).catch((e) => notifyCronError("sync_x", e)),
           dispatchWorkflow(env, RENDER_WORKFLOW, {
             brand: active,
             topic: "sync_analytics_cron",
             voice: env.DEFAULT_VOICE || "Algenib",
-            job_id: `cron_${now.toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
+            job_id: `cron_${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 12)}`,
             mode: "sync_analytics",
             tier: "t4",
-          }).catch((e) => notifyCronError("dispatch_analytics", e)),
+          }).then(dispatchStatus).catch(() => notifyCronError("dispatch_analytics", "GitHub dispatch failed")),
         ]);
       } catch (err) {
         await notifyCronError("phase1a_analytics", err);
@@ -1498,7 +1498,7 @@ export default {
       return;
     }
 
-    // Phase 1B (04:40 UTC): Competitor radar + bi-weekly AI Council strategy (Mon/Thu, after fresh analytics) + Sunday D1 backup
+    // Strategy and Sunday backup.
     if (cron === "40 4 * * *") {
       try {
         const active = await getActiveBrand(env);
