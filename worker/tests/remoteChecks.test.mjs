@@ -197,7 +197,10 @@ test("one outage stays quiet and repeated uncertainty is advisory", async t => {
     { thAuto: true }, now + minutes * 60000);
   assert.equal((await run(0)).size, 0);
   assert.equal((await run(2)).size, 0);
-  assert.equal((await run(5)).get("a"), "cal_probe_inconclusive");
+  assert.equal((await run(5)).size, 0);
+  const state = JSON.parse(env.sql.prepare("SELECT value FROM settings WHERE key GLOB 'probeAccount:*'").get().value);
+  assert.equal(state.code, "http_503");
+  assert.equal(state.reason, "cal_probe_inconclusive");
   assert.equal(fetch.mock.calls.length, 2);
   fetch.mock.mockImplementation(async () => Response.json({ id: "ok" }));
   assert.equal((await run(12)).size, 0);
@@ -245,4 +248,43 @@ test("early TikTok Inbox launch retires the card and cannot replay at the schedu
   t.mock.timers.tick(53 * 60000);
   await runCalendarReminders(env);
   assert.equal(fetch.mock.calls.filter(call => JSON.parse(call.arguments[1].body || "{}").inputs?.only === "tiktok").length, 1);
+});
+
+test("an inconclusive IG profile does not mask Drive or trigger an early owner alert", async t => {
+  const { savedIssue } = await import("../src/calendar/remoteChecks.js");
+  const { env, now, row } = fixture(t);
+  const slot = { ...row, brand_slug: "default", platform: "instagram", format: "reels", status: "ready" };
+  env.sql.prepare("INSERT INTO settings(key,value) VALUES (?,?)")
+    .run('probeAccount:["default","instagram"]', JSON.stringify({ reason: "cal_probe_inconclusive", until: now + 360000 }));
+  env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,topic,status,video_meta_json) VALUES ('j','default','Sample','scheduled',?)")
+    .run(slot.metadata);
+  env.sql.prepare("INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,job_id,title,target_tier,drive_url) VALUES ('slot','default',?,'instagram','reels','ready','j','Sample','t3','https://drive.google.com/file/d/media/view')")
+    .run(slot.scheduled_utc);
+  const modes = { igAuto: true };
+  await checkUpcoming(env, "default", "uk", now, modes);
+  assert.equal(fetch.mock.calls.some(call => String(call.arguments[0]).includes("sendMessage")), false);
+  assert.equal(await savedIssue(env, slot, modes, now), "");
+  const updated = env.sql.prepare("UPDATE settings SET value=? WHERE key GLOB 'mediaCheck:*'")
+    .run(JSON.stringify({ start: now, result: "missing" }));
+  assert.equal(updated.changes, 1);
+  assert.equal(await savedIssue(env, slot, modes, now), "cal_probe_drive");
+  await checkUpcoming(env, "default", "uk", now, modes);
+  assert.ok(fetch.mock.calls.some(call => String(call.arguments[0]).includes("sendMessage")));
+});
+
+test("profile exceptions never store tokens or send a false reconnect alert", async t => {
+  const { env, now } = fixture(t);
+  env.THREADS_ACCESS_TOKEN = "private";
+  fetch.mock.mockImplementation(async () => { throw new TypeError("private"); });
+  const run = minutes => remoteChecks(env, "default", [{ platform: "threads", format: "text", slot_id: "a" }],
+    { thAuto: true }, now + minutes * 60000);
+  assert.equal((await run(0)).size, 0);
+  assert.equal((await run(5)).size, 0);
+  const logged = env.sql.prepare("SELECT value FROM settings WHERE key GLOB 'probeAccount:*'").get().value;
+  assert.doesNotMatch(logged, /private/);
+  assert.equal(JSON.parse(logged).code, "TypeError");
+  fetch.mock.mockImplementation(async () => Response.json({}));
+  assert.equal((await run(12)).size, 0);
+  fetch.mock.mockImplementation(async () => Response.json({}, { status: 401 }));
+  assert.equal((await run(17)).get("a"), "cal_probe_auth");
 });

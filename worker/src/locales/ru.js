@@ -149,6 +149,7 @@ export default {
   sig_slot: "📅 <b>Окно в календаре:</b> {label}{plat}",
   sig_rec_with: "✨ <b>Рекомендую {tier}:</b> {reason}",
   sig_rec_plain: "✨ <b>Рекомендую формат:</b> {tier}",
+  sig_covered: "Эти темы уже были. Повторы не добавлены.",
   sig_fail: "⚠️ Не удалось подобрать свежие сигналы для {name} ({err}). Попробуй позже: /signals",
   sig_err: "⚠️ Ошибка подбора тем: {err}",
   sig_searching_cmd: "📡 Ищу {count} свежие темы дня для «{name}» ({slug})...\nКарточки придут через ~15–20 секунд.",

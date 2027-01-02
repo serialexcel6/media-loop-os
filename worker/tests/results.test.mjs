@@ -67,3 +67,24 @@ test("prompt memory separates comparable leaders from newest titles by brand", a
   env.sql.exec("UPDATE analytics_videos SET views=300");
   assert.doesNotMatch(await performanceMemory(env, "default"), /View leaders/);
 });
+
+test("idea memory covers pending ideas, recent posts and scheduled work without crossing brands", async t => {
+  const { topicHistory, freshSignals } = await import("../src/signalMemory.js");
+  const env = setup(t);
+  seed(env, [1]);
+  env.sql.exec(`UPDATE analytics_videos SET title='Особисті межі';
+    UPDATE calendar_slots SET title='Розмова про довіру', status='ready';
+    INSERT INTO jobs(job_id,brand_slug,topic,status) VALUES ('p','default','Зв’язок','signal_pitch'),('q','other','Нова тема','signal_pitch')`);
+  const history = await topicHistory(env, "default", { blocked: ["Вчора"], sequels: [{ title: "Пауза" }] });
+  const candidates = ["Особисті МЕЖІ!", "Розмова про довіру", "Зв'язок", "вчора", "Пауза", "Нова тема", "нова тема…", "Пауза перед сваркою"]
+    .map((title, index) => ({ title, index }));
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(freshSignals(candidates, history).map(row => row.index), [5, 7]);
+  }
+});
+
+test("a post below the stated threshold is not offered as a hit", async () => {
+  const { partitionEternalTopics } = await import("../src/signals.js");
+  const ledger = partitionEternalTopics([], [{ title: "Звичайна тема", views: 850 }]);
+  assert.equal(ledger.sequels.length, 0);
+});

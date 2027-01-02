@@ -12,40 +12,55 @@ const unavailable = "cal_probe_unknown";
 const reconnect = "cal_probe_auth";
 const minute = 60000;
 
-async function readProfile(url, token, validate) {
+async function readProfile(url, token, validate, diagnostic) {
   try {
     const headers = token ? { Authorization: "Bearer " + token } : {};
     const response = await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(5000) });
+    diagnostic.code = "http_" + response.status;
     if ([401, 403].includes(response.status)) return reconnect;
     if (response.status >= 500 || response.status === 429) return unavailable;
     const data = await response.json();
     if (data?.error?.code === 190) return reconnect;
     if (!response.ok) return unavailable;
-    return validate(data) ? "" : reconnect;
-  } catch {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      diagnostic.code = "invalid_profile";
+      return unavailable;
+    }
+    const match = validate(data);
+    if (match === true) return "";
+    if (match === false) return reconnect;
+    diagnostic.code = "incomplete_profile";
+    return unavailable;
+  } catch (error) {
+    // Never persist the provider URL, response body, error message or tokens.
+    diagnostic.code = ["TimeoutError", "AbortError", "SyntaxError", "TypeError"].includes(error?.name)
+      ? error.name : "request_failed";
     return unavailable;
   }
 }
 
-export async function connection(env, brand, platform, now) {
+export async function connection(env, brand, platform, now, diagnostic = {}) {
   if (platform === "threads") {
     const account = await getThreadsConfig(env, brand);
     if (!account?.access_token) return reconnect;
     return readProfile("https://graph.threads.net/v1.0/me?fields=id", account.access_token,
-      data => data.id && (!account.user_id || String(data.id) === String(account.user_id)));
+      data => data.id && (!account.user_id || String(data.id) === String(account.user_id)), diagnostic);
   }
   if (platform === "instagram") {
     const account = await getInstagramConfig(env, brand);
     if (!account?.access_token) return reconnect;
     const unified = account.api_mode === "unified";
-    if (!account.api_mode || (unified && !account.user_id)) return unavailable;
+    if (!account.api_mode || (unified && !account.user_id)) {
+      diagnostic.code = "profile_not_resolved";
+      return unavailable;
+    }
     const url = unified
       ? "https://graph.facebook.com/v27.0/" + encodeURIComponent(account.user_id) + "?fields=id"
       : "https://graph.instagram.com/v22.0/me?fields=user_id";
     return readProfile(url, account.access_token, data => {
-      const id = unified ? data.id : data.user_id;
+      const id = unified ? data.id : data.user_id || data.id;
       return id && (!account.user_id || String(id) === String(account.user_id));
-    });
+    }, diagnostic);
   }
   if (platform === "tiktok") {
     const account = await getTikTokAccount(env, brand);
@@ -53,10 +68,11 @@ export async function connection(env, brand, platform, now) {
     if (account.scope && !account.scope.split(/[,\s]+/).includes("video.upload")) return reconnect;
     // Only the publisher owns refresh-token rotation.
     if (Date.parse(account.expires_at) <= now) {
+      diagnostic.code = "access_expired";
       return account.refresh_token && Date.parse(account.refresh_expires_at) > now ? unavailable : reconnect;
     }
     return readProfile("https://open.tiktokapis.com/v2/user/info/?fields=open_id", account.access_token,
-      data => data.data?.user?.open_id && data.data.user.open_id === account.open_id);
+      data => data.data?.user?.open_id && data.data.user.open_id === account.open_id, diagnostic);
   }
   if (platform === "telegram") {
     const channel = await getTelegramChannelConfig(env, brand);
@@ -64,7 +80,7 @@ export async function connection(env, brand, platform, now) {
     if (!channel?.chat_id || !bot) return reconnect;
     const params = new URLSearchParams({ chat_id: channel.chat_id, user_id: bot.split(":")[0] });
     return readProfile("https://api.telegram.org/bot" + bot + "/getChatMember?" + params, "", data =>
-      data.ok && (data.result?.status === "creator" || data.result?.can_post_messages === true));
+      data.ok && data.result?.status && (data.result?.status === "creator" || data.result?.can_post_messages === true), diagnostic);
   }
   return "";
 }
@@ -115,12 +131,13 @@ async function cachedConnection(env, brand, platform, now) {
     } catch { /* Recheck a corrupt cache entry. */ }
   }
   // A timeout is not a rejection. Recheck on a later cron tick, never retry dispatch here.
-  let reason = await connection(env, brand, platform, now);
+  const diagnostic = {};
+  let reason = await connection(env, brand, platform, now, diagnostic);
   if (reason === unavailable && previousFailure && now - previousFailure <= 20 * minute) {
     reason = "cal_probe_inconclusive";
   }
   const ttl = reason === unavailable ? 4 : reason ? 6 : 20;
-  const value = JSON.stringify({ reason, checkedAt: now, until: now + ttl * minute });
+  const value = JSON.stringify({ reason, code: diagnostic.code, checkedAt: now, until: now + ttl * minute });
   await env.DB.prepare(`INSERT INTO settings(key,value) VALUES(?,?)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')`).bind(key, value).run();
   return reason === unavailable ? "" : reason;
@@ -154,7 +171,7 @@ function checksYoutube(row, modes) {
   return Boolean(row.platform === "youtube" && modes.ytAuto && ["shorts","long"].includes(row.format));
 }
 
-// The calendar reads the same snapshot as the alert. Opening a card never starts a runner.
+// Only actionable account failures affect readiness. Opening a card never starts a runner.
 export async function savedIssue(env, row, modes, now) {
   if (!(row.status === "ready" || row.auto_text) || row.platform === "threads" ||
       Math.abs(Date.parse(row.scheduled_utc) - now) > 60 * minute) return "";
@@ -166,7 +183,7 @@ export async function savedIssue(env, row, modes, now) {
       const key = "probeAccount:" + JSON.stringify([row.brand_slug, row.platform]);
       const config = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
       const state = JSON.parse(config?.value || "{}");
-      if (state.until > now && ["cal_probe_inconclusive", reconnect].includes(state.reason)) return state.reason;
+      if (state.until > now && state.reason === reconnect) return reconnect;
     }
     const ids = driveIds(row, meta);
     const youtube = checksYoutube(row, modes);
@@ -189,7 +206,10 @@ export async function remoteChecks(env, brand, rows, modes, now) {
     if (row.platform === "tiktok" && meta.tiktok_photo_inbox_confirmed) continue;
     if (wantsAccount(row, modes, meta, env)) {
       accountRows.push(row);
-      if (!providers.has(row.platform)) providers.set(row.platform, cachedConnection(env, brand, row.platform, now).catch(() => unavailable));
+      if (!providers.has(row.platform)) providers.set(row.platform, cachedConnection(env, brand, row.platform, now).catch(() => {
+        console.warn("[calendar] account check unavailable", row.platform);
+        return "";
+      }));
     }
     const ids = driveIds(row, meta);
     const youtube = checksYoutube(row, modes);
@@ -210,7 +230,8 @@ export async function remoteChecks(env, brand, rows, modes, now) {
   }
   for (const row of accountRows) {
     const reason = await providers.get(row.platform);
-    if (reason && (reason === reconnect || !issues.has(row.slot_id))) issues.set(row.slot_id, reason);
+    // Only verified account failures require action. Do not mask media failures.
+    if (reason === reconnect && !issues.has(row.slot_id)) issues.set(row.slot_id, reason);
   }
   // Wait for neighbouring slots to enter the one-hour window.
   if (!pending.some(item => Date.parse(item.row.scheduled_utc) <= now + 45 * minute)) return issues;

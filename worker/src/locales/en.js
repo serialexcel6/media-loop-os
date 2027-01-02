@@ -148,6 +148,7 @@ export default {
   sig_slot: "📅 <b>Calendar window:</b> {label}{plat}",
   sig_rec_with: "✨ <b>Recommended {tier}:</b> {reason}",
   sig_rec_plain: "✨ <b>Recommended format:</b> {tier}",
+  sig_covered: "These topics were already covered. No duplicates added.",
   sig_fail: "⚠️ Could not fetch fresh signals for {name} ({err}). Try again later: /signals",
   sig_err: "⚠️ Topic discovery error: {err}",
   sig_searching_cmd: "📡 Searching {count} fresh topics for «{name}» ({slug})...\nCards will arrive in ~15–20 seconds.",
