@@ -6,6 +6,7 @@ import { REPACK_SNAPSHOT, planRepack, repackUnpublishedCalendar } from "./repack
 import { slotAction, slotLocation, templateRevision } from "./buttons.js";
 import { toggleCurrentTemplate, sendCalendarView, sendSlotCard } from "./cards.js";
 import { workFilter } from "./production.js";
+import { syncLines } from "../syncHealth.js";
 import { readiness } from "./delivery.js";
 
 export async function planActions({ env, chatId, cb, action, arg, lang, token, msgId, brandSlug }) {
@@ -32,6 +33,7 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
       if (comparable) check.lines.push(t(lang,"cal_links",{n:coverage.linked,total:comparable}));
       if (coverage.inbox) check.lines.push(t(lang,"cal_inbox_refs",{n:coverage.inbox}));
     }
+    check.lines.push(...await syncLines(env, brandSlug, lang));
     const buttons = [];
     for (const item of check.visible) {
       const data = slotAction("cal_open", item.id, "check~" + check.page);
@@ -54,6 +56,7 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
       check.lines.push("", t(lang, "cal_work_summary", work));
       buttons.push([{ text: t(lang, "work_title"), callback_data: "cal_work:0" }]);
     }
+    buttons.push([{ text: t(lang, "an_quality"), callback_data: "analytics_tab:quality" }]);
     buttons.push([{text:t(lang,"cal_btn_fill_next"),callback_data:"cal_fill_next:0"},
       {text:t(lang,"cal_btn_autotime"),callback_data:"cal_autotime:preview"}]);
     buttons.push([{text:t(lang,"cal_btn_open_7d"),callback_data:"cal_view:week"},{text:t(lang,"cal_plan"),callback_data:"cal_plan:0"}]);
