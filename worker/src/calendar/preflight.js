@@ -119,13 +119,13 @@ async function claimNotice(env, row, reason) {
   const value = await templateRevision(row.brand_slug, [row.scheduled_utc, row.job_id, reason]);
   const result = await env.DB.prepare(`INSERT INTO settings(key,value)
     SELECT ?,? FROM calendar_slots c WHERE slot_id=? AND reminder_sent=0 AND ${sameSlot}
-      AND external_url IS ? AND COALESCE((SELECT NULLIF(trim(value),'') FROM settings WHERE key='active_brand'),'default')=c.brand_slug
+      AND COALESCE((SELECT NULLIF(trim(value),'') FROM settings WHERE key='active_brand'),'default')=c.brand_slug
       AND (SELECT video_meta_json FROM jobs WHERE job_id=c.job_id AND brand_slug=c.brand_slug) IS ?
       AND (SELECT script_json FROM jobs WHERE job_id=c.job_id AND brand_slug=c.brand_slug) IS ?
       AND (SELECT status FROM jobs WHERE job_id=c.job_id AND brand_slug=c.brand_slug) IS ?
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')
       WHERE settings.value<>excluded.value`).bind(key, value, row.slot_id, ...actionValues(row),
-    row.external_url, row.metadata, row.script_json, row.job_state).run();
+    row.metadata, row.script_json, row.job_state).run();
   return result.meta.changes ? { key, value } : null;
 }
 

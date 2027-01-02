@@ -1,3 +1,4 @@
+import { savedIssue } from "./remoteChecks.js";
 import { photoEligible, igSlidesEligible } from "../tiktok_photos.js";
 import {
   PUBLISH_WORKFLOW,
@@ -177,7 +178,7 @@ export async function flagLateDeliveries(env, lang) {
 }
 
 // Read only. A valid reference is not proof that the remote file can be downloaded.
-export async function readiness(env,brand,lang) {
+export async function readiness(env, brand, lang, requestedPage = 0) {
   const now=Date.now();
   const rows=await env.DB.prepare(
     `SELECT c.*, j.job_state, j.video_meta_json AS metadata, j.script_json, ${AUTO_TEXT_SQL} AS auto_text
@@ -191,7 +192,7 @@ export async function readiness(env,brand,lang) {
   for (const row of rows.results) {
     const date=new Date(row.scheduled_utc), future=date.getTime()>=now;
     const name=PLATFORMS[row.platform]?.short || row.platform;
-    const issue = await inspectSlot(env, row, now, modes);
+    const issue = await inspectSlot(env, row, now, modes) || await savedIssue(env, row, modes, now);
     if (future) {
       const bucket=by.get(name)||{total:0,ready:0,auto:0,gaps:0};
       bucket.total++;
@@ -208,8 +209,12 @@ export async function readiness(env,brand,lang) {
     (b.auto?" · 🔵 "+b.auto:"")+(b.gaps?" · 🔴 "+b.gaps:""));
   lines.push("🔵 "+t(lang,"cal_auto_wait")+"   🔴 "+t(lang,"cal_need"),"",
     alerts.length?t(lang,"cal_issue")+" · "+alerts.length:t(lang,"cal_no_checks"));
-  for(const a of alerts.slice(0,6)) lines.push(a.label+" — "+a.reason);
-  return {lines,alerts};
+  const pages = Math.max(1, Math.ceil(alerts.length / 6));
+  const page = Math.max(0, Math.min(pages - 1, Math.trunc(Number(requestedPage)) || 0));
+  const visible = alerts.slice(page * 6, page * 6 + 6);
+  if (pages > 1) lines.push(`${page + 1} / ${pages}`);
+  for (const item of visible) lines.push(item.label + " — " + item.reason);
+  return { lines, alerts, page, pages, visible };
 }
 
 // Snoozed Inbox deliveries are reminders only. Do not repeat a platform request.

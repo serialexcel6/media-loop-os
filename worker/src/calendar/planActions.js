@@ -3,7 +3,7 @@ import { fmtNum, t } from "../i18n.js";
 import { PLATFORMS, prettyTier, getKyivParts, kyivYmdTimeToUtcIso, addDaysYmd, GAP_SQL } from "./base.js";
 import { computeOptimalPublishTimes, computeTierPerformance, applyTierRecommendations } from "./insights.js";
 import { REPACK_SNAPSHOT, planRepack, repackUnpublishedCalendar } from "./repack.js";
-import { slotLocation, templateRevision } from "./buttons.js";
+import { slotAction, slotLocation, templateRevision } from "./buttons.js";
 import { toggleCurrentTemplate, sendCalendarView, sendSlotCard } from "./cards.js";
 import { workFilter } from "./production.js";
 import { readiness } from "./delivery.js";
@@ -11,7 +11,7 @@ import { readiness } from "./delivery.js";
 export async function planActions({ env, chatId, cb, action, arg, lang, token, msgId, brandSlug }) {
   if (action === "cal_check") {
     await tgApi(token,"answerCallbackQuery",{callback_query_id:cb.id});
-    const check = await readiness(env,brandSlug,lang);
+    const check = await readiness(env, brandSlug, lang, arg);
     // Exact, one-to-one matches only. Allow a full day for analytics ingestion.
     const coverage = await env.DB.prepare(`
       SELECT count(*) AS total,count(l.analytics_id) AS linked,
@@ -32,7 +32,16 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
       if (comparable) check.lines.push(t(lang,"cal_links",{n:coverage.linked,total:comparable}));
       if (coverage.inbox) check.lines.push(t(lang,"cal_inbox_refs",{n:coverage.inbox}));
     }
-    const buttons = check.alerts.slice(0,6).map(a=>[{text:a.label,callback_data:"cal_open:"+a.id}]);
+    const buttons = [];
+    for (const item of check.visible) {
+      const data = slotAction("cal_open", item.id, "check~" + check.page);
+      if (new TextEncoder().encode(data).length <= 64) buttons.push([{ text: item.label, callback_data: data }]);
+    }
+    const navigation = [];
+    if (check.page > 0) navigation.push({ text: "‹", callback_data: "cal_check:" + (check.page - 1) });
+    navigation.push({ text: t(lang, "cal_refresh_status"), callback_data: "cal_check:" + check.page });
+    if (check.page + 1 < check.pages) navigation.push({ text: "›", callback_data: "cal_check:" + (check.page + 1) });
+    buttons.push(navigation);
     const work = await env.DB.prepare(`SELECT COUNT(*) AS total,
       COUNT(*) FILTER (WHERE status='queued' AND (
         datetime(updated_at) <= datetime('now','-60 minutes') OR

@@ -117,6 +117,56 @@ async function cachedConnection(env, brand, platform, now) {
 const prefix = "mediaCheck:";
 const outcomes = { ok: "", missing: "cal_probe_drive", auth: "cal_probe_google", unknown: unavailable };
 
+async function mediaKey(brand, row, ids, youtube) {
+  const revision = [row.slot_id, row.scheduled_utc, row.job_id, ids, youtube];
+  return prefix + await templateRevision(brand, revision);
+}
+
+function probeStatus(value, now) {
+  try {
+    const state = JSON.parse(value);
+    if (!Number.isFinite(state.start)) return { issue: unavailable };
+    const age = now - state.start;
+    const complete = Object.hasOwn(outcomes, state.result);
+    if (complete && state.result === "ok") return { issue: "" };
+    const issue = complete ? outcomes[state.result] : age >= 10 * minute ? unavailable : "";
+    // One read-only retry. An unfinished request keeps its entire 15-minute ticket.
+    const retry = !state.retry && age >= (complete ? 10 : 16) * minute;
+    return { issue, retry };
+  } catch {
+    return { issue: unavailable };
+  }
+}
+
+function checksYoutube(row, modes) {
+  return Boolean(row.platform === "youtube" && modes.ytAuto && ["shorts","long"].includes(row.format));
+}
+
+// The calendar reads the same snapshot as the alert. Opening a card never starts a runner.
+export async function savedIssue(env, row, modes, now) {
+  if (!(row.status === "ready" || row.auto_text) || row.platform === "threads" ||
+      Math.abs(Date.parse(row.scheduled_utc) - now) > 60 * minute) return "";
+  try {
+    const meta = JSON.parse(row.metadata || "{}");
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "cal_invalid_job";
+    if (row.platform === "tiktok" && meta.tiktok_photo_inbox_confirmed) return "";
+    if (wantsAccount(row, modes, meta, env)) {
+      const key = "probeAccount:" + JSON.stringify([row.brand_slug, row.platform]);
+      const config = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
+      const state = JSON.parse(config?.value || "{}");
+      if (state.until > now && [unavailable, reconnect].includes(state.reason)) return state.reason;
+    }
+    const ids = driveIds(row, meta);
+    const youtube = checksYoutube(row, modes);
+    if (!ids.length && !youtube) return "";
+    const key = await mediaKey(row.brand_slug, row, ids, youtube);
+    const current = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
+    return current ? probeStatus(current.value, now).issue : "";
+  } catch {
+    return unavailable;
+  }
+}
+
 export async function remoteChecks(env, brand, rows, modes, now) {
   const issues = new Map();
   const providers = new Map();
@@ -130,27 +180,21 @@ export async function remoteChecks(env, brand, rows, modes, now) {
       if (!providers.has(row.platform)) providers.set(row.platform, cachedConnection(env, brand, row.platform, now).catch(() => unavailable));
     }
     const ids = driveIds(row, meta);
-    const youtube = row.platform === "youtube" && modes.ytAuto && ["shorts","long"].includes(row.format);
+    const youtube = checksYoutube(row, modes);
     if (!ids.length && !youtube) continue;
     if (!env.GH_DISPATCH_TOKEN || !env.WORKER_API_SECRET || ids.length > 35 ||
         ids.some(id => typeof id !== "string" || !/^[\w-]{1,200}$/.test(id))) {
       issues.set(row.slot_id, unavailable);
       continue;
     }
-    const key = prefix + await templateRevision(brand, [row.slot_id, row.scheduled_utc, row.job_id, ids, youtube]);
+    const key = await mediaKey(brand, row, ids, youtube);
     const current = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
     if (current) {
-      try {
-        const state = JSON.parse(current.value);
-        if (Object.hasOwn(outcomes, state.result)) {
-          if (state.result !== "ok") issues.set(row.slot_id, outcomes[state.result]);
-        } else if (now - state.start >= 10 * minute) issues.set(row.slot_id, unavailable);
-      } catch {
-        issues.set(row.slot_id, unavailable);
-      }
-    } else {
-      pending.push({ row, key, ids, youtube });
+      const state = probeStatus(current.value, now);
+      if (state.issue) issues.set(row.slot_id, state.issue);
+      if (!state.retry || row.platform === "threads") continue;
     }
+    pending.push({ row, key, ids, youtube, previous: current?.value });
   }
   for (const row of accountRows) {
     const reason = await providers.get(row.platform);
@@ -160,9 +204,12 @@ export async function remoteChecks(env, brand, rows, modes, now) {
   if (!pending.some(item => Date.parse(item.row.scheduled_utc) <= now + 45 * minute)) return issues;
   const ticket = crypto.randomUUID();
   const claimed = [];
-  for (const { row, key, ids, youtube } of pending.slice(0, 12)) {
-    const value = JSON.stringify({ ticket, start: now, ids, youtube });
-    const result = await env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(key, value).run();
+  for (const { row, key, ids, youtube, previous } of pending.slice(0, 12)) {
+    const value = JSON.stringify({ ticket, start: now, ids, youtube, retry: Boolean(previous) });
+    const result = previous
+      ? await env.DB.prepare("UPDATE settings SET value=?, updated_at=datetime('now') WHERE key=? AND value=?")
+          .bind(value, key, previous).run()
+      : await env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(key, value).run();
     if (result.meta.changes) claimed.push(row);
   }
   if (claimed.length) {
@@ -176,7 +223,7 @@ export async function remoteChecks(env, brand, rows, modes, now) {
 // Called only after internal Worker authentication. No raw provider responses are stored.
 export async function probeRoute(env, request) {
   const body = await request.json().catch(() => null);
-  if (!/^[a-f0-9-]{36}$/.test(body?.ticket || "")) return new Response(null, { status: 400 });
+  if (typeof body?.ticket !== "string" || !/^[a-f0-9-]{36}$/.test(body.ticket)) return new Response(null, { status: 400 });
   const batch = await env.DB.prepare(`SELECT key,value FROM settings WHERE key GLOB 'mediaCheck:*'
     AND updated_at>=datetime('now','-15 minutes') AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.ticket')=?`)
     .bind(body.ticket).all();
@@ -193,7 +240,7 @@ export async function probeRoute(env, request) {
     return new Response(null, { status: 400 });
   for (const { key, value, state } of tasks) {
     if (state.result) continue;
-    const updated = JSON.stringify({ ticket: state.ticket, start: state.start, result: results[key] });
+    const updated = JSON.stringify({ ticket: state.ticket, start: state.start, retry: Boolean(state.retry), result: results[key] });
     await env.DB.prepare("UPDATE settings SET value=? WHERE key=? AND value=?").bind(updated, key, value).run();
   }
   return Response.json({ ok: true });
