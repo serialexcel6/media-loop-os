@@ -1,3 +1,4 @@
+import { linkManual } from "./manualLinks.js";
 import { threadsPayload } from "./preflight.js";
 import { igSlidesEligible } from "../tiktok_photos.js";
 import { escapeHtml, sendText, tgApi } from "../telegram.js";
@@ -257,6 +258,7 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
       return true;
     }
     await resolveLateDelivery(env, brandSlug, arg);
+    await linkManual(env, brandSlug, [slotRow.platform], arg);
     const archived = slotRow?.job_id ? await maybeArchiveJobIfComplete(env, slotRow.job_id) : false;
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: archived ? t(lang, "cal_toast_archived") : t(lang, "cal_toast_marked") });
     if (msgId) {

@@ -1,3 +1,4 @@
+import { linkManual } from "./calendar/manualLinks.js";
 import { appendImportClocks, syncNote, trackSync } from "./syncHealth.js";
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, getKyivDateParts, makeJobId, sendText, tgApi } from "./telegram.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
@@ -278,9 +279,7 @@ export async function upsertAnalytics(env, payload) {
            comments = excluded.comments,
            updated_at = datetime('now')`
       ).bind(
-        brandSlug,
-        platform,
-        metricDate,
+        brandSlug, platform, metricDate,
         Math.max(0, Number(daily.views) || 0),
         Math.max(0, Number(daily.likes) || 0),
         Math.max(0, Number(daily.shares) || 0),
@@ -294,8 +293,8 @@ export async function upsertAnalytics(env, payload) {
     await env.DB.batch(batchStmts.slice(i, i + 40));
   }
 
-  // Run after the legacy schema upgrades and after inserting new posts.
   if (upsertedVideos) {
+    await linkManual(env, brandSlug, videos.map(row => row?.platform));
     await env.DB.prepare(`UPDATE analytics_videos AS a SET tier=lower(trim(c.target_tier))
       FROM analytics_slot_links c WHERE a.brand_slug=? AND a.id=c.analytics_id
       AND a.tier='' AND trim(c.target_tier)!='' AND c.source!='yt_l1_crosspost'`).bind(brandSlug).run();
@@ -604,7 +603,7 @@ export async function getAnalyticsBriefLine(env, brandSlug) {
   }
 }
 
-// ── Telegram Channel Binding & $0 Public Analytics (v5.4.0) ─────────────────
+// Telegram channel analytics
 
 function normalizeTgChannelInput(raw) {
   let s = String(raw || "").trim();
@@ -708,7 +707,7 @@ async function fetchTelegramPublicPosts(username, limit = 20) {
       const views = viewsMatch ? parseTgCount(viewsMatch[1]) : 0;
 
       const timeMatch = chunk.match(/datetime="([^"]+)"/i);
-      const published_at = timeMatch ? timeMatch[1].trim() : new Date().toISOString();
+      const published_at = timeMatch ? timeMatch[1].trim() : null;
 
       const textMatch = chunk.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
       const cleanText = textMatch ? decodeHtmlBasic(textMatch[1]) : "";

@@ -1,3 +1,4 @@
+import "./manualLinks.test.mjs";
 import "./syncHealth.test.mjs";
 import { setup as setupCalendarDb } from "./calendar_integrity.mjs";
 import fs from "node:fs";
@@ -78,7 +79,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "7.0.1"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "7.0.2"'));
   assert.ok(calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -106,7 +107,6 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(calSrc.includes("threadsPayload(s, linkedJobMeta)"));
   assert.ok(pitchSrc.includes("p_btn_ai_review"));
 });
-// === v6.5.0 REAL BEHAVIORAL SCENARIO TESTS (audit regressions) ===
 import workerApp from "../src/index.js";
 import { dispatchWorkflow } from "../src/telegram.js";
 import { getYoutubePrivacy, getTikTokPublishMode } from "../src/reports.js";
