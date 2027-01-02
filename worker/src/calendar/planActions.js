@@ -1,3 +1,4 @@
+import { windowSql, inboxSql } from "./coverage.js";
 import { escapeHtml, sendText, tgApi } from "../telegram.js";
 import { fmtNum, t } from "../i18n.js";
 import { PLATFORMS, prettyTier, getKyivParts, kyivYmdTimeToUtcIso, addDaysYmd, GAP_SQL } from "./base.js";
@@ -16,15 +17,10 @@ export async function planActions({ env, chatId, cb, action, arg, lang, token, m
     // Exact, one-to-one matches only. Allow a full day for analytics ingestion.
     const coverage = await env.DB.prepare(`
       SELECT count(*) AS total,count(l.analytics_id) AS linked,
-        count(*) FILTER (WHERE c.platform='tiktok' AND l.analytics_id IS NULL
-          AND c.external_id GLOB '*[^0-9]*' AND CASE WHEN json_valid(c.publish_receipt_json)
-            THEN json_extract(c.publish_receipt_json,'$.mode') IN ('inbox','processing','photo_inbox')
-            ELSE 0 END) AS inbox
+        count(*) FILTER (WHERE ${inboxSql}) AS inbox
       FROM calendar_slots c
       LEFT JOIN analytics_slot_links l ON l.slot_id=c.slot_id
-      WHERE c.brand_slug=? AND c.status='published' AND trim(c.external_id)!=''
-        AND c.platform IN ('instagram','threads','tiktok','youtube','telegram')
-        AND datetime(c.scheduled_utc) BETWEEN datetime('now','-8 days') AND datetime('now','-1 day')
+      WHERE c.brand_slug=? AND ${windowSql}
     `).bind(brandSlug).first().catch(()=>null);
     if (!coverage) check.lines.push(t(lang, "cal_links_unavailable"));
     if (coverage?.total) {

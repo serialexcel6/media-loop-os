@@ -11,11 +11,17 @@ import { sendTelegramSlot } from "./channel.js";
 import { syncCalendarWindow } from "./planning.js";
 import { maybeArchiveJobIfComplete } from "./receipts.js";
 import { threadsReceipt } from "./editorial.js";
-import { slotLocation, actionValues, sameSlot } from "./buttons.js";
+import { validReceipt, slotLocation, actionValues, sameSlot } from "./buttons.js";
 import { sendCalendarView, sendSlotCard } from "./cards.js";
 import { completePublicSlides, stageInstagram, dispatchCalendarPost, resolveLateDelivery, holdUnknown } from "./delivery.js";
 
 export async function slotActions({ env, chatId, cb, action, arg, lang, token, msgId, brandSlug, checkedSlot }) {
+  if (["cal_done", "cal_snooze", "cal_pub_now"].includes(action) && checkedSlot && !validReceipt(checkedSlot)) {
+    await tgApi(token, "answerCallbackQuery", {
+      callback_query_id: cb.id, text: t(lang, "cal_invalid_job"), show_alert: true
+    });
+    return true;
+  }
   if (action === "cal_pub_now") {
     const s = checkedSlot;
     if (!canDispatchSlot(s)) {
@@ -249,8 +255,7 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
     const slotRow = checkedSlot;
     const result = await env.DB.prepare(
       `UPDATE calendar_slots SET status = 'published', reminder_sent = 1, updated_at = datetime('now'),
-        publish_receipt_json=json_set(CASE WHEN json_valid(publish_receipt_json) THEN CASE WHEN json_type(publish_receipt_json)='object' THEN publish_receipt_json ELSE '{}' END ELSE '{}' END,
-          '$.confirmed_by','owner','$.confirmed_at',datetime('now'))
+        publish_receipt_json=json_set(CASE WHEN json_type(publish_receipt_json)='null' THEN '{}' ELSE publish_receipt_json END, '$.confirmed_by','owner','$.confirmed_at',datetime('now'))
         WHERE slot_id = ? AND ${sameSlot} AND status IN ('draft','ready','dispatched')`
     ).bind(arg, ...actionValues(checkedSlot)).run();
     if (!result.meta?.changes) {

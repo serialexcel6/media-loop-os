@@ -1,3 +1,4 @@
+import { slotMetrics } from "./coverage.js";
 import { savedIssue } from "./remoteChecks.js";
 import { inspectSlot, readModes } from "./preflight.js";
 import { caption as nativeCopy } from "../captions.js";
@@ -270,7 +271,7 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
     ready: t(lang, "cal_st_ready"),
     dispatched: t(lang, deliveryLabel(slotReceipt(s))),
     publishing: t(lang, "cal_st_publishing"),
-    published: t(lang, slotReceipt(s).confirmed_by === "owner" ? "cal_owner_done" : s.external_id ? "cal_api_done" : "cal_st_published"),
+    published: t(lang, slotReceipt(s).confirmed_by === "owner" ? "cal_owner_done" : slotReceipt(s).analytics_link ? "cal_st_published" : s.external_id ? "cal_api_done" : "cal_st_published"),
     skipped: t(lang, "cal_st_skipped"),
   };
   const lines = [
@@ -288,6 +289,8 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
     const problem = await inspectSlot(env, snapshot, now, modes) || await savedIssue(env, snapshot, modes, now);
     if (problem) lines[2] = "⚠️ " + escapeHtml(t(lang, problem));
   }
+  const metrics = await slotMetrics(env, s);
+  if (metrics) lines.push(metrics);
   if (s.title) lines.push(t(lang, "cal_topic_lbl", { title: escapeHtml(s.title) }));
   const sourceNote = threadsSourceNote(s, lang);
   if (sourceNote) lines.push(escapeHtml(sourceNote));

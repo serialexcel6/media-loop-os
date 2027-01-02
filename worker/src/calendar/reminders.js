@@ -1,3 +1,4 @@
+import { reconcileRecent } from "./manualLinks.js";
 import { checkUpcoming, readModes, threadsPayload } from "./preflight.js";
 import { photoEligible, igSlidesEligible } from "../tiktok_photos.js";
 import { PUBLISH_WORKFLOW, dispatchWorkflow, sendText, tgApi, recordInterruption } from "../telegram.js";
@@ -11,7 +12,7 @@ import { sendTelegramSlot } from "./channel.js";
 import { ensureCalendarTables } from "./tables.js";
 import { maybeArchiveJobIfComplete } from "./receipts.js";
 import { threadsSourceNote, threadsReceipt, generateSlotContent } from "./editorial.js";
-import { actionValues, sameSlot, slotButtonId } from "./buttons.js";
+import { validReceipt, actionValues, sameSlot, slotButtonId } from "./buttons.js";
 import { completePublicSlides, stageInstagram, deferRejected, resumeRejected, dispatchRejected, dispatchCalendarPost, flagLateDeliveries, reviewDue, holdUnknown } from "./delivery.js";
 import { sendManualReminder } from "./manual.js";
 
@@ -120,7 +121,7 @@ export async function runCalendarReminders(env) {
         continue;
       }
     }
-    const issue = s.external_id || s.external_url ? "cal_st_match" :
+    const issue = !validReceipt(s) ? 'cal_invalid_job' : s.external_id || s.external_url ? "cal_st_match" :
       s.job_id && (!s.dispatchSnapshot || ["deleted","archived","rejected"].includes(s.dispatchSnapshot.status))
         ? "cal_missing_job" : (linkedJobMeta.media_missing || linkedJobMeta.broken_link) ? "cal_missing" : "";
     if (issue) {
@@ -409,8 +410,11 @@ export async function runCalendarReminders(env) {
         dispatched_at:new Date().toISOString()});
       const reserved = await env.DB.prepare(
         `UPDATE calendar_slots SET status='dispatched', reminder_sent=1, publish_receipt_json=?, updated_at=datetime('now')
-         WHERE slot_id=? AND job_id=? AND brand_slug=? AND scheduled_utc=? AND status='ready' AND reminder_sent=0`
-      ).bind(receipt,s.slot_id,s.job_id,s.brand_slug,s.scheduled_utc).run();
+         WHERE slot_id=? AND reminder_sent=0 AND ${sameSlot}
+           AND EXISTS (SELECT 1 FROM jobs j WHERE j.job_id=calendar_slots.job_id
+             AND j.brand_slug=calendar_slots.brand_slug AND j.status=? AND j.video_meta_json IS ? AND j.script_json IS ?)`
+      ).bind(receipt, s.slot_id, ...actionValues(s), s.dispatchSnapshot.status,
+        s.dispatchSnapshot.video_meta_json, s.dispatchSnapshot.script_json).run();
       if (reserved.meta?.changes !== 1) continue;
       const result = await dispatchWorkflow(env,PUBLISH_WORKFLOW,{
         job_id:s.job_id, only:"tiktok", slot_id:s.slot_id
@@ -518,4 +522,5 @@ export async function runCalendarReminders(env) {
     }
   }
   await checkUpcoming(env, activeBrand, lang, Date.now(), modes);
+  await reconcileRecent(env, activeBrand).catch(() => console.warn("[calendar] reconciliation deferred"));
 }

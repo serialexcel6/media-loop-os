@@ -61,6 +61,7 @@ const candidates = `
   JOIN analytics_videos a ON a.platform=c.platform AND a.brand_slug=c.brand_slug
   LEFT JOIN settings k ON k.key='tg_channel_'||c.brand_slug
   WHERE c.brand_slug=? AND c.platform=? AND c.status='published'
+    AND (c.platform!='youtube' OR c.format IN ('shorts','long','video'))
     AND c.format NOT IN ('story','stories') AND c.external_url=''
     AND (c.external_id='' OR c.platform='tiktok')
     AND datetime(c.scheduled_utc) BETWEEN datetime('now','-14 days') AND datetime('now','+1 hour')
@@ -70,7 +71,7 @@ const candidates = `
         AND b.id<>a.id AND abs(unixepoch(b.published_at)-unixepoch(c.scheduled_utc))<=3600)
     AND NOT EXISTS (
       SELECT 1 FROM calendar_slots d WHERE d.brand_slug=c.brand_slug AND d.platform=c.platform
-        AND d.slot_id<>c.slot_id AND d.status='published'
+        AND d.slot_id<>c.slot_id AND d.status='published' AND d.format NOT IN ('story','stories')
         AND abs(unixepoch(d.scheduled_utc)-unixepoch(a.published_at))<=3600)`;
 
 async function reconcile(env, brand, platform, slotId) {
@@ -84,8 +85,7 @@ async function reconcile(env, brand, platform, slotId) {
     updates.push(env.DB.prepare(`
       UPDATE calendar_slots SET external_id=?,
         publish_receipt_json=json_set(publish_receipt_json,'$.analytics_link',
-          json_object('method','caption_time','video_id',?,'previous_id',external_id,'at',datetime('now'))),
-        updated_at=datetime('now')
+          json_object('method','caption_time','video_id',?,'previous_id',external_id,'at',datetime('now')))
       WHERE slot_id=? AND ${sameSlot}
         AND EXISTS (SELECT 1 FROM (${candidates} AND c.slot_id=?) fresh
           WHERE record_id=? AND video_id=? AND post_title=? AND origin=? AND published_at=? AND username IS ?)
@@ -102,12 +102,29 @@ async function reconcile(env, brand, platform, slotId) {
 // An import or owner confirmation has already succeeded. A reconciliation
 // failure can wait for the next import and must never cause a publication retry.
 export async function linkManual(env, brand, platforms, slotId = null) {
+  let complete = true;
   for (const platform of new Set(platforms)) {
     if (!Object.hasOwn(sources, platform)) continue;
     try {
       await reconcile(env, brand, platform, slotId);
     } catch {
+      complete = false;
       console.error("Manual analytics link deferred", platform);
     }
+  }
+  return complete;
+}
+
+// Catch up from stored analytics after rollout, then once per collection day.
+// Concurrent workers can safely compete because the writes revalidate the slot.
+export async function reconcileRecent(env, brand) {
+  const key = "manual_link_day_" + brand;
+  const day = new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10);
+  const previous = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
+  if (previous?.value >= day) return;
+  if (await linkManual(env, brand, Object.keys(sources))) {
+    await env.DB.prepare(`INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+      WHERE settings.value < excluded.value`).bind(key, day).run();
   }
 }
