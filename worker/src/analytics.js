@@ -1,3 +1,4 @@
+import { buildAnalyticsKeyboard, resultsReport } from "./analyticsView.js";
 import { linkManual } from "./calendar/manualLinks.js";
 import { appendImportClocks, syncNote, trackSync } from "./syncHealth.js";
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, getKyivDateParts, makeJobId, sendText, tgApi } from "./telegram.js";
@@ -941,38 +942,6 @@ function summarizePlatform(list) {
   return { count, views, avgViews, likes, comments, saves, er, avgFw, avgWatch };
 }
 
-function buildAnalyticsKeyboard(activeTab = "overview", lang = "en") {
-  const tabBtn = (key, label) => ({
-    text: activeTab === key ? `• ${label} •` : label,
-    callback_data: `analytics_tab:${key}`,
-  });
-  return {
-    inline_keyboard: [
-      [
-        tabBtn("overview", t(lang, "an_tab_overview")),
-        tabBtn("youtube", "📺 YT"),
-        tabBtn("tiktok", "🎵 TT"),
-      ],
-      [tabBtn("quality", t(lang,"an_quality"))],
-      ...(["quality","tiktok"].includes(activeTab) ? [[{ text:t(lang,"tts_title"), callback_data:"tts:list0" }]] : []),
-      [
-        tabBtn("instagram", "📸 IG"),
-        tabBtn("telegram", "💬 TG"),
-        tabBtn("x", "𝕏 X"),
-        tabBtn("threads", "🧵 TH"),
-      ],
-      [
-        { text: t(lang, "an_btn_sync"), callback_data: "analytics_sync:all" },
-        { text: t(lang, "an_btn_council"), callback_data: "council_hub:open" },
-      ],
-      [
-        { text: t(lang, "an_btn_comp"), callback_data: "comp_open:dashboard" },
-        { text: t(lang, "an_btn_breakouts"), callback_data: "comp_breakouts:run" },
-      ],
-    ],
-  };
-}
-
 async function analyticsQuality(env, brand, lang) {
   const { results } = await env.DB.prepare(`SELECT a.platform,count(*) AS n,
     count(datetime(a.published_at)) AS dated,count(nullif(a.tier,'')) AS tiered,
@@ -999,6 +968,7 @@ async function analyticsQuality(env, brand, lang) {
 export async function buildAnalyticsDashboard(env, brandSlug, tab = "overview") {
   const lang = await getUiLang(env);
   const profile = await getBrandProfile(env, brandSlug);
+  if (tab === "results") return resultsReport(env, profile.slug, lang);
   if (tab === "quality") return analyticsQuality(env, profile.slug, lang);
   const [rows, aud, ytStats, ttAcc, tgCfg, tgStats, igCfg, igStats, xCfg, xStats, thCfg, thStats] = await Promise.all([
     env.DB.prepare(`SELECT platform,title,url,views,likes,comments,saves,full_watch_rate,
@@ -1348,7 +1318,7 @@ export async function handleAnalyticsCallback(env, ctx, chatId, cb, action, arg)
     return true;
   }
   if (action === "analytics_tab") {
-    const tab = ["overview", "quality", "youtube", "tiktok", "instagram", "telegram", "x", "threads"].includes(arg) ? arg : "overview";
+    const tab = ["overview", "results", "quality", "youtube", "tiktok", "instagram", "telegram", "x", "threads"].includes(arg) ? arg : "overview";
     await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id });
     await handleAnalyticsCommand(env, chatId, tab, cb?.message?.message_id || null);
     return true;
