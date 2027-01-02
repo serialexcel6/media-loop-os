@@ -1,10 +1,10 @@
+import { receiveResult } from "./calendar/receipts.js";
 import { probeRoute } from "./calendar/remoteChecks.js";
 import { registerJob, saveProduction } from "./production.js";
 import { recentSpike, statsAction, statsImage, statsResult, cleanScreens } from "./tiktok_stats.js";
 import { photoStage, serveSlide } from "./tiktok_photos.js";
 import {
   claimCalendarRun,
-  finalizeCalendarSlotResult,
   getCalendarDigestSummary,
   handleCalendarCallback,
   runCalendarReminders,
@@ -111,7 +111,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "6.9.7";
+const OS_VERSION = "7.0.0";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -1377,37 +1377,10 @@ export default {
       return Response.json(await claimCalendarRun(env, await request.json()));
     }
 
-    if (request.method === "POST" && url.pathname === "/api/calendar/slots/finalize-by-job") {
-      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json().catch(() => ({}));
-      const fin = await finalizeCalendarSlotResult(env, {
-        slotId: String(body.slot_id || ""),
-        jobId: String(body.job_id || ""),
-        platform: String(body.platform || ""),
-        status: String(body.status || ""),
-        externalId: String(body.external_id || ""),
-        externalUrl: String(body.external_url || ""),
-        receipt: body.receipt || null,
-        error: String(body.error || ""),
-      });
-      return Response.json(fin, { status: fin.ok ? 200 : 404 });
-    }
-
-    const slotResMatch = url.pathname.match(/^\/api\/calendar\/slots\/([a-zA-Z0-9_-]+)\/result$/);
-    if (slotResMatch && request.method === "POST") {
-      if (!isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
-      const body = await request.json().catch(() => ({}));
-      const fin = await finalizeCalendarSlotResult(env, {
-        slotId: slotResMatch[1],
-        jobId: String(body.job_id || ""),
-        platform: String(body.platform || ""),
-        status: String(body.status || ""),
-        externalId: String(body.external_id || ""),
-        externalUrl: String(body.external_url || ""),
-        receipt: body.receipt || null,
-        error: String(body.error || ""),
-      });
-      return Response.json(fin, { status: fin.ok ? 200 : 404 });
+    const slotResult = url.pathname.match(/^\/api\/calendar\/slots\/([a-zA-Z0-9_-]+)\/result$/);
+    if (request.method === "POST" && (slotResult || url.pathname === "/api/calendar/slots/finalize-by-job")) {
+      if (!env.WORKER_API_SECRET || !isAuthorizedInternal(request, env)) return new Response("Forbidden", { status: 403 });
+      return receiveResult(env, request, slotResult?.[1]);
     }
 
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {

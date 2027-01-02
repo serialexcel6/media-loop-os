@@ -6,7 +6,7 @@ export function slotAction(action, id, back) {
 
 export function slotLocation(arg) {
   const [id, from] = String(arg).split("|");
-  const back = /^(today|week|gaps|later|p_[a-z]+)~\d{1,6}$/.test(from) ? from : "today";
+  const back = /^(today|week|gaps|later|check|p_[a-z]+)~\d{1,6}$/.test(from) ? from : "today";
   return { id, back };
 }
 
@@ -20,9 +20,12 @@ export async function templateRevision(brandSlug, tpl) {
 // A reminder flag can change immediately after Telegram receives a keyboard.
 // Only bind fields identifying the actual material and delivery state.
 const actionFields = ["brand_slug","status","scheduled_utc","platform","format","job_id",
-  "target_tier","title","body_text","extra_text","drive_url","publish_receipt_json","external_id"];
+  "target_tier","title","body_text","extra_text","drive_url","publish_receipt_json","external_id","external_url"];
 export const actionValues = row => actionFields.map(k => row[k] ?? null);
 export const sameSlot = actionFields.map(k => k + " IS ?").join(" AND ");
 export async function slotButtonId(row) {
-  return row.slot_id + "!" + await templateRevision(row.brand_slug, [row.slot_id,...actionValues(row)]);
+  const values = actionValues(row);
+  // Keep existing reminder buttons valid until a public URL is attached.
+  if (!row.external_url) values.pop();
+  return row.slot_id + "!" + await templateRevision(row.brand_slug, [row.slot_id, ...values]);
 }

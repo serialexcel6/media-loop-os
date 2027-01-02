@@ -88,3 +88,103 @@ test("auto-text account is checked before generation with no content creation", 
   assert.match(fetch.mock.calls[0].arguments[1].body, /cal_open:morning/);
   assert.equal(env.sql.prepare("SELECT status FROM calendar_slots WHERE slot_id='morning'").get().status, "empty");
 });
+
+test("one atomic recheck after a Drive error, late old callbacks cannot replace recovery", async t => {
+  const { env, run, api, now, row } = fixture(t);
+  const ticketAt = index => JSON.parse(fetch.mock.calls[index].arguments[1].body).inputs.job_id;
+  await run();
+  const ticket = ticketAt(0);
+  const { tasks } = await (await api({ ticket })).json();
+  const report = (id, code) => api({ ticket:id, results:{ [tasks[0].key]:code } });
+  await report(ticket, "missing");
+  const later = minutes => run(now + minutes * 60000);
+  assert.equal((await later(9)).get("slot"), "cal_probe_drive");
+  assert.equal(fetch.mock.calls.length, 1);
+  await Promise.all([later(10), later(10)]);
+  assert.equal(fetch.mock.calls.length, 2);
+  assert.equal((await report(ticket, "missing")).status, 404);
+  assert.equal((await report(ticketAt(1), "ok")).status, 200);
+  assert.equal((await later(20)).size, 0);
+  assert.equal(fetch.mock.calls.length, 2);
+  assert.equal(env.sql.prepare("SELECT count(*) n FROM calendar_slots").get().n, 0);
+  assert.equal(row.job_id,"j");
+});
+
+test("a failed second probe never loops, and the latest issue is visible on the calendar", async t => {
+  const { run, api, now, env, row } = fixture(t);
+  const { readiness } = await import("../src/calendar/delivery.js");
+  env.sql.prepare("INSERT INTO jobs(job_id,brand_slug,status,topic,video_meta_json) VALUES('j','default','scheduled','Topic',?)").run(row.metadata);
+  env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,job_id)
+    VALUES ('slot','default','youtube','shorts','ready',?,'j')`).run(row.scheduled_utc);
+  for (const delay of [0,10]) {
+    await run(now + delay * 60000);
+    const ticket = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body).inputs.job_id;
+    const { tasks } = await (await api({ ticket })).json();
+    await api({ ticket, results:{ [tasks[0].key]:"missing" } });
+  }
+  await run(now + 21 * 60000);
+  const check = await readiness(env,"default","en");
+  assert.match(check.alerts[0].reason,/Drive file unreadable/);
+  assert.equal(fetch.mock.calls.length, 2);
+});
+
+test("T1 to T5 use the intended Drive variant for each platform", () => {
+  for (const tier of ["t1","t1_1","t1_2"]) {
+    const media = { tier, file_id_9x16:"portrait", file_id_4x5:"feed" };
+    assert.deepEqual(driveIds({ platform:"instagram", format:"reels" },media), ["portrait"]);
+    assert.deepEqual(driveIds({ platform:"telegram", format:"photo" },media), ["feed"]);
+  }
+  for (const tier of ["t2","t2_1","t2_2"]) {
+    const media = { tier, carousel_file_ids_9x16:["a","b"], carousel_file_ids:["c","d"] };
+    assert.deepEqual(driveIds({ platform:"tiktok", format:"carousel" },media), ["a","b"]);
+    assert.deepEqual(driveIds({ platform:"instagram", format:"carousel" },media), ["c","d"]);
+  }
+  for (const tier of ["t3","t4","t5"]) {
+    const media = { tier, drive_file_id:"master", tiktok_file_id:"clean" };
+    assert.deepEqual(driveIds({ platform:"youtube", format:"shorts" },media), ["master"]);
+  }
+});
+
+test("a transport or missing ID never marks a public TikTok post, owner stays in control", async t => {
+  const { env, row } = fixture(t);
+  env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,job_id)
+    VALUES ('slot','default','tiktok','video','dispatched',?,'j')`).run(row.scheduled_utc);
+  const post = payload => app.fetch(new Request("https://worker.test/api/calendar/slots/finalize-by-job", {
+    method:"POST", headers:{ "X-Worker-Secret":"test" },
+    body:JSON.stringify({ slot_id:"slot", platform:"tiktok", job_id:"j", status:"published", ...payload }),
+  }), env, {});
+  for (const payload of [{}, { external_id:"inbox_123" }, { external_id:"123", receipt:{ mode:"inbox" } },
+      { external_id:"123", receipt:{ external_id:"456" } }, { external_id:{} }]) {
+    assert.equal((await post(payload)).status, 400);
+  }
+  const read = () => env.sql.prepare("SELECT * FROM calendar_slots WHERE slot_id='slot'").get();
+  assert.equal(read().status, "dispatched");
+  assert.equal((await post({ external_id:"123456789" })).status, 200);
+  assert.equal(read().status, "published");
+  assert.equal((await post({ external_id:"98765" })).status, 404);
+  assert.equal(read().external_id, "123456789");
+});
+
+test("a second page issue opens its slot with a working return path, external URL invalidates old actions", async t => {
+  const { env, row } = fixture(t);
+  const { handleCalendarCallback } = await import("../src/calendar.js");
+  const insert = env.sql.prepare(`INSERT INTO calendar_slots(slot_id,brand_slug,platform,format,status,scheduled_utc,job_id)
+    VALUES (?,'default','youtube','shorts','ready',?,'gone')`);
+  for (let i = 0; i < 8; i++) insert.run("item"+i, row.scheduled_utc);
+  const tap = async data => {
+    const [action, arg] = data.split(":");
+    await handleCalendarCallback(env, {}, 1, { id:"tap" }, action, arg);
+    const message = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+    return message.reply_markup.inline_keyboard.flat().map(button => button.callback_data);
+  };
+  assert.ok((await tap("cal_check:0")).includes("cal_check:1"));
+  const next = await tap("cal_check:1");
+  assert.equal(next.filter(data => data.startsWith("cal_open:")).length, 2);
+  const target = next.find(data => data.startsWith("cal_open:"));
+  const card = await tap(target);
+  assert.ok(card.includes("cal_check:1"));
+  assert.deepEqual(await tap("cal_check:1"), next);
+  env.sql.exec("UPDATE calendar_slots SET external_url='https://example.org/post'");
+  await tap(card.find(data => data.startsWith("cal_done:")));
+  assert.equal(env.sql.prepare("SELECT count(*) n FROM calendar_slots WHERE status='published'").get().n, 0);
+});

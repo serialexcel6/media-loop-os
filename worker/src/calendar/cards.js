@@ -1,3 +1,5 @@
+import { savedIssue } from "./remoteChecks.js";
+import { inspectSlot, readModes } from "./preflight.js";
 import { caption as nativeCopy } from "../captions.js";
 import { escapeHtml, sendText, tgApi } from "../telegram.js";
 import { getActiveBrand } from "../brands.js";
@@ -207,7 +209,7 @@ export async function sendCalendarView(env, chatId, tab = "today", editMsgId = n
       }
     }
     if (buttons.length) kb.push(buttons);
-    if (visible.length) lines.push("", t(lang, "cal_legend"));
+    if (visible.some(row => ["empty","draft","publishing","dispatched"].includes(row.status))) lines.push("", t(lang, "cal_legend"));
     if (showDeliveryLegend) lines.push(t(lang, "cal_delivery_legend"));
     text = lines.join("\n");
     const nav = [];
@@ -276,6 +278,16 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
     `📅 <b>${escapeHtml(formatKyivLabel(s.scheduled_utc))}</b>`,
     t(lang, "cal_status_lbl", { st: stMap[s.status] || s.status }),
   ];
+  if (s.platform !== "threads" && (s.status === "ready" || s.auto_text)) {
+    const job = s.job_id ? await env.DB.prepare(
+      "SELECT status AS job_state,video_meta_json AS metadata,script_json FROM jobs WHERE job_id=? AND brand_slug=?"
+    ).bind(s.job_id, s.brand_slug).first() : null;
+    const snapshot = { ...s, ...job };
+    const modes = await readModes(env);
+    const now = Date.now();
+    const problem = await inspectSlot(env, snapshot, now, modes) || await savedIssue(env, snapshot, modes, now);
+    if (problem) lines[2] = "⚠️ " + escapeHtml(t(lang, problem));
+  }
   if (s.title) lines.push(t(lang, "cal_topic_lbl", { title: escapeHtml(s.title) }));
   const sourceNote = threadsSourceNote(s, lang);
   if (sourceNote) lines.push(escapeHtml(sourceNote));
@@ -352,8 +364,10 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
   }
   const canDelete = ["empty", "ready", "draft"].includes(s.status);
   kb.push([
-    ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: slotAction("cal_del", await slotButtonId(s), back) }] : []),
-    { text: t(lang, "cal_btn_back_cal"), callback_data: `cal_view:${back}` },
+    ...(canDelete ? [{ text: t(lang, "cal_btn_del_slot"), callback_data: slotAction("cal_del", await slotButtonId(s), back.startsWith("check~") ? "today~0" : back) }] : []),
+    back.startsWith("check~")
+      ? { text: t(lang, "cal_check"), callback_data: "cal_check:" + back.split("~")[1] }
+      : { text: t(lang, "cal_btn_back_cal"), callback_data: `cal_view:${back}` },
   ]);
 
   const payload = {

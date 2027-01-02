@@ -151,3 +151,35 @@ export async function maybeArchiveJobIfComplete(env, jobId) {
   } catch {}
   return false;
 }
+
+// Stage 2 transport receipts are distinct from a public post ID.
+// Owner confirmations use the revision-bound calendar action instead.
+export async function receiveResult(env, request, pathSlot = "") {
+  const body = await request.json().catch(() => null);
+  const reject = error => Response.json({ ok: false, error }, { status: 400 });
+  if (!body || typeof body !== "object" || Array.isArray(body)) return reject("invalid_result");
+  const slotId = pathSlot || String(body.slot_id || "");
+  const jobId = String(body.job_id || "");
+  const platform = String(body.platform || "").trim().toLowerCase();
+  const status = String(body.status || "").trim().toLowerCase();
+  const receipt = body.receipt ?? {};
+  if (typeof body.job_id !== "string" || !jobId.trim() || !platform || (pathSlot && body.slot_id && pathSlot !== body.slot_id))
+    return reject("missing_or_mismatched_target");
+  if (typeof receipt !== "object" || Array.isArray(receipt) ||
+      (receipt.status && receipt.status !== status)) return reject("invalid_receipt");
+  const externalId = String(body.external_id ?? "").trim();
+  if (status === "published" && platform !== "threads") {
+    if (!["string","number"].includes(typeof body.external_id) ||
+        !externalId || /^(0|null|undefined|none|false)$/i.test(externalId) ||
+        (receipt.external_id != null && String(receipt.external_id).trim() !== externalId))
+      return reject("invalid_post_id");
+    if (platform === "tiktok" && (!/^\d+$/.test(externalId) ||
+        ["inbox","photo_inbox","processing","unconfirmed"].includes(receipt.mode)))
+      return reject("draft_not_public");
+  }
+  const result = await finalizeCalendarSlotResult(env, {
+    slotId, jobId, platform, status, externalId, receipt,
+    externalUrl: String(body.external_url || ""), error: String(body.error || ""),
+  });
+  return Response.json(result, { status: result.ok ? 200 : 404 });
+}
