@@ -1,6 +1,6 @@
 import { t } from "./i18n.js";
 
-const names = ["Instagram", "Telegram", "YouTube", "TikTok"];
+const names = ["Instagram", "Telegram", "YouTube", "TikTok", "Threads"];
 const states = ["access", "failed", "partial", "empty", "ok", "off"];
 
 // Retain only a category. Provider exceptions can include tokens or request URLs.
@@ -31,18 +31,20 @@ export async function trackSync(env, brand, platform, collect) {
 
 export async function syncHealth(env, brand, lang, now = Date.now()) {
   const { results } = await env.DB.prepare(`
-    WITH sources(platform) AS (VALUES('instagram'),('telegram'),('youtube'),('tiktok')),
+    WITH sources(platform) AS (VALUES('instagram'),('telegram'),('youtube'),('tiktok'),('threads')),
     imports AS (
       SELECT platform,max(datetime(updated_at)) AS latest FROM analytics_videos
       WHERE brand_slug=? AND (
         (platform='instagram' AND source='ig_graph') OR
+        (platform='threads' AND source='threads_api') OR
         (platform='telegram' AND source='tg_public') OR
         (platform IN ('youtube','tiktok') AND source IN ('api','api+deep')))
       GROUP BY platform
     ), published AS (
       SELECT platform,count(*) AS total,count(l.analytics_id) AS linked FROM calendar_slots c
       LEFT JOIN analytics_slot_links l ON l.slot_id=c.slot_id
-      WHERE c.brand_slug=? AND c.status='published' AND c.platform IN ('instagram','telegram')
+      WHERE c.brand_slug=? AND c.status='published' AND c.platform IN ('instagram','telegram','threads')
+        AND c.format NOT IN ('story','stories')
         AND datetime(c.scheduled_utc) BETWEEN datetime('now','-8 days') AND datetime('now','-1 day')
       GROUP BY platform
     )
@@ -105,6 +107,7 @@ export async function syncAlerts(env, brand, lang, markOnce) {
   const rows = await syncHealth(env, brand, lang).catch(() => null);
   if (!rows) return await markOnce("sync_db_" + brand) ? [t(lang, "cal_links_unavailable")] : [];
   for (const row of rows) {
+    if (row.platform === "threads") continue;
     if (row.state !== "ok" && await markOnce("sync_alert_" + row.platform + "_" + brand))
       alerts.push(row.line);
   }
@@ -128,7 +131,7 @@ export function dispatchStatus(result) {
 // batch advances this clock. Append its markers after every data statement.
 export function appendImportClocks(env, statements, brand, videos) {
   const sources = {
-    instagram: ["ig_graph"], telegram: ["tg_public"],
+    threads: ["threads_api"], instagram: ["ig_graph"], telegram: ["tg_public"],
     youtube: ["api", "api+deep"], tiktok: ["api", "api+deep"]
   };
   for (const [platform, accepted] of Object.entries(sources)) {
