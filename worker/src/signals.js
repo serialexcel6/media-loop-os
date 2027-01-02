@@ -3,6 +3,7 @@
  * Reads niche, language, rubrics, and research sources dynamically from D1 Brand Cartridge.
  */
 
+import { freshSignals, topicHistory } from "./signalMemory.js";
 import { escapeHtml, makeJobId, parseJsonBlock, tgApi } from "./telegram.js";
 import { buildPitchKeyboard } from "./pitch.js";
 import { getActiveBrand, getBrandProfile } from "./brands.js";
@@ -90,7 +91,7 @@ export function partitionEternalTopics(jobRows = [], videoRows = []) {
     const title = String(v.title || "").replace(/\s+/g, " ").trim();
     const views = Number(v.views || 0);
     if (!title) continue;
-    const isHit = views >= viralThreshold || (sequels.length < 3 && views >= 800);
+    const isHit = views >= viralThreshold;
     if (isHit) {
       const k = _normTopicKey(title);
       if (k && !sequelKeys.has(k)) {
@@ -153,7 +154,7 @@ export async function getEternalTopicLedger(env, brand) {
     if (ledger.sequels.length) {
       parts.push(
         "",
-        `VIRAL HITS — SEQUEL / EXPANSION ALLOWED (these performed above ${ledger.viralThreshold} views; you MAY propose a fresh Part 2, deeper mechanism, or opposite angle that builds on them — never a verbatim remake):`,
+        `VIRAL HITS — SEQUEL / EXPANSION ALLOWED (these reached at least ${ledger.viralThreshold} views; you MAY propose a fresh Part 2, deeper mechanism, or opposite angle that builds on them — never a verbatim remake):`,
         ...ledger.sequels.map((s) => `- ${s.title} (${s.platform || "video"}, ${s.views} views)`)
       );
     }
@@ -251,7 +252,8 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
   const lang = profile.language_name;
   const ukPurity = ukrainianPurityRule(lang, profile?.raw_config?.language_rules);
   const topicLedger = await getEternalTopicLedger(env, profile.slug);
-  const [analyticsBlock, compBlock, liveBrief] = await Promise.all([
+  const [analyticsBlock, compBlock, liveBrief, history] = await Promise.all([
+    topicHistory(env, profile.slug, topicLedger),
     getTopInsightsForPrompt(env, profile.slug),
     getCompetitorInsightsForPrompt(env, profile.slug),
     fetchLiveResearchBriefForSignals(env, profile),
@@ -431,10 +433,10 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
       }
       const parsed = parseJsonArrayOrObject(rawText);
       const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.signals) ? parsed.signals : []);
-      const valid = list
-        .filter((s) => s && s.title && (s.pitch_summary || s.viewer_value))
-        .slice(0, clamped)
-        .map((s, idx) => ({
+      const candidates = list.filter(signal => signal && typeof signal.title === "string" &&
+        signal.title.trim() && (signal.pitch_summary || signal.viewer_value));
+      // Keep the original gap index even when a neighbouring idea was already covered.
+      const valid = candidates.slice(0, clamped).map((s, idx) => ({
           ...s,
           recommended_tier:
             normTier ||
@@ -447,7 +449,9 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
           _has_live_research: useSearch || liveBrief.count > 0,
         }));
       if (valid.length > 0) {
-        return { signals: valid, error: "", profile };
+        const signals = freshSignals(valid, history);
+        if (!signals.length) return { signals: [], error: "covered", profile };
+        return { signals, error: "", profile };
       }
       const err = `${model}:0_valid`;
       attemptErrors.push(err);
@@ -466,8 +470,16 @@ export async function discoverDailySignals(env, brandSlug, count = 3, targetTier
     { model: "gemini-3.5-flash-lite", useSearch: false, timeoutMs: 14000 },
   ];
   try {
-    return await Promise.any(primaryBatch.map((cfg) => trySignalModel(cfg)));
-  } catch {
+    return await Promise.any(primaryBatch.map(async config => {
+      const result = await trySignalModel(config);
+      if (result.error === "covered") throw new Error("covered");
+      return result;
+    }));
+  } catch (error) {
+    // Let the other in-flight model finish, but never spend a retry on duplicates.
+    if (error.errors?.some(item => item.message === "covered")) {
+      return { signals: [], error: "covered", profile };
+    }
     // Fall back to gemini-3.8-flash with remaining budget
   }
 
@@ -490,7 +502,7 @@ export async function sendDailySignals(env, chatId, count = 3, targetTier = "") 
     if (!signals.length) {
       await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
         chat_id: chatId,
-        text: t(uiLang, "sig_fail", { name: profile.display_name, err: error }),
+        text: error === "covered" ? t(uiLang, "sig_covered") : t(uiLang, "sig_fail", { name: profile.display_name, err: error }),
       });
       return 0;
     }

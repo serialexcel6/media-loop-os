@@ -1,5 +1,5 @@
 # MediaLoop OS — Current State
-- **Version:** v7.1.2 (2027-01-02) · Account checks retry once before warning on unknown access. Scheduled dispatch remains independent. Early TT Inbox and IG launches retire stale controls. Pitch and trends use comparable results and recent titles. No migration.
+- **Version:** v7.1.3 (2027-01-02) · Inconclusive account reads stay diagnostic only. Explicit failures still alert. Automatic idea batches reject repeated titles. Early TT Inbox and IG launches retire stale controls. Pitch and trends use comparable results and recent titles. No migration.
 - TikTok carousel Inbox delivery is opt-in at deployment. A confirmed draft receives a reminder only. Public posting remains manual.
 - **Architecture:** `$0` serverless, brand-agnostic content OS controlled from iPhone via Telegram Bot + Cloudflare Worker (`media-loop-os-hub`) + Cloudflare D1 (`media-loop-os-db`) + GitHub Actions + private Google Drive (`MediaLoop-OS/`).
 - **Live AI Stack:** `$0` Gemini Free Tier (`gemini-flash-latest` / `gemini-3.5-flash-lite` / `gemini-3.8-flash` in Worker; `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-flash-latest` / `gemini-3.5-flash-lite` in Python with fast 503 failover on Pass 1 & Pass 2 via `x-goog-api-key`) + `$0` Gemini 3.8 TTS (single & 2-voice dialogue) + `$0` Cloudflare FLUX + `$0` Tavily Search API.
