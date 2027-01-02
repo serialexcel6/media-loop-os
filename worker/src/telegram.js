@@ -9,7 +9,8 @@ export const PUBLISH_WORKFLOW = "stage2-publish.yml";
 export const UPDATE_WORKFLOW = "apply-drive-update.yml";
 
 export function getMainReplyKeyboard(lang = "en") {
-  const rows = LOCALES[lang]?.keyboard_rows || LOCALES.en.keyboard_rows;
+  const labels = LOCALES[lang] || LOCALES.en;
+  const rows = [[labels.idx_btn_calendar, labels.kb_analytics], ...labels.keyboard_rows];
   return {
     keyboard: rows.map((row) => row.map((text) => ({ text }))),
     resize_keyboard: true,

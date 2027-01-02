@@ -17,6 +17,7 @@ export async function reviewLinks({ env, brandSlug, lang, token, chatId, msgId, 
           WHEN trim(c.external_id)!='' THEN 'review_id'
           ELSE CASE (SELECT count(*) FROM analytics_videos a
             WHERE a.brand_slug=c.brand_slug AND a.platform=c.platform
+              AND NOT EXISTS (SELECT 1 FROM analytics_slot_links used WHERE used.analytics_id=a.id)
               AND abs(unixepoch(a.published_at)-unixepoch(c.scheduled_utc))<=3600)
               WHEN 0 THEN 'review_none' WHEN 1 THEN 'review_check' ELSE 'review_many' END
         END AS reason

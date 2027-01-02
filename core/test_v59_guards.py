@@ -8,6 +8,13 @@ from core.uk_purity import audit_ukrainian_text, is_ukrainian_lang
 
 
 class MediaLoopCoreGuardsTest(unittest.TestCase):
+    def test_platform_copy_with_embedded_tags(self):
+        from core.captions import caption
+        script = {"instagram_hashtags": ["#\u043e\u0441\u043e\u0431\u0438\u0441\u0442\u0456\u043c\u0435\u0436\u0456", "#\u0411\u041b\u041e\u0413"]}
+        body = "\u041e\u0441\u043e\u0431\u0438\u0441\u0442\u0456 \u043c\u0435\u0436\u0456 https://example.org/#shorts\n#\u0431\u043b\u043e\u0433 #\u043e\u0441\u043e\u0431\u0438\u0441\u0442\u0456\u043c\u0435\u0436\u0456 #shorts_youtube #reelsUA"
+        self.assertEqual(caption("instagram", body, script),
+                         "\u041e\u0441\u043e\u0431\u0438\u0441\u0442\u0456 \u043c\u0435\u0436\u0456 https://example.org/#shorts\n\n#\u043e\u0441\u043e\u0431\u0438\u0441\u0442\u0456\u043c\u0435\u0436\u0456 #\u0431\u043b\u043e\u0433")
+
     def test_uk_purity_detects_surzhyk_and_language(self):
         self.assertTrue(is_ukrainian_lang("uk"))
         self.assertTrue(is_ukrainian_lang("Ukrainian"))
@@ -57,7 +64,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         sample_script = {
             "title": "4 phrases against quiet pressure",
             "pitch_summary": "When someone disguises a jab as a joke.",
-            "hook": "I was just joking — how to respond calmly?",
+            "hook": "I was just joking \u2014 how to respond calmly?",
             "key_points": [
                 "Reflect the **exact phrase** without excuses or shouting.",
                 "Hold a **brief pause** before answering.",
@@ -220,7 +227,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
                 {"narration": "And hold the pause."},
             ])
             self.assertIn("drains you?\" And", q_joined)
-            self.assertNotIn("?».", q_joined)
+            self.assertNotIn("?\xbb.", q_joined)
             from core.visuals import enforce_scene_prompt_diversity
             div = enforce_scene_prompt_diversity([
                 "Raindrops on dark glass",
@@ -480,10 +487,10 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
             ],
             "sources": [{"id": "src_m", "name": "2026-12"}],
             "src_m": [
-                {"id": "s_elig", "name": "2026-12-20 — Done [111111]"},
-                {"id": "s_cool", "name": "2026-12-28 — Fresh [222222]"},
-                {"id": "s_open", "name": "2026-12-19 — Open [333333]"},
-                {"id": "s_sched", "name": "2026-12-18 — Sched [444444]"},
+                {"id": "s_elig", "name": "2026-12-20 \u2014 Done [111111]"},
+                {"id": "s_cool", "name": "2026-12-28 \u2014 Fresh [222222]"},
+                {"id": "s_open", "name": "2026-12-19 \u2014 Open [333333]"},
+                {"id": "s_sched", "name": "2026-12-18 \u2014 Sched [444444]"},
             ],
             "flow": [
                 {"id": "f_elig", "name": "20261220111111"},
@@ -556,16 +563,16 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         from core.analytics import build_self_learning_markdown
 
         passport = """# **6. Platforms, Formats, Weekly Conveyor & Distribution Matrix**
-- T4 — Two-Voice Dialogue Mini-Film with 2 recurring cast characters (01-BRAND/cast/).
-- T5 — Flagship Cinema Mini-Film (9:16, 50–90s).
+- T4 \u2014 Two-Voice Dialogue Mini-Film with 2 recurring cast characters (01-BRAND/cast/).
+- T5 \u2014 Flagship Cinema Mini-Film (9:16, 50\u201390s).
 - Planned Horizontal YouTube (16:9): F1 (~2 min).
 - Platform Hashtag Rules (No #fyp, No Duplicates): TikTok & YouTube Shorts.
 
-# **8. Recurring Cinema Cast (01-BRAND/cast/ — Machine-Parsed for T4 & T5)**
-- Actor A (actor_a) — 28yo woman. Refs: actor_a_face.jpg + actor_a_body.jpg. Voice: Despina.
-- Actor B (actor_b) — 34yo man. Refs: actor_b_face.jpg + actor_b_body.jpg. Voice: Enceladus.
-- Actor C (actor_c) — 43yo man. Refs: actor_c_face.jpg + actor_c_body.jpg. Voice: Algieba.
-- Actor D (actor_d) — 28yo woman. Refs: actor_d_face.jpg + actor_d_body.jpg. Voice: Kore.
+# **8. Recurring Cinema Cast (01-BRAND/cast/ \u2014 Machine-Parsed for T4 & T5)**
+- Actor A (actor_a) \u2014 28yo woman. Refs: actor_a_face.jpg + actor_a_body.jpg. Voice: Despina.
+- Actor B (actor_b) \u2014 34yo man. Refs: actor_b_face.jpg + actor_b_body.jpg. Voice: Enceladus.
+- Actor C (actor_c) \u2014 43yo man. Refs: actor_c_face.jpg + actor_c_body.jpg. Voice: Algieba.
+- Actor D (actor_d) \u2014 28yo woman. Refs: actor_d_face.jpg + actor_d_body.jpg. Voice: Kore.
 """
         cfg = parse_brand_passport(passport, fallback_slug="demo-brand")
         self.assertEqual([c["id"] for c in cfg["cast"]], ["actor_a", "actor_b", "actor_c", "actor_d"])
@@ -688,7 +695,7 @@ class MediaLoopCoreGuardsTest(unittest.TestCase):
         self.assertFalse(_is_long_form_l1(sh_v))
 
         md = build_self_learning_markdown("demo", "2026-12-27", {"title": "TEST", "subscribers": 26}, [l1_v, sh_v])
-        self.assertIn("## Long-Form YouTube (L1 — 16:9)", md)
+        self.assertIn("## Long-Form YouTube (L1 \u2014 16:9)", md)
         self.assertIn("[youtube/L1]", md)
 
         diag = _run_retention_diagnostics([l1_v, sh_v])

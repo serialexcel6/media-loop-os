@@ -1,9 +1,9 @@
 // Keep the same policy at both delivery boundaries (core/captions.py).
 const token = /https?:\/\/[^\s<>]+|(?<![\p{L}\p{N}_&/])#([\p{L}\p{N}_]+)/giu;
-const noise = /^(?:(?:yt|youtube)?shorts?(?:video|feed|viral|ua)?|(?:ig|insta|instagram)?reels?(?:instagram|video)?|tiktok(?:viral|video|ua|ukraine)?|youtube|instagram|facebook|threads|twitter|reelsviral|tiktoktrend|viralreels|fyp(?:age)?|foryou(?:page)?|viral(?:video)?|explore(?:page)?|trending|trend|tag\d+|\u0448\u043e\u0440\u0442\u0441|\u0440\u0456\u043b\u0441|\u0440\u0438\u043b\u0441)$/iu;
+const noise = /^(?:(?:yt|youtube)?shorts?(?:video|feed|viral|ua)?|(?:ig|insta|instagram)?reels?(?:instagram|video)?|shortsyoutube|reelsig|reelsua|tiktok(?:viral|video|ua|ukraine)?|youtube|instagram|facebook|threads|twitter|reelsviral|tiktoktrend|viralreels|fyp(?:age)?|foryou(?:page)?|viral(?:video)?|explore(?:page)?|trending|trend|tag\d+|\u0448\u043e\u0440\u0442\u0441|\u0440\u0456\u043b\u0441|\u0440\u0438\u043b\u0441)$/iu;
 const compact = s => s.toLowerCase().replaceAll("_","");
 export function caption(platform, format, body, script={}) {
-  const limit = format==="stories" ? 0 : ({instagram:4,tiktok:5,youtube:3})[platform] || 0;
+  const limit = ["story", "stories"].includes(format) ? 0 : ({instagram:4,tiktok:5,youtube:3})[platform] || 0;
   const max = platform==="youtube" && format!=="description" ? 0 : limit;
   const tags = new Map();
   function add(tag) {

@@ -8,7 +8,7 @@ export const windowSql = `
 export const inboxSql = `
   c.platform='tiktok' AND l.analytics_id IS NULL AND c.external_id GLOB '*[^0-9]*'
   AND CASE WHEN json_valid(c.publish_receipt_json) THEN
-    json_extract(c.publish_receipt_json,'$.mode') IN ('inbox','processing','photo_inbox')
+    coalesce(json_extract(c.publish_receipt_json,'$.mode'),'') IN ('inbox','processing','photo_inbox')
     ELSE 0 END`;
 
 export async function slotMetrics(env, slot) {

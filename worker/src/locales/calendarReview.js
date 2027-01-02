@@ -10,7 +10,7 @@ export const calendarReview = {
     review_recent: "Перші 24 год · очікуємо дані",
     review_inbox: "Є ID чернетки TikTok, бракує ID допису",
     review_id: "Немає однозначного збігу за ID",
-    review_none: "Немає імпорту в межах ±1 год",
+    review_none: "Немає вільного збігу в межах ±1 год",
     review_many: "Кілька можливих збігів",
     review_check: "Є допис у межах ±1 год · збіг не підтверджено",
     review_open: "Відкрий картку за номером"
@@ -26,7 +26,7 @@ export const calendarReview = {
     review_recent: "Первые 24 ч · ожидаем данные",
     review_inbox: "Есть ID черновика TikTok, нет ID поста",
     review_id: "Нет однозначного совпадения по ID",
-    review_none: "Нет импорта в пределах ±1 ч",
+    review_none: "Нет свободного совпадения в пределах ±1 ч",
     review_many: "Несколько возможных совпадений",
     review_check: "Есть пост в пределах ±1 ч · совпадение не подтверждено",
     review_open: "Открой карточку по номеру"
@@ -42,7 +42,7 @@ export const calendarReview = {
     review_recent: "First 24h · awaiting data",
     review_inbox: "TikTok draft ID only, no public ID",
     review_id: "No unique ID match",
-    review_none: "No import within ±1h",
+    review_none: "No import available within ±1h",
     review_many: "Multiple possible matches",
     review_check: "Post within ±1h · match unconfirmed",
     review_open: "Open a card by number"

@@ -5,7 +5,7 @@ import unicodedata
 TOKEN = re.compile(r"https?://[^\s<>]+|(?<![\w&/])#(\w+)", re.I)
 NOISE = re.compile(
     r"(?:(?:yt|youtube)?shorts?(?:video|feed|viral|ua)?|(?:ig|insta|instagram)?reels?(?:instagram|video)?"
-    r"|tiktok(?:viral|video|ua|ukraine)?|youtube|instagram|facebook|threads|twitter|reelsviral|tiktoktrend|viralreels|fyp(?:age)?|foryou(?:page)?"
+    r"|shortsyoutube|reelsig|reelsua|tiktok(?:viral|video|ua|ukraine)?|youtube|instagram|facebook|threads|twitter|reelsviral|tiktoktrend|viralreels|fyp(?:age)?|foryou(?:page)?"
     r"|viral(?:video)?|explore(?:page)?|trending|trend|tag\d+|\u0448\u043e\u0440\u0442\u0441|\u0440\u0456\u043b\u0441|\u0440\u0438\u043b\u0441)", re.I)
 
 

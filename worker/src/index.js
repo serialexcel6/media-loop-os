@@ -112,7 +112,7 @@ import {
   updateTikTokProfileStats,
 } from "./tiktok.js";
 
-const OS_VERSION = "7.0.4";
+const OS_VERSION = "7.1.0";
 function stripPreviewThumbB64(metaRaw) {
   if (!metaRaw) return metaRaw;
   if (typeof metaRaw === "string") {
@@ -333,14 +333,15 @@ async function deliverMorningBriefing(env, opts = {}) {
       ],
       [
         { text: t(lang, "btn_analytics"), callback_data: "analytics_open:dashboard" },
+        { text: t(lang, "cal_check"), callback_data: "cal_check:0" },
       ],
     ],
   };
 
-  replyMarkup.inline_keyboard.push([{text:t(lang,"prod_title"),callback_data:"cal_queue:0"}]);
-  const spike=await recentSpike(env,active).catch(()=>null);
-  replyMarkup.inline_keyboard.push([{text:t(lang,"cal_check"),callback_data:"cal_check:0"},
-    ...(spike?[{text:t(lang,"cal_spike"),callback_data:"tts:pick"+spike.video_id}]:[])]);
+  const production = [{ text: t(lang, "prod_title"), callback_data: "cal_queue:0" }];
+  const spike = await recentSpike(env, active).catch(() => null);
+  if (spike) production.push({ text: t(lang, "cal_spike"), callback_data: "tts:pick" + spike.video_id });
+  replyMarkup.inline_keyboard.push(production);
   let res = await tgApi(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
     chat_id: chatId,
     text: summary,
@@ -627,7 +628,7 @@ async function handleCommand(env, ctx, chatId, text, requestUrl = "") {
     return;
   }
 
-  if (trimmed === "/calendar" || trimmed === "/cal") {
+  if (trimmed === "/calendar" || trimmed === "/cal" || isKeyboardMatch(trimmed, "idx_btn_calendar")) {
     await sendCalendarView(env, chatId, "today");
     return;
   }
