@@ -15,6 +15,19 @@ import { validReceipt, slotLocation, actionValues, sameSlot } from "./buttons.js
 import { sendCalendarView, sendSlotCard } from "./cards.js";
 import { completePublicSlides, stageInstagram, dispatchCalendarPost, resolveLateDelivery, holdUnknown } from "./delivery.js";
 
+// Telegram cards outlive the slot revision. The refresh action always reloads current state.
+export async function retireLaunch(token, chatId, cb, slot, lang) {
+  if (!cb?.message?.message_id || !["instagram", "tiktok"].includes(slot.platform)) return;
+  await tgApi(token, "editMessageReplyMarkup", {
+    chat_id: chatId,
+    message_id: cb.message.message_id,
+    reply_markup: { inline_keyboard: [[{
+      text: "🔄 " + t(lang, "work_refresh"),
+      callback_data: "cal_open:" + slot.slot_id,
+    }]] },
+  }).catch(() => {});
+}
+
 export async function slotActions({ env, chatId, cb, action, arg, lang, token, msgId, brandSlug, checkedSlot }) {
   if (["cal_done", "cal_snooze", "cal_pub_now"].includes(action) && checkedSlot && !validReceipt(checkedSlot)) {
     await tgApi(token, "answerCallbackQuery", {
@@ -25,6 +38,7 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
   if (action === "cal_pub_now") {
     const s = checkedSlot;
     if (!canDispatchSlot(s)) {
+      await retireLaunch(token, chatId, cb, s, lang);
       await tgApi(token, "answerCallbackQuery", { callback_query_id: cb.id, text: t(lang, "cal_toast_already_pub") });
       return true;
     }
@@ -78,6 +92,7 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
         if (disp?.ok) {
           const dispRec = JSON.stringify({ platform: "instagram", stage: "dispatched", dispatched_at: new Date().toISOString() });
           await env.DB.prepare(`UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(dispRec, s.slot_id).run();
+          await retireLaunch(token, chatId, cb, s, lang);
           await sendText(token, chatId, t(lang, "cal_s2_ig", { title: s.title || s.slot_id }));
         } else {
           await env.DB.prepare(`UPDATE calendar_slots SET status = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`).bind(prevSt, s.slot_id).run();
@@ -225,6 +240,7 @@ export async function slotActions({ env, chatId, cb, action, arg, lang, token, m
         await env.DB.prepare(
           `UPDATE calendar_slots SET status = 'dispatched', reminder_sent = 1, publish_receipt_json = ?, updated_at = datetime('now') WHERE slot_id = ? AND status = 'publishing'`
         ).bind(dispRec, s.slot_id).run();
+        await retireLaunch(token, chatId, cb, s, lang);
         await sendText(token, chatId, t(lang, isTt ? "cal_s2_tt" : "cal_s2_yt", { title: s.title || s.slot_id }));
       } else {
         await env.DB.prepare(

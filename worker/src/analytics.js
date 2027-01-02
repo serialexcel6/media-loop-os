@@ -1,4 +1,4 @@
-import { buildAnalyticsKeyboard, resultsReport } from "./analyticsView.js";
+import { buildAnalyticsKeyboard, resultsReport, performanceMemory } from "./analyticsView.js";
 import { linkManual } from "./calendar/manualLinks.js";
 import { appendImportClocks, syncNote, trackSync } from "./syncHealth.js";
 import { RENDER_WORKFLOW, dispatchWorkflow, escapeHtml, getKyivDateParts, makeJobId, sendText, tgApi } from "./telegram.js";
@@ -568,7 +568,7 @@ export async function getTopInsightsForPrompt(env, brandSlug) {
   }
   const hooks14d = await getRecent14DayHooksBlock(env, brandSlug);
   if (hooks14d) blocks.push(hooks14d);
-  blocks.push("Already Published (avoid verbatim overlap):", ...recentTitles);
+  blocks.push(await performanceMemory(env, brandSlug).catch(() => ["Already Published (avoid verbatim overlap):", ...recentTitles].join("\n")));
   return blocks.join("\n");
 }
 

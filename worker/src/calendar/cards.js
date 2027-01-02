@@ -300,7 +300,13 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
     const modes = await readModes(env);
     const now = Date.now();
     const problem = await inspectSlot(env, snapshot, now, modes) || await savedIssue(env, snapshot, modes, now);
-    if (problem) lines[2] = "⚠️ " + escapeHtml(t(lang, problem));
+    if (problem) lines.push("⚠️ " + escapeHtml(t(lang, problem)));
+    if (s.status === "ready" && Date.parse(s.scheduled_utc) > now) {
+      if (s.platform === "tiktok" && s.format === "video" && modes.ttAuto && s.job_id &&
+          !isCarouselTier(s.target_tier) && !isStaticTier(s.target_tier)) lines.push(t(lang, "cal_plan_tt"));
+      if (s.platform === "instagram" && s.format === "reels" && modes.igAuto && s.job_id &&
+          !isStaticTier(s.target_tier)) lines.push(t(lang, "cal_plan_ig"));
+    }
   }
   const metrics = await slotMetrics(env, s);
   if (metrics) lines.push(metrics);
@@ -362,7 +368,7 @@ export async function sendSlotCard(env, chatId, slotId, editMsgId = null, back =
     if (canDispatchSlot(s) && (thCardEligible || tgCardEligible || igCardEligible || ttCardEligible || ytCardEligible)) {
       const pLblMap = { threads: "Threads", instagram: "Instagram", telegram: "Telegram", tiktok: "TikTok", youtube: "YouTube" };
       const pLbl = pLblMap[s.platform] || s.platform;
-      const btnKey = isDispatched ? "cal_btn_retry_pub" : "cal_btn_pub_to";
+      const btnKey = ttCardEligible ? "cal_now_tt" : isDispatched ? "cal_btn_retry_pub" : igCardEligible ? "cal_now_ig" : "cal_btn_pub_to";
       kb.push([
         { text: t(lang, btnKey, { plat: pLbl }), callback_data: `cal_pub_now:${await slotButtonId(s)}` },
       ]);
