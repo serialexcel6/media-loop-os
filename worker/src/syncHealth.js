@@ -1,3 +1,4 @@
+import { windowSql, inboxSql } from "./calendar/coverage.js";
 import { t } from "./i18n.js";
 
 const names = ["Instagram", "Telegram", "YouTube", "TikTok", "Threads"];
@@ -43,9 +44,7 @@ export async function syncHealth(env, brand, lang, now = Date.now()) {
     ), published AS (
       SELECT platform,count(*) AS total,count(l.analytics_id) AS linked FROM calendar_slots c
       LEFT JOIN analytics_slot_links l ON l.slot_id=c.slot_id
-      WHERE c.brand_slug=? AND c.status='published' AND c.platform IN ('instagram','telegram','threads')
-        AND c.format NOT IN ('story','stories')
-        AND datetime(c.scheduled_utc) BETWEEN datetime('now','-8 days') AND datetime('now','-1 day')
+      WHERE c.brand_slug=? AND ${windowSql} AND NOT (${inboxSql})
       GROUP BY platform
     )
     SELECT s.platform,coalesce(datetime(k.value),i.latest) AS latest,p.total,p.linked,h.value AS observation
@@ -107,7 +106,7 @@ export async function syncAlerts(env, brand, lang, markOnce) {
   const rows = await syncHealth(env, brand, lang).catch(() => null);
   if (!rows) return await markOnce("sync_db_" + brand) ? [t(lang, "cal_links_unavailable")] : [];
   for (const row of rows) {
-    if (row.platform === "threads") continue;
+    if (row.platform === "threads" || row.state === "gap") continue;
     if (row.state !== "ok" && await markOnce("sync_alert_" + row.platform + "_" + brand))
       alerts.push(row.line);
   }

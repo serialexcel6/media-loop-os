@@ -29,3 +29,13 @@ export async function slotButtonId(row) {
   if (!row.external_url) values.pop();
   return row.slot_id + "!" + await templateRevision(row.brand_slug, [row.slot_id, ...values]);
 }
+
+export function validReceipt(slot) {
+  try {
+    const value = JSON.parse(slot.publish_receipt_json ?? "{}");
+    if (value === null) return true;
+    return Boolean(value && typeof value === "object" && !Array.isArray(value));
+  } catch {
+    return false;
+  }
+}

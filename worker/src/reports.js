@@ -203,12 +203,12 @@ export async function buildMorningPage(env, trendScout = null) {
     `SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'idea' AND (brand_slug = ? OR brand_slug IS NULL OR brand_slug = '')`
   ).bind(activeBrand).first();
 
-  // A job can have many posts. Never substitute job counts for missing calendar data.
+  // Count posts, never jobs.
   const pubSlots24hRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt,
        COUNT(*) FILTER (WHERE CASE WHEN json_valid(publish_receipt_json) THEN json_extract(publish_receipt_json,'$.confirmed_by')='owner' END) AS owner,
        COUNT(*) FILTER (WHERE external_id!='' AND CASE WHEN json_valid(publish_receipt_json)
-         THEN coalesce(json_extract(publish_receipt_json,'$.confirmed_by'),'')!='owner' ELSE 0 END) AS api
+         THEN coalesce(json_extract(publish_receipt_json,'$.confirmed_by'),'')!='owner' AND json_type(publish_receipt_json,'$.analytics_link') IS NULL END) AS api
        FROM calendar_slots WHERE status = 'published' AND brand_slug = ?
        AND datetime(COALESCE(CASE WHEN json_valid(publish_receipt_json) THEN
          CASE WHEN json_extract(publish_receipt_json,'$.confirmed_status') = 'published'
