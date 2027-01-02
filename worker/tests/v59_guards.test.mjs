@@ -80,7 +80,7 @@ test("v5.9.1 critical worker guards (pitch ReferenceError, strategy script_json,
   assert.ok(thSrc.includes('media_type: "CAROUSEL"'));
   assert.ok(thSrc.includes('media_type: "IMAGE"'));
   assert.ok(idxSrc.includes("/api/threads/publish"));
-  assert.ok(idxSrc.includes('const OS_VERSION = "7.0.4"'));
+  assert.ok(idxSrc.includes('const OS_VERSION = "7.1.0"'));
   assert.ok(calSrc.includes("thPubPayload") && calSrc.includes("cal_chk_ig_st2"));
   assert.ok(idxSrc.includes("/api/instagram/publish") && idxSrc.includes("/api/instagram/finish") && idxSrc.includes("/api/settings/instagram_mode"));
   const igSrc = fs.readFileSync(new URL("../src/instagram.js", import.meta.url), "utf8");
@@ -743,7 +743,11 @@ test("v6.6.0 Worker i18n locales & zero Cyrillic in 12 core Worker modules", () 
   assert.ok(i18nT("en", "br_switched", { name: "Demo", slug: "demo" }).includes("Demo (demo)"));
   assert.notEqual(i18nT("en", "q_week1"), i18nT("uk", "q_week1"));
   assert.notEqual(i18nT("en", "q_week1"), i18nT("ru", "q_week1"));
-  assert.equal(getMainReplyKeyboard("en").keyboard.length, 2);
+  for (const lang of ["en", "ru", "uk"]) {
+    const keyboard = getMainReplyKeyboard(lang).keyboard;
+    assert.equal(keyboard.length, 3);
+    assert.deepEqual(keyboard[0].map(button => button.text), ["idx_btn_calendar", "kb_analytics"].map(key => i18nT(lang, key)));
+  }
   assert.equal(getBotMenuCommands("uk").length, 8);
   assert.ok(getAllLocaleList("stop_words").length >= 40);
   const sigEn = formatSignalCardHtml("j1", "demo", { title: "Hook", hook: "Test" }, 0, 3, "en");

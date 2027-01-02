@@ -207,8 +207,10 @@ export async function buildMorningPage(env, trendScout = null) {
   const pubSlots24hRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt,
        COUNT(*) FILTER (WHERE CASE WHEN json_valid(publish_receipt_json) THEN json_extract(publish_receipt_json,'$.confirmed_by')='owner' END) AS owner,
-       COUNT(*) FILTER (WHERE external_id!='' AND CASE WHEN json_valid(publish_receipt_json)
-         THEN coalesce(json_extract(publish_receipt_json,'$.confirmed_by'),'')!='owner' AND json_type(publish_receipt_json,'$.analytics_link') IS NULL END) AS api
+       COUNT(*) FILTER (WHERE trim(external_id)!='' AND CASE WHEN json_valid(publish_receipt_json)
+         THEN coalesce(json_extract(publish_receipt_json,'$.confirmed_by'),'')!='owner' AND json_type(publish_receipt_json,'$.analytics_link') IS NULL
+           AND NOT (platform='tiktok' AND external_id GLOB '*[^0-9]*'
+             AND coalesce(json_extract(publish_receipt_json,'$.mode'),'') IN ('inbox','processing','photo_inbox')) END) AS api
        FROM calendar_slots WHERE status = 'published' AND brand_slug = ?
        AND datetime(COALESCE(CASE WHEN json_valid(publish_receipt_json) THEN
          CASE WHEN json_extract(publish_receipt_json,'$.confirmed_status') = 'published'
@@ -247,19 +249,16 @@ export async function buildMorningPage(env, trendScout = null) {
     const cal = await getCalendarDigestSummary(env, activeBrand);
     lines.push("", t(uiLang, "rep_mp_today_hdr"));
     if (cal.todaySlots.length > 0) {
+      const clock = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit", hour12: false,
+      });
       for (const s of cal.todaySlots.slice(0, 12)) {
-        const dt = new Date(s.scheduled_utc);
-        const hm = new Intl.DateTimeFormat("en-GB", {
-          timeZone: "Europe/Kyiv",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }).format(dt);
+        const hm = clock.format(new Date(s.scheduled_utc));
         const p = PLATFORMS[s.platform] || { icon: "📌", short: s.platform };
         const f = s.source === "yt_l1_crosspost" ? t(uiLang, "rep_mp_youtube_link")
           : FORMAT_LABELS[s.format] || s.format;
         const st = s.waitingForText ? "🔵" : s.status==="published" && slotReceipt(s).confirmed_by==="owner" ? "✅✋" : statusIcon(s.status, slotReceipt(s));
-        const tPart = s.waitingForText ? " — " + t(uiLang, "cal_auto_text")
+        const tPart = s.waitingForText ? " — " + t(uiLang, "day_auto")
           : s.title ? ` — ${escapeHtml(_trimWord(s.title, 34))}`
           : s.status === "draft" ? " — " + t(uiLang, "cal_draft_lbl") : t(uiLang, "rep_mp_empty_slot");
         lines.push(`${st} <b>${hm}</b> · ${p.icon} ${p.short} ${f}${tPart}`);

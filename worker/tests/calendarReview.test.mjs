@@ -65,3 +65,39 @@ test("review explains fresh slots, Inbox receipts and ambiguous imports without 
   const report = await screen(env, "cal_links:0");
   for (const text of ["Первые 24", "ID черновика", "Несколько возможных"]) assert.ok(report.text.includes(text));
 });
+
+test("linked imports cannot be proposed for a second slot", async t => {
+  const env = setup(t);
+  env.sql.exec(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,external_id)
+    VALUES ('linked','default',datetime('now','-2 days'),'threads','text','published','41'),
+           ('manual','default',datetime('now','-2 days'),'threads','text','published','');
+    INSERT INTO analytics_videos(brand_slug,platform,video_id,published_at)
+    VALUES ('default','threads','th_41',datetime('now','-2 days'));
+    PRAGMA query_only=ON`);
+  const review = await screen(env, "cal_links:0");
+  assert.match(review.text, /Unlinked calendar posts · 1/);
+  assert.match(review.text, /No import available/);
+});
+
+test("missing mode stays visible, draft transport is not an API publication, X stays manual", async t => {
+  const { syncHealth } = await import("../src/syncHealth.js");
+  const { buildMorningPage } = await import("../src/reports.js");
+  const env = setup(t);
+  env.sql.exec(`INSERT INTO calendar_slots(slot_id,brand_slug,scheduled_utc,platform,format,status,external_id,publish_receipt_json)
+    VALUES ('a','default',datetime('now','-2 days'),'tiktok','video','published','legacy','{}'),
+           ('b','default',datetime('now','-2 days'),'tiktok','video','published','draft:1','{"mode":"inbox"}'),
+           ('x','default',datetime('now','-2 days'),'x','text','published','','{"confirmed_by":"owner"}');
+    UPDATE calendar_slots SET updated_at=datetime('now','-2 days') WHERE slot_id='a';`);
+  const health = await syncHealth(env, "default", "en");
+  assert.match(health.find(row => row.platform === "tiktok").line, /0\/1/);
+  assert.equal(health.some(row => row.platform === "x"), false);
+  assert.match(await buildMorningPage(env), /API 0 · manual 1 · unspecified 1/);
+});
+
+test("platform copy prioritizes topic tags and preserves URL fragments", async () => {
+  const { caption } = await import("../src/captions.js");
+  const body = "Особисті межі https://example.org/#shorts\n#блог #особистімежі #shorts_youtube #reelsUA";
+  const script = { instagram_hashtags: ["#особистімежі", "#БЛОГ"] };
+  assert.equal(caption("instagram", "reels", body, script), "Особисті межі https://example.org/#shorts\n\n#особистімежі #блог");
+  assert.equal(caption("instagram", "story", body, script), "Особисті межі https://example.org/#shorts");
+});
